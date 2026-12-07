@@ -108,14 +108,16 @@ class MatrixClientManager(
     val verificationState: StateFlow<String> = _verificationState.asStateFlow()
 
     suspend fun tryRestoreSession(): Boolean = clientMutex.withLock {
-        val saved = sessionStore.loadSession() ?: return false
-        return try {
-            val builtClient = buildClient(saved.homeserverUrl)
-            builtClient.restoreSession(saved)
-            attachClient(builtClient)
-            true
-        } catch (_: Exception) {
-            false
+        withContext(Dispatchers.IO) {
+            val saved = sessionStore.loadSession() ?: return@withContext false
+            try {
+                val builtClient = buildClient(saved.homeserverUrl)
+                builtClient.restoreSession(saved)
+                attachClient(builtClient)
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 
@@ -177,7 +179,6 @@ class MatrixClientManager(
             .slidingSyncVersionBuilder(SlidingSyncVersionBuilder.DISCOVER)
             .autoEnableCrossSigning(true)
             .autoEnableBackups(true)
-            .systemIsMemoryConstrained()
             .build()
     }
 
@@ -190,6 +191,7 @@ class MatrixClientManager(
         _syncStatus.value = SyncStatus.CONNECTING
 
         refreshEncryptionStatus(builtClient)
+        updateBridgeStatuses(emptyList())
 
         val sync = builtClient.syncService().finish()
         syncService = sync
@@ -470,7 +472,9 @@ class MatrixClientManager(
                 canonicalAlias = null,
                 isSpace = false,
             )
-            c.createRoom(params)
+            val newRoomId = c.createRoom(params)
+            runCatching { c.awaitRoomRemoteEcho(newRoomId) }
+            newRoomId
         }
     }
 
@@ -496,7 +500,9 @@ class MatrixClientManager(
                 canonicalAlias = null,
                 isSpace = false,
             )
-            c.createRoom(params)
+            val newRoomId = c.createRoom(params)
+            runCatching { c.awaitRoomRemoteEcho(newRoomId) }
+            newRoomId
         }
     }
 
