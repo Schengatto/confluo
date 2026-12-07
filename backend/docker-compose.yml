@@ -1,0 +1,109 @@
+# Confluo Self-Hosted Backend Stack
+# Copy .env.example to .env and customize all values before starting.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-synapse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-synapse}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-synapse}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  synapse:
+    image: matrixdotorg/synapse:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SYNAPSE_SERVER_NAME: ${MATRIX_DOMAIN:?Set MATRIX_DOMAIN in .env}
+      SYNAPSE_REPORT_STATS: "no"
+    volumes:
+      - ./data/synapse:/data
+    ports:
+      - "127.0.0.1:8008:8008"
+
+  sliding-sync:
+    image: ghcr.io/matrix-org/sliding-sync:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      synapse:
+        condition: service_started
+    environment:
+      SYNCV3_SERVER: http://synapse:8008
+      SYNCV3_DB: postgres://${POSTGRES_USER:-synapse}:${POSTGRES_PASSWORD}@postgres:5432/${SYNC_DB:-slidingsync}?sslmode=disable
+      SYNCV3_SECRET: ${SYNCV3_SECRET:?Set SYNCV3_SECRET in .env}
+      SYNCV3_BINDADDR: 0.0.0.0:8009
+    ports:
+      - "127.0.0.1:8009:8009"
+
+  # --- Optional Mautrix Bridges (enable via --profile <name>) ---
+
+  mautrix-whatsapp:
+    image: dock.mau.dev/mautrix/whatsapp:latest
+    profiles: ["whatsapp"]
+    restart: unless-stopped
+    depends_on:
+      - synapse
+    volumes:
+      - ./data/bridges/whatsapp:/data
+
+  mautrix-telegram:
+    image: dock.mau.dev/mautrix/telegram:latest
+    profiles: ["telegram"]
+    restart: unless-stopped
+    depends_on:
+      - synapse
+    volumes:
+      - ./data/bridges/telegram:/data
+
+  mautrix-signal:
+    image: dock.mau.dev/mautrix/signal:latest
+    profiles: ["signal"]
+    restart: unless-stopped
+    depends_on:
+      - synapse
+    volumes:
+      - ./data/bridges/signal:/data
+
+  mautrix-meta:
+    image: dock.mau.dev/mautrix/meta:latest
+    profiles: ["meta"]
+    restart: unless-stopped
+    depends_on:
+      - synapse
+    volumes:
+      - ./data/bridges/meta:/data
+
+  mautrix-discord:
+    image: dock.mau.dev/mautrix/discord:latest
+    profiles: ["discord"]
+    restart: unless-stopped
+    depends_on:
+      - synapse
+    volumes:
+      - ./data/bridges/discord:/data
+
+  # --- Optional Push Server (enable via --profile push) ---
+
+  ntfy:
+    image: binwiederhier/ntfy:latest
+    profiles: ["push"]
+    command: serve
+    restart: unless-stopped
+    volumes:
+      - ./data/ntfy/cache:/var/cache/ntfy
+      - ./data/ntfy/etc:/etc/ntfy
+    ports:
+      - "127.0.0.1:8090:80"

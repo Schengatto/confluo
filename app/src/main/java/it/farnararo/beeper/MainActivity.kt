@@ -1,0 +1,208 @@
+package it.farnararo.beeper
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import it.farnararo.beeper.ui.BeeperViewModel
+import it.farnararo.beeper.ui.BridgesScreen
+import it.farnararo.beeper.ui.ChatScreen
+import it.farnararo.beeper.ui.InboxScreen
+import it.farnararo.beeper.ui.LoginScreen
+import it.farnararo.beeper.ui.SettingsScreen
+import it.farnararo.beeper.ui.theme.BeeperBackground
+import it.farnararo.beeper.ui.theme.BeeperPrimary
+import it.farnararo.beeper.ui.theme.BeeperTheme
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            BeeperTheme {
+                BeeperRoot()
+            }
+        }
+    }
+}
+
+@Composable
+private fun BeeperRoot(vm: BeeperViewModel = viewModel()) {
+    val isRestoring by vm.isRestoring.collectAsState()
+    val isLoggedIn by vm.isLoggedIn.collectAsState()
+    val isLoggingIn by vm.isLoggingIn.collectAsState()
+    val loginError by vm.loginError.collectAsState()
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {}
+
+    LaunchedEffect(isLoggedIn) {
+        if (isLoggedIn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                vm.getApplication(),
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    if (isRestoring) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(BeeperBackground),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(color = BeeperPrimary)
+        }
+        return
+    }
+
+    if (!isLoggedIn) {
+        LoginScreen(
+            isLoggingIn = isLoggingIn,
+            error = loginError,
+            onLogin = { hs, user, pass -> vm.login(hs, user, pass) },
+        )
+        return
+    }
+
+    val navController = rememberNavController()
+    val rooms by vm.filteredRooms.collectAsState()
+    val allRooms by vm.allRooms.collectAsState()
+    val selectedTab by vm.selectedTab.collectAsState()
+    val selectedNetwork by vm.selectedNetwork.collectAsState()
+    val searchQuery by vm.searchQuery.collectAsState()
+    val syncStatus by vm.syncStatus.collectAsState()
+    val messages by vm.messages.collectAsState()
+    val replyingTo by vm.replyingTo.collectAsState()
+    val editingMessage by vm.editingMessage.collectAsState()
+    val bridgeStatuses by vm.bridgeStatuses.collectAsState()
+    val currentUserId by vm.currentUserId.collectAsState()
+    val recoveryState by vm.recoveryState.collectAsState()
+    val verificationState by vm.verificationState.collectAsState()
+    val pushSettings by vm.pushSettings.collectAsState()
+    val showBridgeBots by vm.showBridgeBots.collectAsState()
+    val userSearchResults by vm.userSearchResults.collectAsState()
+
+    fun navigateToRoom(roomId: String) {
+        val encoded = URLEncoder.encode(roomId, StandardCharsets.UTF_8.name())
+        navController.navigate("chat/$encoded")
+    }
+
+    NavHost(navController = navController, startDestination = "inbox") {
+        composable("inbox") {
+            InboxScreen(
+                rooms = rooms,
+                allRooms = allRooms,
+                selectedTab = selectedTab,
+                selectedNetwork = selectedNetwork,
+                searchQuery = searchQuery,
+                syncStatus = syncStatus,
+                userSearchResults = userSearchResults,
+                onSelectTab = vm::selectTab,
+                onSelectNetwork = vm::selectNetworkFilter,
+                onSearchChange = vm::updateSearchQuery,
+                onOpenRoom = ::navigateToRoom,
+                onTogglePin = vm::togglePinRoom,
+                onToggleArchive = vm::toggleArchiveRoom,
+                onToggleUnread = vm::toggleUnreadRoom,
+                onSearchUsers = vm::searchUsers,
+                onClearUserSearch = vm::clearUserSearch,
+                onStartDirectChat = { userId, title ->
+                    vm.openOrCreateDirectChat(userId, title, ::navigateToRoom)
+                },
+                onCreateGroupChat = { name, invites ->
+                    vm.createGroupChat(name, invites, ::navigateToRoom)
+                },
+                onOpenBridges = { navController.navigate("bridges") },
+                onOpenSettings = { navController.navigate("settings") },
+            )
+        }
+
+        composable("chat/{roomId}") { backStackEntry ->
+            val encodedId = backStackEntry.arguments?.getString("roomId") ?: return@composable
+            val roomId = URLDecoder.decode(encodedId, StandardCharsets.UTF_8.name())
+            val roomSummary = allRooms.firstOrNull { it.id == roomId }
+
+            LaunchedEffect(roomId) {
+                vm.openRoom(roomId)
+            }
+
+            ChatScreen(
+                room = roomSummary,
+                messages = messages,
+                replyingTo = replyingTo,
+                editingMessage = editingMessage,
+                onBack = {
+                    vm.closeRoom()
+                    navController.popBackStack()
+                },
+                onPaginateBackwards = vm::paginateBackwards,
+                onSendMessage = vm::sendMessage,
+                onSendImage = vm::sendImageFromUri,
+                onSendFile = vm::sendFileFromUri,
+                onSendVoiceNote = vm::sendVoiceNote,
+                onReplyTo = vm::setReplyingTo,
+                onEditMessage = vm::setEditingMessage,
+                onRedactMessage = vm::redactMessage,
+                onToggleReaction = vm::toggleReaction,
+                onTypingChanged = vm::onTypingChanged,
+                onLoadMedia = vm::loadMedia,
+            )
+        }
+
+        composable("bridges") {
+            BridgesScreen(
+                bridges = bridgeStatuses,
+                onBack = { navController.popBackStack() },
+                onOpenBotRoom = ::navigateToRoom,
+                onConnectBot = { botUserId, displayName ->
+                    vm.openOrCreateDirectChat(botUserId, displayName, ::navigateToRoom)
+                },
+            )
+        }
+
+        composable("settings") {
+            SettingsScreen(
+                userId = currentUserId,
+                syncStatus = syncStatus,
+                recoveryState = recoveryState,
+                verificationState = verificationState,
+                pushSettings = pushSettings,
+                showBridgeBots = showBridgeBots,
+                onToggleShowBridgeBots = vm::toggleShowBridgeBots,
+                onRecoverEncryption = vm::recoverEncryption,
+                onSavePushSettings = vm::savePushSettings,
+                onLogout = vm::logout,
+                onBack = { navController.popBackStack() },
+            )
+        }
+    }
+}

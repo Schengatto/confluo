@@ -1,0 +1,376 @@
+package it.farnararo.beeper.ui
+
+import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import it.farnararo.beeper.BeeperApp
+import it.farnararo.beeper.data.PushSettings
+import it.farnararo.beeper.data.SessionStore
+import it.farnararo.beeper.data.TimelineSession
+import it.farnararo.beeper.model.BridgeNetwork
+import it.farnararo.beeper.model.BridgeStatus
+import it.farnararo.beeper.model.ChatMessage
+import it.farnararo.beeper.model.ChatRoomSummary
+import it.farnararo.beeper.model.InboxTab
+import it.farnararo.beeper.model.SyncStatus
+import it.farnararo.beeper.model.UserSearchHit
+import it.farnararo.beeper.push.PushSyncWorker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.matrix.rustcomponents.sdk.MediaSource
+import java.io.File
+
+class BeeperViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as BeeperApp
+    private val manager = app.matrixManager
+    private val sessionStore = app.sessionStore
+
+    val isLoggedIn: StateFlow<Boolean> = manager.isLoggedIn
+    val currentUserId: StateFlow<String?> = manager.currentUserId
+    val syncStatus: StateFlow<SyncStatus> = manager.syncStatus
+    val bridgeStatuses: StateFlow<List<BridgeStatus>> = manager.bridgeStatuses
+    val recoveryState: StateFlow<String> = manager.recoveryState
+    val verificationState: StateFlow<String> = manager.verificationState
+    val pushSettings: StateFlow<PushSettings> = sessionStore.pushSettingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PushSettings())
+
+    private val _isRestoring = MutableStateFlow(true)
+    val isRestoring: StateFlow<Boolean> = _isRestoring.asStateFlow()
+
+    private val _isLoggingIn = MutableStateFlow(false)
+    val isLoggingIn: StateFlow<Boolean> = _isLoggingIn.asStateFlow()
+
+    private val _loginError = MutableStateFlow<String?>(null)
+    val loginError: StateFlow<String?> = _loginError.asStateFlow()
+
+    private val _selectedTab = MutableStateFlow(InboxTab.INBOX)
+    val selectedTab: StateFlow<InboxTab> = _selectedTab.asStateFlow()
+
+    private val _selectedNetwork = MutableStateFlow<BridgeNetwork?>(null)
+    val selectedNetwork: StateFlow<BridgeNetwork?> = _selectedNetwork.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _showBridgeBots = MutableStateFlow(false)
+    val showBridgeBots: StateFlow<Boolean> = _showBridgeBots.asStateFlow()
+
+    val allRooms: StateFlow<List<ChatRoomSummary>> = manager.rooms
+
+    val filteredRooms: StateFlow<List<ChatRoomSummary>> = combine(
+        manager.rooms,
+        _selectedTab,
+        _selectedNetwork,
+        _searchQuery,
+        _showBridgeBots,
+    ) { rooms, tab, network, query, showBots ->
+        rooms.filter { room ->
+            val matchesBot = showBots || !room.isBridgeBotRoom
+            val matchesTab = when (tab) {
+                InboxTab.INBOX -> !room.isLowPriority
+                InboxTab.UNREAD -> !room.isLowPriority && (room.unreadCount > 0 || room.isMarkedUnread)
+                InboxTab.ARCHIVE -> room.isLowPriority
+            }
+            val matchesNetwork = network == null || room.network == network
+            val matchesQuery = query.isBlank() ||
+                room.displayName.contains(query, ignoreCase = true) ||
+                room.lastMessage.contains(query, ignoreCase = true)
+            matchesBot && matchesTab && matchesNetwork && matchesQuery
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Timeline state
+    private var activeTimelineSession: TimelineSession? = null
+    private val _activeRoomId = MutableStateFlow<String?>(null)
+    val activeRoomId: StateFlow<String?> = _activeRoomId.asStateFlow()
+
+    private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
+
+    private val _replyingTo = MutableStateFlow<ChatMessage?>(null)
+    val replyingTo: StateFlow<ChatMessage?> = _replyingTo.asStateFlow()
+
+    private val _editingMessage = MutableStateFlow<ChatMessage?>(null)
+    val editingMessage: StateFlow<ChatMessage?> = _editingMessage.asStateFlow()
+
+    private val _userSearchResults = MutableStateFlow<List<UserSearchHit>>(emptyList())
+    val userSearchResults: StateFlow<List<UserSearchHit>> = _userSearchResults.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            manager.tryRestoreSession()
+            _isRestoring.value = false
+        }
+    }
+
+    fun login(
+        homeserverUrl: String = SessionStore.DEFAULT_HOMESERVER_URL,
+        username: String,
+        password: String,
+    ) {
+        if (username.isBlank() || password.isBlank()) {
+            _loginError.value = "Inserisci username e password"
+            return
+        }
+        viewModelScope.launch {
+            _isLoggingIn.value = true
+            _loginError.value = null
+            val res = manager.login(homeserverUrl, username, password)
+            res.onFailure { err ->
+                _loginError.value = err.localizedMessage ?: "Login fallito"
+            }
+            _isLoggingIn.value = false
+        }
+    }
+
+    fun logout() {
+        viewModelScope.launch {
+            closeRoom()
+            PushSyncWorker.cancel(app)
+            manager.logout()
+        }
+    }
+
+    fun selectTab(tab: InboxTab) {
+        _selectedTab.value = tab
+    }
+
+    fun selectNetworkFilter(network: BridgeNetwork?) {
+        _selectedNetwork.value = if (_selectedNetwork.value == network) null else network
+    }
+
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun toggleShowBridgeBots() {
+        _showBridgeBots.value = !_showBridgeBots.value
+    }
+
+    fun togglePinRoom(roomId: String, currentlyPinned: Boolean) {
+        viewModelScope.launch {
+            manager.setRoomPinned(roomId, !currentlyPinned)
+        }
+    }
+
+    fun toggleArchiveRoom(roomId: String, currentlyArchived: Boolean) {
+        viewModelScope.launch {
+            manager.setRoomArchived(roomId, !currentlyArchived)
+        }
+    }
+
+    fun toggleUnreadRoom(roomId: String, currentlyUnread: Boolean) {
+        viewModelScope.launch {
+            manager.setRoomUnread(roomId, !currentlyUnread)
+        }
+    }
+
+    fun openRoom(roomId: String) {
+        if (_activeRoomId.value == roomId && activeTimelineSession != null) return
+        closeRoom()
+        _activeRoomId.value = roomId
+        _messages.value = emptyList()
+        _replyingTo.value = null
+        _editingMessage.value = null
+        viewModelScope.launch {
+            activeTimelineSession = manager.openTimeline(roomId) { msgs ->
+                _messages.value = msgs
+            }
+        }
+    }
+
+    fun closeRoom() {
+        val prevRoom = _activeRoomId.value
+        if (prevRoom != null) {
+            viewModelScope.launch { manager.sendTyping(prevRoom, false) }
+        }
+        activeTimelineSession?.close()
+        activeTimelineSession = null
+        _activeRoomId.value = null
+        _messages.value = emptyList()
+        _replyingTo.value = null
+        _editingMessage.value = null
+    }
+
+    fun paginateBackwards() {
+        val timeline = activeTimelineSession?.timeline ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { timeline.paginateBackwards(30u) }
+        }
+    }
+
+    fun setReplyingTo(message: ChatMessage?) {
+        _editingMessage.value = null
+        _replyingTo.value = message
+    }
+
+    fun setEditingMessage(message: ChatMessage?) {
+        _replyingTo.value = null
+        _editingMessage.value = message
+    }
+
+    fun onTypingChanged(isTyping: Boolean) {
+        val roomId = _activeRoomId.value ?: return
+        viewModelScope.launch {
+            manager.sendTyping(roomId, isTyping)
+        }
+    }
+
+    fun sendMessage(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        val timeline = activeTimelineSession?.timeline ?: return
+        val roomId = _activeRoomId.value
+        val editing = _editingMessage.value
+        if (editing != null && editing.eventId != null && roomId != null) {
+            _editingMessage.value = null
+            viewModelScope.launch {
+                manager.editMessage(roomId, editing.eventId, trimmed)
+            }
+            return
+        }
+        val replyId = _replyingTo.value?.eventId
+        _replyingTo.value = null
+        viewModelScope.launch {
+            if (roomId != null) manager.sendTyping(roomId, false)
+            runCatching { manager.sendText(timeline, trimmed, replyId) }
+        }
+    }
+
+    fun redactMessage(eventId: String?) {
+        if (eventId == null) return
+        val timeline = activeTimelineSession?.timeline ?: return
+        viewModelScope.launch {
+            manager.redactMessage(timeline, eventId)
+        }
+    }
+
+    fun toggleReaction(eventId: String?, emoji: String) {
+        if (eventId == null) return
+        val timeline = activeTimelineSession?.timeline ?: return
+        viewModelScope.launch {
+            manager.toggleReaction(timeline, eventId, emoji)
+        }
+    }
+
+    fun sendImageFromUri(uri: Uri) {
+        sendUriAttachment(uri, forceImage = true)
+    }
+
+    fun sendFileFromUri(uri: Uri) {
+        sendUriAttachment(uri, forceImage = false)
+    }
+
+    private fun sendUriAttachment(uri: Uri, forceImage: Boolean) {
+        val timeline = activeTimelineSession?.timeline ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val resolver = app.contentResolver
+            val mimeType = resolver.getType(uri) ?: if (forceImage) "image/jpeg" else "application/octet-stream"
+            val displayName = resolveFileName(uri) ?: "allegato_${System.currentTimeMillis()}"
+            val tempFile = File(app.cacheDir, displayName)
+            resolver.openInputStream(uri)?.use { input ->
+                tempFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (tempFile.exists() && tempFile.length() > 0) {
+                runCatching {
+                    if (forceImage || mimeType.startsWith("image/")) {
+                        manager.sendImageFile(timeline, tempFile, mimeType)
+                    } else {
+                        manager.sendGenericFile(timeline, tempFile, mimeType)
+                    }
+                }
+            }
+        }
+    }
+
+    fun sendVoiceNote(file: File, durationMs: Long) {
+        val timeline = activeTimelineSession?.timeline ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (file.exists() && file.length() > 0) {
+                runCatching {
+                    manager.sendAudioFile(timeline, file, "audio/mp4", durationMs)
+                }
+            }
+        }
+    }
+
+    private fun resolveFileName(uri: Uri): String? {
+        val cursor = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        cursor?.use {
+            if (it.moveToFirst()) {
+                val idx = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) return it.getString(idx)
+            }
+        }
+        return null
+    }
+
+    suspend fun loadMedia(source: MediaSource): ByteArray? = withContext(Dispatchers.IO) {
+        manager.loadMediaBytes(source)
+    }
+
+    fun searchUsers(query: String) {
+        viewModelScope.launch {
+            _userSearchResults.value = manager.searchUsers(query)
+        }
+    }
+
+    fun clearUserSearch() {
+        _userSearchResults.value = emptyList()
+    }
+
+    fun openOrCreateDirectChat(
+        userId: String,
+        roomName: String? = null,
+        onRoomReady: (String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = manager.openOrCreateDirectRoom(userId, roomName)
+            res.onSuccess { onRoomReady(it) }
+        }
+    }
+
+    fun createGroupChat(
+        name: String,
+        inviteUserIds: List<String>,
+        onRoomReady: (String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = manager.createGroupRoom(name, inviteUserIds)
+            res.onSuccess { onRoomReady(it) }
+        }
+    }
+
+    fun recoverEncryption(recoveryKey: String, onResult: (Result<Unit>) -> Unit) {
+        viewModelScope.launch {
+            val res = manager.recoverEncryption(recoveryKey)
+            onResult(res)
+        }
+    }
+
+    fun savePushSettings(enabled: Boolean, ntfyUrl: String) {
+        viewModelScope.launch {
+            sessionStore.updatePushSettings(enabled, ntfyUrl)
+            if (enabled) {
+                PushSyncWorker.schedule(app)
+            } else {
+                PushSyncWorker.cancel(app)
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        closeRoom()
+    }
+}

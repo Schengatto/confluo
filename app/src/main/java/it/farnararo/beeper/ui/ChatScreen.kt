@@ -1,0 +1,781 @@
+package it.farnararo.beeper.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import it.farnararo.beeper.model.ChatMessage
+import it.farnararo.beeper.model.ChatRoomSummary
+import it.farnararo.beeper.model.MessageKind
+import it.farnararo.beeper.model.SendStatus
+import it.farnararo.beeper.ui.components.NetworkPill
+import it.farnararo.beeper.ui.theme.BeeperBackground
+import it.farnararo.beeper.ui.theme.BeeperDivider
+import it.farnararo.beeper.ui.theme.BeeperError
+import it.farnararo.beeper.ui.theme.BeeperPrimary
+import it.farnararo.beeper.ui.theme.BeeperSurface
+import it.farnararo.beeper.ui.theme.BeeperSurfaceElevated
+import it.farnararo.beeper.ui.theme.BeeperTextPrimary
+import it.farnararo.beeper.ui.theme.BeeperTextSecondary
+import kotlinx.coroutines.launch
+import org.matrix.rustcomponents.sdk.MediaSource
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatScreen(
+    room: ChatRoomSummary?,
+    messages: List<ChatMessage>,
+    replyingTo: ChatMessage?,
+    editingMessage: ChatMessage?,
+    onBack: () -> Unit,
+    onPaginateBackwards: () -> Unit,
+    onSendMessage: (String) -> Unit,
+    onSendImage: (Uri) -> Unit,
+    onSendFile: (Uri) -> Unit,
+    onSendVoiceNote: (File, Long) -> Unit,
+    onReplyTo: (ChatMessage?) -> Unit,
+    onEditMessage: (ChatMessage?) -> Unit,
+    onRedactMessage: (String?) -> Unit,
+    onToggleReaction: (eventId: String?, emoji: String) -> Unit,
+    onTypingChanged: (Boolean) -> Unit,
+    onLoadMedia: suspend (MediaSource) -> ByteArray?,
+) {
+    val context = LocalContext.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    var draft by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+
+    var isRecording by remember { mutableStateOf(false) }
+    var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var recordFile by remember { mutableStateOf<File?>(null) }
+    var recordStartMs by remember { mutableStateOf(0L) }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        if (uri != null) onSendImage(uri)
+    }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        if (uri != null) onSendFile(uri)
+    }
+
+    fun startRecording() {
+        val outFile = File(context.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
+        val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(context)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
+        }
+        runCatching {
+            mr.setAudioSource(MediaRecorder.AudioSource.MIC)
+            mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            mr.setAudioEncodingBitRate(64000)
+            mr.setAudioSamplingRate(44100)
+            mr.setOutputFile(outFile.absolutePath)
+            mr.prepare()
+            mr.start()
+            recorder = mr
+            recordFile = outFile
+            recordStartMs = System.currentTimeMillis()
+            isRecording = true
+        }.onFailure {
+            runCatching { mr.release() }
+        }
+    }
+
+    fun stopRecordingAndSend() {
+        val mr = recorder ?: return
+        val file = recordFile
+        val duration = System.currentTimeMillis() - recordStartMs
+        recorder = null
+        recordFile = null
+        isRecording = false
+        runCatching {
+            mr.stop()
+            mr.release()
+            if (file != null && file.exists() && duration >= 400L) {
+                onSendVoiceNote(file, duration)
+            }
+        }.onFailure {
+            runCatching { mr.release() }
+        }
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) startRecording()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                recorder?.stop()
+                recorder?.release()
+            }
+        }
+    }
+
+    LaunchedEffect(editingMessage?.id) {
+        if (editingMessage != null) {
+            draft = editingMessage.body
+        }
+    }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    Scaffold(
+        containerColor = BeeperBackground,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = BeeperSurface),
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Indietro",
+                            tint = BeeperTextPrimary,
+                        )
+                    }
+                },
+                title = {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = room?.displayName ?: "Chat",
+                                color = BeeperTextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 16.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (room?.isEncrypted == true) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = BeeperTextSecondary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                        if (room != null) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            NetworkPill(network = room.network)
+                        }
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(BeeperSurface),
+            ) {
+                HorizontalDivider(color = BeeperDivider)
+                if (room?.isBridgeBotRoom == true) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("help", "login", "login-qr", "list-logins", "ping").forEach { cmd ->
+                            SuggestionChip(
+                                onClick = { onSendMessage(cmd) },
+                                label = { Text(cmd, fontSize = 12.sp) },
+                            )
+                        }
+                    }
+                }
+                val bannerTitle = when {
+                    editingMessage != null -> "Modifica messaggio"
+                    replyingTo != null -> "Risposta a ${replyingTo.senderName}"
+                    else -> null
+                }
+                val bannerBody = editingMessage?.body ?: replyingTo?.body
+                if (bannerTitle != null && bannerBody != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(BeeperSurfaceElevated)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = bannerTitle,
+                                color = BeeperPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = bannerBody,
+                                color = BeeperTextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                onReplyTo(null)
+                                if (editingMessage != null) {
+                                    onEditMessage(null)
+                                    draft = ""
+                                }
+                            },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Annulla",
+                                tint = BeeperTextSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { imagePicker.launch("image/*") }) {
+                        Icon(
+                            imageVector = Icons.Default.Image,
+                            contentDescription = "Allega immagine",
+                            tint = BeeperTextSecondary,
+                        )
+                    }
+                    IconButton(onClick = { filePicker.launch("*/*") }) {
+                        Icon(
+                            imageVector = Icons.Default.AttachFile,
+                            contentDescription = "Allega file",
+                            tint = BeeperTextSecondary,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = {
+                            val wasEmpty = draft.isEmpty()
+                            draft = it
+                            if (wasEmpty && it.isNotEmpty()) {
+                                onTypingChanged(true)
+                            } else if (!wasEmpty && it.isEmpty()) {
+                                onTypingChanged(false)
+                            }
+                        },
+                        placeholder = {
+                            Text(if (isRecording) "Registrazione vocale..." else "Scrivi un messaggio...")
+                        },
+                        enabled = !isRecording,
+                        maxLines = 4,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(22.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    if (draft.isNotBlank()) {
+                        IconButton(
+                            onClick = {
+                                onSendMessage(draft)
+                                draft = ""
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Invia",
+                                tint = BeeperPrimary,
+                            )
+                        }
+                    } else {
+                        IconButton(
+                            onClick = {
+                                if (isRecording) {
+                                    stopRecordingAndSend()
+                                } else {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) startRecording()
+                                    else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = if (isRecording) Icons.Default.Stop else Icons.Default.Mic,
+                                contentDescription = if (isRecording) "Ferma e invia" else "Nota vocale",
+                                tint = if (isRecording) BeeperError else BeeperTextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+    ) { padding ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            item(key = "load_more") {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TextButton(onClick = onPaginateBackwards) {
+                        Text("Carica messaggi precedenti", color = BeeperTextSecondary, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            items(messages, key = { it.id }) { msg ->
+                MessageBubble(
+                    message = msg,
+                    isDirectRoom = room?.isDirect == true,
+                    onReply = { onReplyTo(msg) },
+                    onCopy = { clipboard.setText(AnnotatedString(msg.body)) },
+                    onEdit = { onEditMessage(msg) },
+                    onDelete = { onRedactMessage(msg.eventId) },
+                    onReact = { emoji -> onToggleReaction(msg.eventId, emoji) },
+                    onLoadMedia = onLoadMedia,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MessageBubble(
+    message: ChatMessage,
+    isDirectRoom: Boolean,
+    onReply: () -> Unit,
+    onCopy: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onReact: (String) -> Unit,
+    onLoadMedia: suspend (MediaSource) -> ByteArray?,
+) {
+    if (message.kind == MessageKind.NOTICE) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = message.body,
+                color = BeeperTextSecondary,
+                fontSize = 11.sp,
+            )
+        }
+        return
+    }
+
+    var menuExpanded by remember { mutableStateOf(false) }
+    val alignment = if (message.isOwn) Alignment.CenterEnd else Alignment.CenterStart
+    val bubbleColor = if (message.isOwn) BeeperPrimary else BeeperSurfaceElevated
+
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = alignment,
+    ) {
+        Column(
+            horizontalAlignment = if (message.isOwn) Alignment.End else Alignment.Start,
+            modifier = Modifier.widthIn(max = 300.dp),
+        ) {
+            Surface(
+                color = bubbleColor,
+                shape = RoundedCornerShape(
+                    topStart = 16.dp,
+                    topEnd = 16.dp,
+                    bottomStart = if (message.isOwn) 16.dp else 4.dp,
+                    bottomEnd = if (message.isOwn) 4.dp else 16.dp,
+                ),
+                modifier = Modifier.combinedClickable(
+                    onClick = {},
+                    onLongClick = { menuExpanded = true },
+                ),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    if (!message.isOwn && !isDirectRoom) {
+                        Text(
+                            text = message.senderName,
+                            color = BeeperPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                    }
+
+                    if (message.replyToBody != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.Black.copy(alpha = 0.2f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            if (message.replyToSender != null) {
+                                Text(
+                                    text = message.replyToSender,
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = message.replyToBody,
+                                color = Color.White.copy(alpha = 0.8f),
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+
+                    when (message.kind) {
+                        MessageKind.IMAGE -> {
+                            val source = message.mediaSource
+                            if (source != null) {
+                                MatrixImageAttachment(source = source, onLoadMedia = onLoadMedia)
+                            }
+                            if (message.body.isNotBlank() && message.body != message.filename) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(text = message.body, color = Color.White, fontSize = 14.sp)
+                            }
+                        }
+                        MessageKind.AUDIO -> {
+                            MatrixAudioAttachment(
+                                label = message.filename ?: "Messaggio vocale",
+                                source = message.mediaSource,
+                                onLoadMedia = onLoadMedia,
+                            )
+                        }
+                        MessageKind.FILE, MessageKind.VIDEO -> {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.AttachFile, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(text = message.filename ?: message.body, color = Color.White, fontSize = 14.sp)
+                            }
+                        }
+                        else -> {
+                            Text(
+                                text = message.body,
+                                color = if (message.kind == MessageKind.REDACTED) Color.White.copy(alpha = 0.6f) else Color.White,
+                                fontSize = 14.sp,
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.End,
+                        modifier = Modifier.align(Alignment.End),
+                    ) {
+                        if (message.isEdited) {
+                            Text(
+                                text = "modificato • ",
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 10.sp,
+                            )
+                        }
+                        Text(
+                            text = formatMessageTime(message.timestampMs),
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 10.sp,
+                        )
+                        if (message.sendStatus == SendStatus.SENDING) {
+                            Text(" • …", color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
+                        } else if (message.sendStatus == SendStatus.FAILED) {
+                            Text(" • !", color = BeeperError, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            if (message.reactions.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(top = 3.dp),
+                ) {
+                    for (r in message.reactions) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (r.reactedByMe) BeeperPrimary.copy(alpha = 0.35f) else BeeperSurfaceElevated,
+                                )
+                                .clickable { onReact(r.emoji) }
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "${r.emoji} ${r.count}",
+                                color = BeeperTextPrimary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                }
+            }
+
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+            ) {
+                Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                    listOf("👍", "❤️", "😂", "😮", "😢", "🙏").forEach { emoji ->
+                        Text(
+                            text = emoji,
+                            fontSize = 20.sp,
+                            modifier = Modifier
+                                .clickable {
+                                    menuExpanded = false
+                                    onReact(emoji)
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                DropdownMenuItem(
+                    text = { Text("Rispondi") },
+                    onClick = {
+                        menuExpanded = false
+                        onReply()
+                    },
+                )
+                if (message.body.isNotBlank()) {
+                    DropdownMenuItem(
+                        text = { Text("Copia testo") },
+                        onClick = {
+                            menuExpanded = false
+                            onCopy()
+                        },
+                    )
+                }
+                if (message.isOwn && message.kind == MessageKind.TEXT && message.eventId != null) {
+                    DropdownMenuItem(
+                        text = { Text("Modifica") },
+                        onClick = {
+                            menuExpanded = false
+                            onEdit()
+                        },
+                    )
+                }
+                if (message.isOwn && message.kind != MessageKind.REDACTED && message.eventId != null) {
+                    DropdownMenuItem(
+                        text = { Text("Elimina", color = BeeperError) },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MatrixAudioAttachment(
+    label: String,
+    source: MediaSource?,
+    onLoadMedia: suspend (MediaSource) -> ByteArray?,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isPlaying by remember { mutableStateOf(false) }
+    var player by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { player?.release() }
+        }
+    }
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(
+            onClick = {
+                if (isPlaying) {
+                    runCatching { player?.stop(); player?.release() }
+                    player = null
+                    isPlaying = false
+                } else if (source != null) {
+                    scope.launch {
+                        val bytes = onLoadMedia(source) ?: return@launch
+                        val temp = File(context.cacheDir, "play_${System.currentTimeMillis()}.m4a")
+                        temp.writeBytes(bytes)
+                        val mp = MediaPlayer().apply {
+                            setDataSource(temp.absolutePath)
+                            prepare()
+                            setOnCompletionListener {
+                                isPlaying = false
+                                runCatching { release() }
+                                player = null
+                            }
+                            start()
+                        }
+                        player = mp
+                        isPlaying = true
+                    }
+                }
+            },
+            modifier = Modifier.size(32.dp),
+        ) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                contentDescription = "Riproduci",
+                tint = Color.White,
+            )
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        Icon(Icons.Default.Mic, contentDescription = null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(text = label, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun MatrixImageAttachment(
+    source: MediaSource,
+    onLoadMedia: suspend (MediaSource) -> ByteArray?,
+) {
+    val bytes by produceState<ByteArray?>(initialValue = null, key1 = source) {
+        value = onLoadMedia(source)
+    }
+    val bitmap = remember(bytes) {
+        bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 220.dp)
+                .clip(RoundedCornerShape(10.dp)),
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(120.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.Black.copy(alpha = 0.25f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("Caricamento immagine...", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+        }
+    }
+}
+
+private fun formatMessageTime(tsMs: Long): String {
+    if (tsMs <= 0L) return ""
+    return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(tsMs))
+}

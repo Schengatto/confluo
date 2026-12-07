@@ -1,0 +1,370 @@
+package it.farnararo.beeper.model
+
+import androidx.compose.ui.graphics.Color
+import org.matrix.rustcomponents.sdk.MediaSource
+
+enum class BridgeCategory(val label: String) {
+    MESSAGING("Messaggistica"),
+    SOCIAL("Social"),
+    AI("Assistenti AI"),
+    MATRIX("Matrix"),
+}
+
+/**
+ * Reti supportate da Confluo (Mautrix bridges, canali social e bot AI su Matrix).
+ */
+enum class BridgeNetwork(
+    val displayName: String,
+    val shortLabel: String,
+    val badgeColor: Color,
+    val category: BridgeCategory,
+    val botLocalpartPrefixes: List<String>,
+    val userIdMarkers: List<String>,
+) {
+    WHATSAPP(
+        displayName = "WhatsApp",
+        shortLabel = "WA",
+        badgeColor = Color(0xFF25D366),
+        category = BridgeCategory.MESSAGING,
+        botLocalpartPrefixes = listOf("whatsappbot"),
+        userIdMarkers = listOf("@whatsapp_", "whatsappbot", "whatsapp"),
+    ),
+    INSTAGRAM(
+        displayName = "Instagram",
+        shortLabel = "IG",
+        badgeColor = Color(0xFFE4405F),
+        category = BridgeCategory.SOCIAL,
+        botLocalpartPrefixes = listOf("instagrambot"),
+        userIdMarkers = listOf("@instagram_", "@ig_", "instagrambot", "instagram"),
+    ),
+    MESSENGER(
+        displayName = "Messenger",
+        shortLabel = "FB",
+        badgeColor = Color(0xFF0084FF),
+        category = BridgeCategory.MESSAGING,
+        botLocalpartPrefixes = listOf("metabot", "facebookbot", "messengerbot"),
+        userIdMarkers = listOf("@meta_", "@facebook_", "@fb_", "metabot", "messenger"),
+    ),
+    TELEGRAM(
+        displayName = "Telegram",
+        shortLabel = "TG",
+        badgeColor = Color(0xFF26A5E4),
+        category = BridgeCategory.MESSAGING,
+        botLocalpartPrefixes = listOf("telegrambot"),
+        userIdMarkers = listOf("@telegram_", "telegrambot", "telegram"),
+    ),
+    SIGNAL(
+        displayName = "Signal",
+        shortLabel = "SG",
+        badgeColor = Color(0xFF3A76F0),
+        category = BridgeCategory.MESSAGING,
+        botLocalpartPrefixes = listOf("signalbot"),
+        userIdMarkers = listOf("@signal_", "signalbot", "signal"),
+    ),
+    GOOGLE_MESSAGES(
+        displayName = "Google Messages",
+        shortLabel = "SMS",
+        badgeColor = Color(0xFF1A73E8),
+        category = BridgeCategory.MESSAGING,
+        botLocalpartPrefixes = listOf("gmessagesbot"),
+        userIdMarkers = listOf("@gmessages_", "gmessagesbot", "gmessages"),
+    ),
+    GOOGLE_CHAT(
+        displayName = "Google Chat",
+        shortLabel = "GC",
+        badgeColor = Color(0xFF00AC47),
+        category = BridgeCategory.MESSAGING,
+        botLocalpartPrefixes = listOf("googlechatbot", "gchatbot"),
+        userIdMarkers = listOf("@googlechat_", "@gchat_", "googlechatbot", "gchatbot"),
+    ),
+    GOOGLE_VOICE(
+        displayName = "Google Voice",
+        shortLabel = "GV",
+        badgeColor = Color(0xFF34A853),
+        category = BridgeCategory.MESSAGING,
+        botLocalpartPrefixes = listOf("gvoicebot", "googlevoicebot"),
+        userIdMarkers = listOf("@gvoice_", "@googlevoice_", "gvoicebot", "googlevoice"),
+    ),
+    DISCORD(
+        displayName = "Discord",
+        shortLabel = "DC",
+        badgeColor = Color(0xFF5865F2),
+        category = BridgeCategory.MESSAGING,
+        botLocalpartPrefixes = listOf("discordbot"),
+        userIdMarkers = listOf("@discord_", "discordbot", "discord"),
+    ),
+    SLACK(
+        displayName = "Slack",
+        shortLabel = "SL",
+        badgeColor = Color(0xFFE01E5A),
+        category = BridgeCategory.MESSAGING,
+        botLocalpartPrefixes = listOf("slackbot"),
+        userIdMarkers = listOf("@slack_", "slackbot", "slack"),
+    ),
+    LINKEDIN(
+        displayName = "LinkedIn",
+        shortLabel = "IN",
+        badgeColor = Color(0xFF0A66C2),
+        category = BridgeCategory.SOCIAL,
+        botLocalpartPrefixes = listOf("linkedinbot"),
+        userIdMarkers = listOf("@linkedin_", "linkedinbot", "linkedin"),
+    ),
+    X(
+        displayName = "X",
+        shortLabel = "X",
+        badgeColor = Color(0xFF1F2328),
+        category = BridgeCategory.SOCIAL,
+        botLocalpartPrefixes = listOf("twitterbot", "xbot"),
+        userIdMarkers = listOf("@twitter_", "@x_", "twitterbot", "xbot"),
+    ),
+    REDDIT(
+        displayName = "Reddit",
+        shortLabel = "RD",
+        badgeColor = Color(0xFFFF4500),
+        category = BridgeCategory.SOCIAL,
+        botLocalpartPrefixes = listOf("redditbot"),
+        userIdMarkers = listOf("@reddit_", "redditbot", "reddit"),
+    ),
+    TUMBLR(
+        displayName = "Tumblr",
+        shortLabel = "TB",
+        badgeColor = Color(0xFF001935),
+        category = BridgeCategory.SOCIAL,
+        botLocalpartPrefixes = listOf("tumblrbot"),
+        userIdMarkers = listOf("@tumblr_", "tumblrbot", "tumblr"),
+    ),
+    LINE(
+        displayName = "LINE",
+        shortLabel = "LN",
+        badgeColor = Color(0xFF06C755),
+        category = BridgeCategory.MESSAGING,
+        botLocalpartPrefixes = listOf("linebot"),
+        userIdMarkers = listOf("@line_", "linebot"),
+    ),
+    VIBER(
+        displayName = "Viber",
+        shortLabel = "VB",
+        badgeColor = Color(0xFF7360F2),
+        category = BridgeCategory.MESSAGING,
+        botLocalpartPrefixes = listOf("viberbot"),
+        userIdMarkers = listOf("@viber_", "viberbot", "viber"),
+    ),
+    SNAPCHAT(
+        displayName = "Snapchat",
+        shortLabel = "SC",
+        badgeColor = Color(0xFFE5C100),
+        category = BridgeCategory.SOCIAL,
+        botLocalpartPrefixes = listOf("snapchatbot"),
+        userIdMarkers = listOf("@snapchat_", "snapchatbot", "snapchat"),
+    ),
+    WECHAT(
+        displayName = "WeChat",
+        shortLabel = "WC",
+        badgeColor = Color(0xFF07C160),
+        category = BridgeCategory.MESSAGING,
+        botLocalpartPrefixes = listOf("wechatbot"),
+        userIdMarkers = listOf("@wechat_", "wechatbot", "wechat"),
+    ),
+    GROUPME(
+        displayName = "GroupMe",
+        shortLabel = "GM",
+        badgeColor = Color(0xFF00AFF0),
+        category = BridgeCategory.MESSAGING,
+        botLocalpartPrefixes = listOf("groupmebot"),
+        userIdMarkers = listOf("@groupme_", "groupmebot", "groupme"),
+    ),
+    CLAUDE(
+        displayName = "Claude Duet",
+        shortLabel = "CL",
+        badgeColor = Color(0xFFD97757),
+        category = BridgeCategory.AI,
+        botLocalpartPrefixes = listOf("claudebot", "claude", "anthropicbot"),
+        userIdMarkers = listOf("@claude_", "@claudebot", "claudebot", "claude duet", "anthropic"),
+    ),
+    CHATGPT(
+        displayName = "ChatGPT",
+        shortLabel = "GP",
+        badgeColor = Color(0xFF10A37F),
+        category = BridgeCategory.AI,
+        botLocalpartPrefixes = listOf("chatgptbot", "openaibot", "gptbot"),
+        userIdMarkers = listOf("@chatgpt", "@openai", "chatgptbot", "chatgpt"),
+    ),
+    GROK(
+        displayName = "Grok Bot",
+        shortLabel = "GK",
+        badgeColor = Color(0xFF374151),
+        category = BridgeCategory.AI,
+        botLocalpartPrefixes = listOf("grokbot", "grok"),
+        userIdMarkers = listOf("@grok", "grokbot"),
+    ),
+    MUSE(
+        displayName = "Muse",
+        shortLabel = "MS",
+        badgeColor = Color(0xFF2563EB),
+        category = BridgeCategory.AI,
+        botLocalpartPrefixes = listOf("musebot", "muse"),
+        userIdMarkers = listOf("@muse", "musebot"),
+    ),
+    MATRIX(
+        displayName = "Matrix",
+        shortLabel = "MX",
+        badgeColor = Color(0xFF0DBD8B),
+        category = BridgeCategory.MATRIX,
+        botLocalpartPrefixes = emptyList(),
+        userIdMarkers = emptyList(),
+    );
+
+    companion object {
+        val filterableNetworks: List<BridgeNetwork> = entries
+    }
+}
+
+enum class InboxTab(val label: String) {
+    INBOX("Inbox"),
+    UNREAD("Non lette"),
+    ARCHIVE("Archivio"),
+}
+
+/**
+ * Rileva la rete di origine e se la stanza e' una chat di gestione del bridge Mautrix.
+ */
+object BridgeNetworkDetector {
+
+    fun detectNetwork(
+        displayName: String?,
+        topic: String?,
+        canonicalAlias: String?,
+        memberUserIds: List<String>,
+    ): BridgeNetwork {
+        val haystack = buildString {
+            memberUserIds.forEach { append(it.lowercase()).append(' ') }
+            displayName?.let { append(it.lowercase()).append(' ') }
+            canonicalAlias?.let { append(it.lowercase()).append(' ') }
+            topic?.let { append(it.lowercase()) }
+        }
+
+        // Controlla prima i prefissi dei ghost user / bot (es. @whatsapp_12345:example.org)
+        for (network in BridgeNetwork.entries) {
+            if (network == BridgeNetwork.MATRIX) continue
+            if (memberUserIds.any { uid ->
+                    val lower = uid.lowercase()
+                    val localpart = lower.removePrefix("@").substringBefore(":")
+                    network.botLocalpartPrefixes.any { prefix -> localpart == prefix } ||
+                        network.userIdMarkers.any { marker -> lower.contains(marker) }
+                }
+            ) {
+                return network
+            }
+        }
+
+        // Fallback su nome stanza / alias / topic (es. "WhatsApp bridge bot", "(WA)")
+        for (network in BridgeNetwork.entries) {
+            if (network == BridgeNetwork.MATRIX) continue
+            if (network.userIdMarkers.any { marker ->
+                    !marker.startsWith("@") && haystack.contains(marker)
+                }
+            ) {
+                return network
+            }
+        }
+
+        return BridgeNetwork.MATRIX
+    }
+
+    fun isBridgeBotRoom(
+        displayName: String?,
+        memberUserIds: List<String>,
+    ): Boolean {
+        val botPrefixes = BridgeNetwork.entries
+            .filter { it.category != BridgeCategory.AI }
+            .flatMap { it.botLocalpartPrefixes }
+        val hasOnlyBotAndSelf = memberUserIds.isNotEmpty() && memberUserIds.any { uid ->
+            val localpart = uid.removePrefix("@").substringBefore(":").lowercase()
+            botPrefixes.any { prefix -> localpart == prefix }
+        }
+        if (hasOnlyBotAndSelf && memberUserIds.size <= 2) return true
+
+        val lowerName = displayName?.lowercase().orEmpty()
+        return lowerName.endsWith("bridge bot") || lowerName.contains("mautrix-")
+    }
+}
+
+data class ChatRoomSummary(
+    val id: String,
+    val displayName: String,
+    val lastMessage: String,
+    val lastTimestampMs: Long,
+    val unreadCount: Int,
+    val isMarkedUnread: Boolean = false,
+    val isEncrypted: Boolean,
+    val isDirect: Boolean,
+    val isPinned: Boolean,
+    val isLowPriority: Boolean,
+    val network: BridgeNetwork,
+    val avatarUrl: String?,
+    val isBridgeBotRoom: Boolean,
+)
+
+enum class MessageKind {
+    TEXT,
+    IMAGE,
+    AUDIO,
+    VIDEO,
+    FILE,
+    NOTICE,
+    REDACTED,
+    OTHER,
+}
+
+enum class SendStatus {
+    SENT,
+    SENDING,
+    FAILED,
+}
+
+data class ReactionCount(
+    val emoji: String,
+    val count: Int,
+    val reactedByMe: Boolean,
+)
+
+data class ChatMessage(
+    val id: String,
+    val eventId: String?,
+    val senderId: String,
+    val senderName: String,
+    val isOwn: Boolean,
+    val timestampMs: Long,
+    val body: String,
+    val kind: MessageKind,
+    val mediaSource: MediaSource? = null,
+    val mimeType: String? = null,
+    val filename: String? = null,
+    val replyToBody: String? = null,
+    val replyToSender: String? = null,
+    val reactions: List<ReactionCount> = emptyList(),
+    val sendStatus: SendStatus = SendStatus.SENT,
+    val isEdited: Boolean = false,
+)
+
+data class BridgeStatus(
+    val network: BridgeNetwork,
+    val botUserId: String,
+    val roomId: String?,
+    val isConnected: Boolean,
+    val summary: String,
+)
+
+data class UserSearchHit(
+    val userId: String,
+    val displayName: String?,
+    val avatarUrl: String?,
+)
+
+enum class SyncStatus {
+    DISCONNECTED,
+    CONNECTING,
+    RUNNING,
+    OFFLINE,
+    ERROR,
+}

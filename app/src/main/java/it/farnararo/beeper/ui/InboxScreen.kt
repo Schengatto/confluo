@@ -1,0 +1,605 @@
+package it.farnararo.beeper.ui
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import it.farnararo.beeper.model.BridgeNetwork
+import it.farnararo.beeper.model.ChatRoomSummary
+import it.farnararo.beeper.model.InboxTab
+import it.farnararo.beeper.model.SyncStatus
+import it.farnararo.beeper.model.UserSearchHit
+import it.farnararo.beeper.ui.components.AvatarWithNetworkBadge
+import it.farnararo.beeper.ui.theme.BeeperBackground
+import it.farnararo.beeper.ui.theme.BeeperDivider
+import it.farnararo.beeper.ui.theme.BeeperError
+import it.farnararo.beeper.ui.theme.BeeperPrimary
+import it.farnararo.beeper.ui.theme.BeeperSuccess
+import it.farnararo.beeper.ui.theme.BeeperSurface
+import it.farnararo.beeper.ui.theme.BeeperSurfaceElevated
+import it.farnararo.beeper.ui.theme.BeeperTextPrimary
+import it.farnararo.beeper.ui.theme.BeeperTextSecondary
+import it.farnararo.beeper.ui.theme.BeeperWarning
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun InboxScreen(
+    rooms: List<ChatRoomSummary>,
+    allRooms: List<ChatRoomSummary>,
+    selectedTab: InboxTab,
+    selectedNetwork: BridgeNetwork?,
+    searchQuery: String,
+    syncStatus: SyncStatus,
+    userSearchResults: List<UserSearchHit>,
+    onSelectTab: (InboxTab) -> Unit,
+    onSelectNetwork: (BridgeNetwork?) -> Unit,
+    onSearchChange: (String) -> Unit,
+    onOpenRoom: (String) -> Unit,
+    onTogglePin: (roomId: String, currentlyPinned: Boolean) -> Unit,
+    onToggleArchive: (roomId: String, currentlyArchived: Boolean) -> Unit,
+    onToggleUnread: (roomId: String, currentlyUnread: Boolean) -> Unit,
+    onSearchUsers: (String) -> Unit,
+    onClearUserSearch: () -> Unit,
+    onStartDirectChat: (userId: String, title: String?) -> Unit,
+    onCreateGroupChat: (name: String, inviteIds: List<String>) -> Unit,
+    onOpenBridges: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    var searchExpanded by remember { mutableStateOf(false) }
+    var showNewChatDialog by remember { mutableStateOf(false) }
+
+    Scaffold(
+        containerColor = BeeperBackground,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = BeeperSurface),
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Inbox",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 22.sp,
+                            color = BeeperTextPrimary,
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        SyncStatusPill(syncStatus)
+                    }
+                },
+                actions = {
+                    IconButton(onClick = {
+                        searchExpanded = !searchExpanded
+                        if (!searchExpanded) onSearchChange("")
+                    }) {
+                        Icon(
+                            imageVector = if (searchExpanded) Icons.Default.Close else Icons.Default.Search,
+                            contentDescription = "Cerca",
+                            tint = BeeperTextPrimary,
+                        )
+                    }
+                    IconButton(onClick = onOpenBridges) {
+                        Icon(
+                            imageVector = Icons.Default.Hub,
+                            contentDescription = "Reti e Bridge",
+                            tint = BeeperTextPrimary,
+                        )
+                    }
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "Impostazioni",
+                            tint = BeeperTextPrimary,
+                        )
+                    }
+                },
+            )
+        },
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = { showNewChatDialog = true },
+                containerColor = BeeperPrimary,
+                contentColor = Color.White,
+            ) {
+                Icon(Icons.Default.Edit, contentDescription = "Nuova chat")
+            }
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            if (searchExpanded) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = { Text("Cerca chat o messaggi...") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+
+            TabRow(
+                selectedTabIndex = selectedTab.ordinal,
+                containerColor = BeeperSurface,
+                contentColor = BeeperPrimary,
+                indicator = { tabPositions ->
+                    TabRowDefaults.SecondaryIndicator(
+                        Modifier.tabIndicatorOffset(tabPositions[selectedTab.ordinal]),
+                        color = BeeperPrimary,
+                    )
+                },
+            ) {
+                InboxTab.entries.forEach { tab ->
+                    Tab(
+                        selected = selectedTab == tab,
+                        onClick = { onSelectTab(tab) },
+                        text = {
+                            Text(
+                                text = tab.label,
+                                fontWeight = if (selectedTab == tab) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selectedTab == tab) BeeperTextPrimary else BeeperTextSecondary,
+                            )
+                        },
+                    )
+                }
+            }
+
+            NetworkFilterRow(
+                allRooms = allRooms,
+                selectedNetwork = selectedNetwork,
+                onSelectNetwork = onSelectNetwork,
+            )
+
+            HorizontalDivider(color = BeeperDivider)
+
+            if (rooms.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (syncStatus == SyncStatus.CONNECTING) {
+                            "Sincronizzazione chat in corso..."
+                        } else {
+                            "Nessuna chat trovata"
+                        },
+                        color = BeeperTextSecondary,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 84.dp, top = 4.dp),
+                ) {
+                    items(rooms, key = { it.id }) { room ->
+                        RoomRow(
+                            room = room,
+                            onClick = { onOpenRoom(room.id) },
+                            onTogglePin = { onTogglePin(room.id, room.isPinned) },
+                            onToggleArchive = { onToggleArchive(room.id, room.isLowPriority) },
+                            onToggleUnread = {
+                                onToggleUnread(room.id, room.unreadCount > 0 || room.isMarkedUnread)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNewChatDialog) {
+        NewChatDialog(
+            userSearchResults = userSearchResults,
+            onSearchUsers = onSearchUsers,
+            onDismiss = {
+                onClearUserSearch()
+                showNewChatDialog = false
+            },
+            onStartDirect = { userId, title ->
+                onClearUserSearch()
+                showNewChatDialog = false
+                onStartDirectChat(userId, title)
+            },
+            onCreateGroup = { name, invites ->
+                onClearUserSearch()
+                showNewChatDialog = false
+                onCreateGroupChat(name, invites)
+            },
+        )
+    }
+}
+
+@Composable
+private fun NewChatDialog(
+    userSearchResults: List<UserSearchHit>,
+    onSearchUsers: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onStartDirect: (userId: String, title: String?) -> Unit,
+    onCreateGroup: (name: String, inviteIds: List<String>) -> Unit,
+) {
+    var targetInput by remember { mutableStateOf("") }
+    var groupName by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BeeperSurface,
+        titleContentColor = BeeperTextPrimary,
+        textContentColor = BeeperTextPrimary,
+        title = { Text("Nuova chat", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = targetInput,
+                    onValueChange = {
+                        targetInput = it
+                        onSearchUsers(it)
+                    },
+                    label = { Text("Cerca utente o @id:server") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = groupName,
+                    onValueChange = { groupName = it },
+                    label = { Text("Nome gruppo (opzionale)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (userSearchResults.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Risultati", color = BeeperTextSecondary, fontSize = 12.sp)
+                        userSearchResults.take(4).forEach { hit ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(BeeperSurfaceElevated)
+                                    .clickable { onStartDirect(hit.userId, hit.displayName) }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column {
+                                    Text(
+                                        text = hit.displayName ?: hit.userId,
+                                        color = BeeperTextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                    )
+                                    Text(
+                                        text = hit.userId,
+                                        color = BeeperTextSecondary,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val clean = targetInput.trim()
+                    if (groupName.isNotBlank()) {
+                        val invites = clean.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                        onCreateGroup(groupName.trim(), invites)
+                    } else if (clean.isNotEmpty()) {
+                        onStartDirect(clean, null)
+                    }
+                },
+            ) {
+                Text(if (groupName.isNotBlank()) "Crea gruppo" else "Avvia chat", color = BeeperPrimary)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Annulla", color = BeeperTextSecondary)
+            }
+        },
+    )
+}
+
+@Composable
+private fun SyncStatusPill(status: SyncStatus) {
+    val (color, label) = when (status) {
+        SyncStatus.RUNNING -> BeeperSuccess to "Live"
+        SyncStatus.CONNECTING -> BeeperWarning to "Sync"
+        SyncStatus.OFFLINE -> BeeperTextSecondary to "Offline"
+        SyncStatus.ERROR -> BeeperError to "Errore"
+        SyncStatus.DISCONNECTED -> BeeperTextSecondary to "Off"
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(color.copy(alpha = 0.15f))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        Spacer(modifier = Modifier.width(5.dp))
+        Text(text = label, color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun NetworkFilterRow(
+    allRooms: List<ChatRoomSummary>,
+    selectedNetwork: BridgeNetwork?,
+    onSelectNetwork: (BridgeNetwork?) -> Unit,
+) {
+    val nonBotRooms = remember(allRooms) { allRooms.filter { !it.isBridgeBotRoom && !it.isLowPriority } }
+    val activeNetworks = remember(nonBotRooms) {
+        val present = nonBotRooms.map { it.network }.toSet()
+        BridgeNetwork.entries.filter { it in present }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val totalUnread = nonBotRooms.sumOf { it.unreadCount }
+        FilterChip(
+            selected = selectedNetwork == null,
+            onClick = { onSelectNetwork(null) },
+            label = {
+                Text(if (totalUnread > 0) "Tutte ($totalUnread)" else "Tutte")
+            },
+            colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = BeeperPrimary,
+                selectedLabelColor = Color.White,
+                containerColor = BeeperSurfaceElevated,
+                labelColor = BeeperTextPrimary,
+            ),
+        )
+
+        for (network in activeNetworks) {
+            val unread = nonBotRooms.filter { it.network == network }.sumOf { it.unreadCount }
+            val selected = selectedNetwork == network
+            FilterChip(
+                selected = selected,
+                onClick = { onSelectNetwork(network) },
+                label = {
+                    Text(if (unread > 0) "${network.displayName} ($unread)" else network.displayName)
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = network.badgeColor,
+                    selectedLabelColor = Color.White,
+                    containerColor = BeeperSurfaceElevated,
+                    labelColor = BeeperTextPrimary,
+                ),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RoomRow(
+    room: ChatRoomSummary,
+    onClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    onToggleArchive: () -> Unit,
+    onToggleUnread: () -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val hasUnread = room.unreadCount > 0 || room.isMarkedUnread
+
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = { menuExpanded = true },
+                )
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AvatarWithNetworkBadge(
+                name = room.displayName,
+                network = room.network,
+                size = 48.dp,
+            )
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = room.displayName,
+                        color = BeeperTextPrimary,
+                        fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (room.isPinned) {
+                        Icon(
+                            imageVector = Icons.Default.PushPin,
+                            contentDescription = null,
+                            tint = BeeperTextSecondary,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .padding(end = 2.dp),
+                        )
+                    }
+                    if (room.isEncrypted) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = BeeperTextSecondary,
+                            modifier = Modifier
+                                .size(13.dp)
+                                .padding(end = 4.dp),
+                        )
+                    }
+                    Text(
+                        text = formatTimestamp(room.lastTimestampMs),
+                        color = if (hasUnread) BeeperPrimary else BeeperTextSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(3.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = room.lastMessage.ifBlank { "Nessun messaggio" },
+                        color = if (hasUnread) BeeperTextPrimary else BeeperTextSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (room.unreadCount > 0) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(BeeperPrimary)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = room.unreadCount.toString(),
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    } else if (room.isMarkedUnread) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(BeeperPrimary),
+                        )
+                    }
+                }
+            }
+        }
+
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text(if (room.isPinned) "Rimuovi pin" else "Fissa in alto") },
+                onClick = {
+                    menuExpanded = false
+                    onTogglePin()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(if (hasUnread) "Segna come letto" else "Segna come non letto") },
+                onClick = {
+                    menuExpanded = false
+                    onToggleUnread()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(if (room.isLowPriority) "Ripristina in Inbox" else "Archivia chat") },
+                onClick = {
+                    menuExpanded = false
+                    onToggleArchive()
+                },
+            )
+        }
+    }
+}
+
+private fun formatTimestamp(tsMs: Long): String {
+    if (tsMs <= 0L) return ""
+    val cal = Calendar.getInstance()
+    val todayDay = cal.get(Calendar.DAY_OF_YEAR)
+    val todayYear = cal.get(Calendar.YEAR)
+
+    val msgCal = Calendar.getInstance().apply { timeInMillis = tsMs }
+    return if (msgCal.get(Calendar.YEAR) == todayYear && msgCal.get(Calendar.DAY_OF_YEAR) == todayDay) {
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(tsMs))
+    } else {
+        SimpleDateFormat("dd/MM", Locale.getDefault()).format(Date(tsMs))
+    }
+}

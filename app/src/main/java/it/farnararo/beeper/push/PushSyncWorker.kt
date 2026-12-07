@@ -1,0 +1,77 @@
+package it.farnararo.beeper.push
+
+import android.content.Context
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import it.farnararo.beeper.BeeperApp
+import kotlinx.coroutines.delay
+import java.util.concurrent.TimeUnit
+
+class PushSyncWorker(
+    appContext: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val app = applicationContext as? BeeperApp ?: return Result.failure()
+        val manager = app.matrixManager
+        if (!manager.isLoggedIn.value) {
+            val restored = manager.tryRestoreSession()
+            if (!restored) return Result.success()
+            delay(3000)
+        }
+
+        val unreadRooms = manager.rooms.value.filter {
+            !it.isBridgeBotRoom && !it.isLowPriority && (it.unreadCount > 0 || it.isMarkedUnread)
+        }
+        if (unreadRooms.isNotEmpty()) {
+            val top = unreadRooms.first()
+            val fingerprint = "${top.id}:${top.lastTimestampMs}:${unreadRooms.size}"
+            val lastSeen = app.sessionStore.getLastNotifiedEventId()
+            if (lastSeen != fingerprint) {
+                val totalUnread = unreadRooms.sumOf { maxOf(it.unreadCount, if (it.isMarkedUnread) 1 else 0) }
+                val title = if (unreadRooms.size == 1) {
+                    "${top.network.displayName} • ${top.displayName}"
+                } else {
+                    "$totalUnread nuovi messaggi in ${unreadRooms.size} chat"
+                }
+                val body = top.lastMessage.ifBlank { "Nuovo messaggio" }
+                NotificationHelper.showMessageNotification(
+                    context = applicationContext,
+                    notificationId = 1001,
+                    title = title,
+                    body = body,
+                )
+                app.sessionStore.setLastNotifiedEventId(fingerprint)
+            }
+        }
+        return Result.success()
+    }
+
+    companion object {
+        private const val WORK_NAME = "beeper_push_sync"
+
+        fun schedule(context: Context) {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val req = PeriodicWorkRequestBuilder<PushSyncWorker>(15, TimeUnit.MINUTES)
+                .setConstraints(constraints)
+                .build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                WORK_NAME,
+                ExistingPeriodicWorkPolicy.UPDATE,
+                req,
+            )
+        }
+
+        fun cancel(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+        }
+    }
+}

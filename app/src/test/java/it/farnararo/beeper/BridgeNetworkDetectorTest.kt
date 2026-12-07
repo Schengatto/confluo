@@ -1,0 +1,118 @@
+package it.farnararo.beeper
+
+import it.farnararo.beeper.model.BridgeNetwork
+import it.farnararo.beeper.model.BridgeNetworkDetector
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BridgeNetworkDetectorTest {
+
+    @Test
+    fun detectsWhatsAppFromGhostUserId() {
+        val network = BridgeNetworkDetector.detectNetwork(
+            displayName = "Mario Rossi",
+            topic = null,
+            canonicalAlias = null,
+            memberUserIds = listOf("@alice:example.org", "@whatsapp_393331234567:example.org"),
+        )
+        assertEquals(BridgeNetwork.WHATSAPP, network)
+    }
+
+    @Test
+    fun detectsMetaMessengerFromGhostUserId() {
+        val network = BridgeNetworkDetector.detectNetwork(
+            displayName = "Gruppo Calcetto",
+            topic = null,
+            canonicalAlias = null,
+            memberUserIds = listOf("@alice:example.org", "@meta_998877:example.org"),
+        )
+        assertEquals(BridgeNetwork.MESSENGER, network)
+    }
+
+    @Test
+    fun detectsSignalTelegramDiscordSlackLinkedinGmessages() {
+        assertEquals(
+            BridgeNetwork.SIGNAL,
+            BridgeNetworkDetector.detectNetwork("Anna", null, null, listOf("@signal_abc:example.org")),
+        )
+        assertEquals(
+            BridgeNetwork.TELEGRAM,
+            BridgeNetworkDetector.detectNetwork("Canale", null, null, listOf("@telegram_123:example.org")),
+        )
+        assertEquals(
+            BridgeNetwork.DISCORD,
+            BridgeNetworkDetector.detectNetwork("Dev", null, null, listOf("@discord_456:example.org")),
+        )
+        assertEquals(
+            BridgeNetwork.SLACK,
+            BridgeNetworkDetector.detectNetwork("General", null, null, listOf("@slack_789:example.org")),
+        )
+        assertEquals(
+            BridgeNetwork.LINKEDIN,
+            BridgeNetworkDetector.detectNetwork("Recruiter", null, null, listOf("@linkedin_111:example.org")),
+        )
+        assertEquals(
+            BridgeNetwork.GOOGLE_MESSAGES,
+            BridgeNetworkDetector.detectNetwork("+39...", null, null, listOf("@gmessages_222:example.org")),
+        )
+    }
+
+    @Test
+    fun detectsExtendedSocialAndAiChannels() {
+        assertEquals(
+            BridgeNetwork.X,
+            BridgeNetworkDetector.detectNetwork("X DM", null, null, listOf("@twitter_123:example.org")),
+        )
+        assertEquals(
+            BridgeNetwork.REDDIT,
+            BridgeNetworkDetector.detectNetwork("Reddit", null, null, listOf("@reddit_abc:example.org")),
+        )
+        assertEquals(
+            BridgeNetwork.CLAUDE,
+            BridgeNetworkDetector.detectNetwork("Claude", null, null, listOf("@claudebot:example.org")),
+        )
+        assertEquals(
+            BridgeNetwork.MUSE,
+            BridgeNetworkDetector.detectNetwork("Muse", null, null, listOf("@musebot:example.org")),
+        )
+        assertEquals(
+            BridgeNetwork.CHATGPT,
+            BridgeNetworkDetector.detectNetwork("ChatGPT", null, null, listOf("@chatgptbot:example.org")),
+        )
+    }
+
+    @Test
+    fun fallsBackToMatrixForNativeRooms() {
+        val network = BridgeNetworkDetector.detectNetwork(
+            displayName = "Casa",
+            topic = "Chat privata",
+            canonicalAlias = null,
+            memberUserIds = listOf("@alice:example.org", "@agent:example.org"),
+        )
+        assertEquals(BridgeNetwork.MATRIX, network)
+    }
+
+    @Test
+    fun identifiesBridgeBotRoomsWithoutHidingAiBots() {
+        assertTrue(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "WhatsApp bridge bot",
+                memberUserIds = listOf("@alice:example.org", "@whatsappbot:example.org"),
+            ),
+        )
+        assertFalse(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "Mario Rossi",
+                memberUserIds = listOf("@alice:example.org", "@whatsapp_39333:example.org"),
+            ),
+        )
+        assertFalse(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "Claude Duet",
+                memberUserIds = listOf("@alice:example.org", "@claudebot:example.org"),
+            ),
+        )
+    }
+}
