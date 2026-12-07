@@ -471,9 +471,9 @@ private fun BridgeWizardDialog(
                 TextButton(onClick = onDismiss) {
                     Text("Fatto", color = ConfluoPrimary, fontWeight = FontWeight.Bold)
                 }
-            } else if (state.roomId != null) {
+            } else if (state.step == WizardStep.ERROR && state.roomId != null) {
                 TextButton(onClick = { onOpenBotChat(state.roomId) }) {
-                    Text("Apri chat bot", color = ConfluoTextSecondary)
+                    Text("Supporto manuale", color = ConfluoTextSecondary)
                 }
             }
         },

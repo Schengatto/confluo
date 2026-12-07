@@ -19,6 +19,7 @@ import it.farnararo.confluo.model.UserSearchHit
 import it.farnararo.confluo.push.PushRegistrar
 import it.farnararo.confluo.push.PushSyncWorker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -427,6 +428,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         val trimmed = command.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
+            val isNewRoom = current.roomId == null
             val roomId = current.roomId ?: run {
                 _wizardState.value = current.copy(step = WizardStep.CONNECTING_ROOM, errorMessage = null)
                 val res = manager.openOrCreateDirectRoom(
@@ -449,6 +451,11 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                 wizardTimelineSession = manager.openTimeline(roomId) { msgs ->
                     handleWizardMessages(msgs)
                 }
+            }
+
+            if (isNewRoom) {
+                // Attendi che il bot accetti l'invito e invii il saluto iniziale prima del comando
+                delay(1500)
             }
 
             val timeline = wizardTimelineSession?.timeline
@@ -479,7 +486,11 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
 
     private fun handleWizardMessages(msgs: List<ChatMessage>) {
         val state = _wizardState.value ?: return
-        val recentBotMsgs = msgs.filter { !it.isOwn && it.timestampMs >= wizardStartMs - 3000L }
+        val recentBotMsgs = msgs.filter { msg ->
+            !msg.isOwn &&
+                msg.timestampMs >= wizardStartMs - 2000L &&
+                !msg.body.trim().lowercase().startsWith("hello, i'm a ")
+        }
         val latestBot = recentBotMsgs.lastOrNull() ?: return
 
         val bodyLower = latestBot.body.lowercase()
