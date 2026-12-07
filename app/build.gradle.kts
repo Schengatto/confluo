@@ -96,6 +96,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.matrix.rust.sdk)
+    implementation("org.rustls:rustls-platform-verifier:0.2.0")
     implementation(libs.coil.compose)
 
     debugImplementation(libs.androidx.compose.ui.tooling)

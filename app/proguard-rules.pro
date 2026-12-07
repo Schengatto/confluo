@@ -1,6 +1,7 @@
 # Matrix Rust SDK (UniFFI + JNA)
 -keep class org.matrix.rustcomponents.** { *; }
 -keep class org.matrix.rustsdk.Android { *; }
+-keep,includedescriptorclasses class org.rustls.platformverifier.** { *; }
 -keep class com.sun.jna.** { *; }
 -dontwarn com.sun.jna.**
 -keepclassmembers class * extends com.sun.jna.Structure {

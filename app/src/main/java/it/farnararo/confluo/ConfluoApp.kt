@@ -4,6 +4,9 @@ import android.app.Application
 import it.farnararo.confluo.data.MatrixClientManager
 import it.farnararo.confluo.data.SessionStore
 import it.farnararo.confluo.push.NotificationHelper
+import org.matrix.rustcomponents.sdk.LogLevel
+import org.matrix.rustcomponents.sdk.TracingConfiguration
+import org.matrix.rustcomponents.sdk.initPlatform
 
 class ConfluoApp : Application() {
     lateinit var sessionStore: SessionStore
@@ -14,6 +17,19 @@ class ConfluoApp : Application() {
     override fun onCreate() {
         super.onCreate()
         org.matrix.rustsdk.Android.init(this)
+        runCatching {
+            initPlatform(
+                TracingConfiguration(
+                    logLevel = LogLevel.INFO,
+                    traceLogPacks = emptyList(),
+                    extraTargets = emptyList(),
+                    writeToStdoutOrSystem = true,
+                    writeToFiles = null,
+                    sentryConfig = null,
+                ),
+                true,
+            )
+        }
         sessionStore = SessionStore(this)
         matrixManager = MatrixClientManager(this, sessionStore)
         NotificationHelper.createChannel(this)
