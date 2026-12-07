@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -264,7 +266,9 @@ fun ChatScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(ConfluoSurface),
+                    .background(ConfluoSurface)
+                    .navigationBarsPadding()
+                    .imePadding(),
             ) {
                 HorizontalDivider(color = ConfluoDivider)
                 if (room?.isBridgeBotRoom == true) {
@@ -275,7 +279,7 @@ fun ChatScreen(
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        listOf("help", "login", "login-qr", "list-logins", "ping").forEach { cmd ->
+                        listOf("help", "login qr", "login phone", "list-logins", "ping").forEach { cmd ->
                             SuggestionChip(
                                 onClick = { onSendMessage(cmd) },
                                 label = { Text(cmd, fontSize = 12.sp) },

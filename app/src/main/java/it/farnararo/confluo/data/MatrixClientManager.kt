@@ -474,6 +474,7 @@ class MatrixClientManager(
             )
             val newRoomId = c.createRoom(params)
             runCatching { c.awaitRoomRemoteEcho(newRoomId) }
+            scheduleRoomRefresh()
             newRoomId
         }
     }
@@ -502,6 +503,7 @@ class MatrixClientManager(
             )
             val newRoomId = c.createRoom(params)
             runCatching { c.awaitRoomRemoteEcho(newRoomId) }
+            scheduleRoomRefresh()
             newRoomId
         }
     }
