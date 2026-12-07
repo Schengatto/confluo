@@ -321,23 +321,26 @@ private fun BridgeWizardDialog(
                         )
                         if (supportsQrAndPhone) {
                             Button(
-                                onClick = { onSendCommand("login qr") },
-                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(Icons.Default.QrCode2, contentDescription = null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Collega con QR Code")
-                            }
-                            OutlinedButton(
                                 onClick = { onSendCommand("login phone") },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Default.Phone, contentDescription = null)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Collega con numero di telefono")
+                            }
+                            TextButton(
+                                onClick = { onSendCommand("login qr") },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    "Hai un secondo dispositivo? Usa QR",
+                                    color = ConfluoTextSecondary,
+                                    fontSize = 12.sp,
+                                )
                             }
                         } else {
                             Button(
