@@ -406,6 +406,19 @@ class MatrixClientManager(
         }
     }
 
+    private val readyNetworks = setOf(
+        BridgeNetwork.WHATSAPP,
+        BridgeNetwork.INSTAGRAM,
+        BridgeNetwork.MESSENGER,
+        BridgeNetwork.TELEGRAM,
+        BridgeNetwork.SIGNAL,
+        BridgeNetwork.GOOGLE_MESSAGES,
+        BridgeNetwork.DISCORD,
+        BridgeNetwork.SLACK,
+        BridgeNetwork.LINKEDIN,
+        BridgeNetwork.MUSE,
+    )
+
     private fun updateBridgeStatuses(summaries: List<ChatRoomSummary>) {
         val domain = _homeserverDomain.value
         val botRooms = summaries.filter { it.isBridgeBotRoom || it.network.category == BridgeCategory.AI }
@@ -414,16 +427,20 @@ class MatrixClientManager(
             .map { net ->
                 val matchingBot = botRooms.firstOrNull { it.network == net }
                 val hasBridgedChats = summaries.any { !it.isBridgeBotRoom && it.network == net }
+                val isPresent = matchingBot != null || hasBridgedChats
+                val isWip = !isPresent && net !in readyNetworks
                 val botName = net.botLocalpartPrefixes.firstOrNull() ?: "${net.name.lowercase()}bot"
                 BridgeStatus(
                     network = net,
                     botUserId = "@$botName:$domain",
                     roomId = matchingBot?.id,
-                    isConnected = matchingBot != null || hasBridgedChats,
+                    isConnected = isPresent,
+                    isWorkInProgress = isWip,
                     summary = when {
                         hasBridgedChats -> "Attivo • chat sincronizzate"
-                        matchingBot != null -> "Bot pronto • apri chat"
-                        else -> "Non configurato su $domain"
+                        matchingBot != null -> "Bot pronto • tocca per configurare"
+                        isWip -> "Work in progress"
+                        else -> "Pronto per il collegamento"
                     },
                 )
             }

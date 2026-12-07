@@ -105,6 +105,7 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
     val replyingTo by vm.replyingTo.collectAsState()
     val editingMessage by vm.editingMessage.collectAsState()
     val bridgeStatuses by vm.bridgeStatuses.collectAsState()
+    val wizardState by vm.wizardState.collectAsState()
     val currentUserId by vm.currentUserId.collectAsState()
     val recoveryState by vm.recoveryState.collectAsState()
     val verificationState by vm.verificationState.collectAsState()
@@ -182,11 +183,18 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
         composable("bridges") {
             BridgesScreen(
                 bridges = bridgeStatuses,
-                onBack = { navController.popBackStack() },
+                wizardState = wizardState,
+                onBack = {
+                    vm.closeBridgeWizard()
+                    navController.popBackStack()
+                },
                 onOpenBotRoom = ::navigateToRoom,
-                onConnectBot = { botUserId, displayName ->
+                onConnectAiBot = { botUserId, displayName ->
                     vm.openOrCreateDirectChat(botUserId, displayName, ::navigateToRoom)
                 },
+                onStartWizard = vm::startBridgeWizard,
+                onSendWizardCommand = vm::runWizardCommand,
+                onCloseWizard = vm::closeBridgeWizard,
             )
         }
 

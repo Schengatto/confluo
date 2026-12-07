@@ -13,6 +13,7 @@ import it.farnararo.confluo.model.BridgeStatus
 import it.farnararo.confluo.model.ChatMessage
 import it.farnararo.confluo.model.ChatRoomSummary
 import it.farnararo.confluo.model.InboxTab
+import it.farnararo.confluo.model.MessageKind
 import it.farnararo.confluo.model.SyncStatus
 import it.farnararo.confluo.model.UserSearchHit
 import it.farnararo.confluo.push.PushRegistrar
@@ -28,6 +29,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.MediaSource
 import java.io.File
+
+enum class WizardStep {
+    CHOOSING_METHOD,
+    CONNECTING_ROOM,
+    WAITING_BOT,
+    SHOWING_QR,
+    BOT_PROMPT,
+    SUCCESS,
+    ERROR,
+}
+
+data class BridgeWizardState(
+    val bridge: BridgeStatus,
+    val roomId: String? = null,
+    val step: WizardStep = WizardStep.CHOOSING_METHOD,
+    val qrImageBytes: ByteArray? = null,
+    val botMessage: String? = null,
+    val errorMessage: String? = null,
+)
 
 class ConfluoViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -105,6 +125,11 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
 
     private val _userSearchResults = MutableStateFlow<List<UserSearchHit>>(emptyList())
     val userSearchResults: StateFlow<List<UserSearchHit>> = _userSearchResults.asStateFlow()
+
+    private var wizardTimelineSession: TimelineSession? = null
+    private var wizardStartMs: Long = 0L
+    private val _wizardState = MutableStateFlow<BridgeWizardState?>(null)
+    val wizardState: StateFlow<BridgeWizardState?> = _wizardState.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -387,8 +412,119 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun startBridgeWizard(bridge: BridgeStatus) {
+        closeBridgeWizard()
+        wizardStartMs = System.currentTimeMillis()
+        _wizardState.value = BridgeWizardState(
+            bridge = bridge,
+            roomId = bridge.roomId,
+            step = WizardStep.CHOOSING_METHOD,
+        )
+    }
+
+    fun runWizardCommand(command: String) {
+        val current = _wizardState.value ?: return
+        val trimmed = command.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val roomId = current.roomId ?: run {
+                _wizardState.value = current.copy(step = WizardStep.CONNECTING_ROOM, errorMessage = null)
+                val res = manager.openOrCreateDirectRoom(
+                    current.bridge.botUserId,
+                    "${current.bridge.network.displayName} bridge bot",
+                )
+                val created = res.getOrNull()
+                if (created == null) {
+                    _wizardState.value = current.copy(
+                        step = WizardStep.ERROR,
+                        errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Impossibile contattare il bot",
+                    )
+                    return@launch
+                }
+                created
+            }
+
+            if (wizardTimelineSession == null || wizardTimelineSession?.room?.id() != roomId) {
+                wizardTimelineSession?.close()
+                wizardTimelineSession = manager.openTimeline(roomId) { msgs ->
+                    handleWizardMessages(msgs)
+                }
+            }
+
+            val timeline = wizardTimelineSession?.timeline
+            if (timeline == null) {
+                _wizardState.value = _wizardState.value?.copy(
+                    roomId = roomId,
+                    step = WizardStep.ERROR,
+                    errorMessage = "Timeline non disponibile",
+                )
+                return@launch
+            }
+
+            _wizardState.value = _wizardState.value?.copy(
+                roomId = roomId,
+                step = WizardStep.WAITING_BOT,
+                qrImageBytes = null,
+                errorMessage = null,
+            )
+            wizardStartMs = System.currentTimeMillis()
+            runCatching { manager.sendText(timeline, trimmed, null) }.onFailure { err ->
+                _wizardState.value = _wizardState.value?.copy(
+                    step = WizardStep.ERROR,
+                    errorMessage = err.localizedMessage ?: "Errore invio comando",
+                )
+            }
+        }
+    }
+
+    private fun handleWizardMessages(msgs: List<ChatMessage>) {
+        val state = _wizardState.value ?: return
+        val recentBotMsgs = msgs.filter { !it.isOwn && it.timestampMs >= wizardStartMs - 3000L }
+        val latestBot = recentBotMsgs.lastOrNull() ?: return
+
+        val bodyLower = latestBot.body.lowercase()
+        if (bodyLower.contains("successfully logged in") ||
+            bodyLower.contains("logged in as") ||
+            bodyLower.contains("already logged in")
+        ) {
+            _wizardState.value = state.copy(
+                step = WizardStep.SUCCESS,
+                botMessage = latestBot.body,
+                qrImageBytes = null,
+            )
+            return
+        }
+
+        if (latestBot.kind == MessageKind.IMAGE && latestBot.mediaSource != null) {
+            val source = latestBot.mediaSource
+            viewModelScope.launch {
+                val bytes = manager.loadMediaBytes(source)
+                if (bytes != null) {
+                    _wizardState.value = _wizardState.value?.copy(
+                        step = WizardStep.SHOWING_QR,
+                        qrImageBytes = bytes,
+                        botMessage = "Inquadra il QR code con l'app ${state.bridge.network.displayName}",
+                    )
+                }
+            }
+            return
+        }
+
+        _wizardState.value = state.copy(
+            step = WizardStep.BOT_PROMPT,
+            botMessage = latestBot.body,
+        )
+    }
+
+    fun closeBridgeWizard() {
+        wizardTimelineSession?.close()
+        wizardTimelineSession = null
+        _wizardState.value = null
+    }
+
     override fun onCleared() {
         super.onCleared()
         closeRoom()
+        closeBridgeWizard()
     }
 }

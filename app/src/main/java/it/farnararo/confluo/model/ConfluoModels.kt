@@ -352,6 +352,7 @@ data class BridgeStatus(
     val botUserId: String,
     val roomId: String?,
     val isConnected: Boolean,
+    val isWorkInProgress: Boolean = false,
     val summary: String,
 )
 
