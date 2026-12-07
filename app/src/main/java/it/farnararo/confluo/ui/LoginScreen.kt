@@ -94,7 +94,7 @@ fun LoginScreen(
                     )
                 }
                 Text(
-                    text = "Tutte le tue chat in un'unica inbox su Matrix.",
+                    text = "Tutte le tue chat in un'unica app.",
                     fontSize = 14.sp,
                     color = ConfluoTextSecondary,
                 )
@@ -104,8 +104,8 @@ fun LoginScreen(
                 OutlinedTextField(
                     value = homeserver,
                     onValueChange = { homeserver = it },
-                    label = { Text("Server Matrix") },
-                    placeholder = { Text("example.com o https://matrix.example.com") },
+                    label = { Text("Server") },
+                    placeholder = { Text("es. chat.tuodominio.it") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Uri,
@@ -117,7 +117,7 @@ fun LoginScreen(
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
-                    label = { Text("Username (es. alice)") },
+                    label = { Text("Username") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth(),

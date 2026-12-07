@@ -142,7 +142,7 @@ fun InboxScreen(
                     IconButton(onClick = onOpenBridges) {
                         Icon(
                             imageVector = Icons.Default.Hub,
-                            contentDescription = "Reti e Bridge",
+                            contentDescription = "Collega account",
                             tint = ConfluoTextPrimary,
                         )
                     }
@@ -299,7 +299,7 @@ private fun NewChatDialog(
                         targetInput = it
                         onSearchUsers(it)
                     },
-                    label = { Text("Cerca utente o @id:server") },
+                    label = { Text("Cerca contatto o username") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )

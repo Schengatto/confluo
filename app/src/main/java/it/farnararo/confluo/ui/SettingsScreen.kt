@@ -66,6 +66,15 @@ fun SettingsScreen(
     var gatewayUrl by remember(pushSettings) { mutableStateOf(pushSettings.gatewayUrl) }
     var recoveryKey by remember { mutableStateOf("") }
     var recoveryFeedback by remember { mutableStateOf<String?>(null) }
+    var showAdvanced by remember { mutableStateOf(false) }
+
+    val humanSyncStatus = when (syncStatus) {
+        SyncStatus.RUNNING -> "Connesso"
+        SyncStatus.CONNECTING -> "Connessione in corso..."
+        SyncStatus.OFFLINE -> "Offline"
+        SyncStatus.ERROR -> "Errore di connessione"
+        SyncStatus.DISCONNECTED -> "Disconnesso"
+    }
 
     Scaffold(
         containerColor = ConfluoBackground,
@@ -101,7 +110,7 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Account Matrix", color = ConfluoTextSecondary, fontSize = 12.sp)
+                    Text("Account", color = ConfluoTextSecondary, fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = userId ?: "Non connesso",
@@ -110,58 +119,10 @@ fun SettingsScreen(
                         fontSize = 16.sp,
                     )
                     Text(
-                        text = "Stato sync: ${syncStatus.name}",
+                        text = humanSyncStatus,
                         color = ConfluoTextSecondary,
                         fontSize = 12.sp,
                     )
-                }
-            }
-
-            Surface(
-                color = ConfluoSurfaceElevated,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("Sicurezza E2EE & Backup", color = ConfluoTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = "Verifica: $verificationState • Backup: $recoveryState",
-                        color = ConfluoTextSecondary,
-                        fontSize = 12.sp,
-                    )
-                    OutlinedTextField(
-                        value = recoveryKey,
-                        onValueChange = { recoveryKey = it },
-                        label = { Text("Chiave di recupero Matrix") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (recoveryFeedback != null) {
-                        Text(
-                            text = recoveryFeedback!!,
-                            color = if (recoveryFeedback!!.startsWith("Errore")) ConfluoError else ConfluoSuccess,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    Button(
-                        onClick = {
-                            if (recoveryKey.isNotBlank()) {
-                                onRecoverEncryption(recoveryKey) { res ->
-                                    recoveryFeedback = res.fold(
-                                        onSuccess = { "Backup ripristinato con successo" },
-                                        onFailure = { "Errore: ${it.localizedMessage ?: "chiave non valida"}" },
-                                    )
-                                }
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Text("Sblocca chiavi")
-                    }
                 }
             }
 
@@ -177,77 +138,146 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Mostra bot bridge in Inbox", color = ConfluoTextPrimary, fontSize = 15.sp)
+                        Text("Notifiche messaggi", color = ConfluoTextPrimary, fontSize = 15.sp)
                         Text(
-                            "Includi @whatsappbot, @metabot ecc. nella lista principale",
+                            if (hasPushDistributor) {
+                                "Notifiche istantanee attive"
+                            } else {
+                                "Controllo periodico in background"
+                            },
                             color = ConfluoTextSecondary,
                             fontSize = 12.sp,
                         )
                     }
-                    Switch(checked = showBridgeBots, onCheckedChange = { onToggleShowBridgeBots() })
+                    Switch(
+                        checked = pushEnabled,
+                        onCheckedChange = {
+                            pushEnabled = it
+                            onSavePushSettings(pushEnabled, gatewayUrl)
+                        },
+                    )
                 }
             }
 
-            Surface(
-                color = ConfluoSurfaceElevated,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
+            androidx.compose.material3.TextButton(
+                onClick = { showAdvanced = !showAdvanced },
+                modifier = Modifier.align(Alignment.Start),
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                Text(
+                    text = if (showAdvanced) "Nascondi opzioni avanzate" else "Opzioni avanzate",
+                    color = ConfluoTextSecondary,
+                    fontSize = 13.sp,
+                )
+            }
+
+            if (showAdvanced) {
+                Surface(
+                    color = ConfluoSurfaceElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Sicurezza & Backup", color = ConfluoTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Verifica: $verificationState • Backup: $recoveryState",
+                            color = ConfluoTextSecondary,
+                            fontSize = 12.sp,
+                        )
+                        OutlinedTextField(
+                            value = recoveryKey,
+                            onValueChange = { recoveryKey = it },
+                            label = { Text("Chiave di recupero") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (recoveryFeedback != null) {
+                            Text(
+                                text = recoveryFeedback!!,
+                                color = if (recoveryFeedback!!.startsWith("Errore")) ConfluoError else ConfluoSuccess,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                if (recoveryKey.isNotBlank()) {
+                                    onRecoverEncryption(recoveryKey) { res ->
+                                        recoveryFeedback = res.fold(
+                                            onSuccess = { "Backup ripristinato con successo" },
+                                            onFailure = { "Errore: ${it.localizedMessage ?: "chiave non valida"}" },
+                                        )
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("Sblocca backup")
+                        }
+                    }
+                }
+
+                Surface(
+                    color = ConfluoSurfaceElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Notifiche in background", color = ConfluoTextPrimary, fontSize = 15.sp)
+                            Text("Mostra chat di servizio", color = ConfluoTextPrimary, fontSize = 15.sp)
                             Text(
-                                if (hasPushDistributor) {
-                                    "Istantanee via UnifiedPush, più un controllo ogni 15 minuti"
-                                } else {
-                                    "Controllo ogni 15 minuti. Per le notifiche istantanee installa ntfy (UnifiedPush)"
-                                },
+                                "Mostra le chat tecniche dei bot nella lista principale",
                                 color = ConfluoTextSecondary,
                                 fontSize = 12.sp,
                             )
                         }
-                        Switch(
-                            checked = pushEnabled,
-                            onCheckedChange = {
-                                pushEnabled = it
-                                onSavePushSettings(pushEnabled, gatewayUrl)
-                            },
-                        )
+                        Switch(checked = showBridgeBots, onCheckedChange = { onToggleShowBridgeBots() })
                     }
+                }
 
-                    if (pushEnabled) {
-                        val status = when {
-                            !hasPushDistributor -> "UnifiedPush: nessun distributore installato"
-                            pushSettings.endpoint.isBlank() -> "UnifiedPush: in attesa dell'endpoint dal distributore"
-                            pushSettings.registeredGateway.isBlank() -> "UnifiedPush: endpoint ricevuto, pusher non registrato sul server"
-                            else -> "UnifiedPush attivo tramite ${pushSettings.registeredGateway}"
-                        }
-                        Text(status, color = ConfluoTextSecondary, fontSize = 12.sp)
-                    }
-
-                    OutlinedTextField(
-                        value = gatewayUrl,
-                        onValueChange = { gatewayUrl = it },
-                        label = { Text("Gateway push Matrix (opzionale)") },
-                        placeholder = { Text("https://ntfy.example.com") },
-                        supportingText = { Text("Vuoto = stesso server dell'endpoint UnifiedPush") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    Button(
-                        onClick = { onSavePushSettings(pushEnabled, gatewayUrl) },
-                        colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                        shape = RoundedCornerShape(10.dp),
+                Surface(
+                    color = ConfluoSurfaceElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("Salva impostazioni notifiche")
+                        Text("Push avanzato (UnifiedPush / ntfy)", color = ConfluoTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        if (pushEnabled) {
+                            val status = when {
+                                !hasPushDistributor -> "UnifiedPush: nessun distributore installato"
+                                pushSettings.endpoint.isBlank() -> "UnifiedPush: in attesa dell'endpoint"
+                                pushSettings.registeredGateway.isBlank() -> "UnifiedPush: endpoint ricevuto, gateway non registrato"
+                                else -> "UnifiedPush attivo tramite ${pushSettings.registeredGateway}"
+                            }
+                            Text(status, color = ConfluoTextSecondary, fontSize = 12.sp)
+                        }
+
+                        OutlinedTextField(
+                            value = gatewayUrl,
+                            onValueChange = { gatewayUrl = it },
+                            label = { Text("Gateway push (opzionale)") },
+                            placeholder = { Text("https://ntfy.example.com") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        Button(
+                            onClick = { onSavePushSettings(pushEnabled, gatewayUrl) },
+                            colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("Salva gateway")
+                        }
                     }
                 }
             }
@@ -260,7 +290,7 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .height(48.dp),
             ) {
-                Text("Disconnetti", fontWeight = FontWeight.SemiBold)
+                Text("Esci", fontWeight = FontWeight.SemiBold)
             }
         }
     }

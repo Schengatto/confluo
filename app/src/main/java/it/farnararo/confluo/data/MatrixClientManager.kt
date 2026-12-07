@@ -655,8 +655,6 @@ class MatrixClientManager(
         val content = event.content
         if (content !is TimelineItemContent.MsgLike) {
             val sysText = when (content) {
-                is TimelineItemContent.RoomMembership -> "$senderName ha aggiornato i membri"
-                is TimelineItemContent.ProfileChange -> "$senderName ha aggiornato il profilo"
                 is TimelineItemContent.CallInvite -> "Chiamata"
                 else -> return null
             }

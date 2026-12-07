@@ -112,7 +112,7 @@ fun BridgesScreen(
                     }
                 },
                 title = {
-                    Text("Aggiungi Account & Bridge", color = ConfluoTextPrimary, fontWeight = FontWeight.Bold)
+                    Text("Collega i tuoi account", color = ConfluoTextPrimary, fontWeight = FontWeight.Bold)
                 },
             )
         },
@@ -125,7 +125,7 @@ fun BridgesScreen(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Cerca rete o assistente AI...") },
+                placeholder = { Text("Cerca app o assistente AI...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
                 modifier = Modifier
@@ -355,9 +355,9 @@ private fun BridgeWizardDialog(
                         CircularProgressIndicator(color = ConfluoPrimary)
                         Text(
                             text = if (state.step == WizardStep.CONNECTING_ROOM) {
-                                "Apertura canale con il bridge..."
+                                "Apertura collegamento..."
                             } else {
-                                "In attesa della risposta dal bridge..."
+                                "In attesa di risposta..."
                             },
                             color = ConfluoTextSecondary,
                             fontSize = 13.sp,
