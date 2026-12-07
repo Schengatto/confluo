@@ -92,3 +92,7 @@ Confluo connects to **your own** Matrix homeserver (Synapse with native Sliding 
 ## Privacy
 
 Confluo communicates exclusively with the Matrix homeserver you configure at login. See [`PRIVACY.md`](PRIVACY.md) for details.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
