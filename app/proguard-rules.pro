@@ -1,15 +1,18 @@
 # Matrix Rust SDK (UniFFI + JNA)
 -keep class org.matrix.rustcomponents.** { *; }
+-keep class uniffi.** { *; }
 -keep class org.matrix.rustsdk.Android { *; }
 -keep,includedescriptorclasses class org.rustls.platformverifier.** { *; }
+
 -keep class com.sun.jna.** { *; }
+-keepclassmembers class * extends com.sun.jna.** { *; }
+-keepclassmembers class * implements com.sun.jna.Library { *; }
+-keepclassmembers class * implements com.sun.jna.Callback { *; }
 -dontwarn com.sun.jna.**
--keepclassmembers class * extends com.sun.jna.Structure {
-    public <fields>;
-}
+-dontwarn java.awt.**
 
 # Kotlinx Serialization
--keepattributes *Annotation*, InnerClasses
+-keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -21,7 +24,3 @@
 -keepclassmembers class it.farnararo.confluo.** {
     *** Companion;
 }
-
-# UnifiedPush connector (usa Tink per le chiavi Web Push)
--dontwarn com.google.errorprone.annotations.**
--dontwarn javax.annotation.**
