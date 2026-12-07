@@ -13,6 +13,7 @@ class BeeperApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        org.matrix.rustsdk.Android.init(this)
         sessionStore = SessionStore(this)
         matrixManager = MatrixClientManager(this, sessionStore)
         NotificationHelper.createChannel(this)
