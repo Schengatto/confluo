@@ -1,6 +1,6 @@
 # Confluo — Server-Side Architecture & Setup
 
-Per replicare l'esperienza completa di Beeper su **Confluo**, l'app Android comunica esclusivamente via protocollo **Matrix** (con `matrix-rust-sdk` e Sliding Sync). Tutto il bridging verso reti terze, le notifiche push istantanee e i canali AI risiedono lato server.
+Per replicare l'esperienza completa di messaggistica unificata su **Confluo**, l'app Android comunica esclusivamente via protocollo **Matrix** (con `matrix-rust-sdk` e Sliding Sync). Tutto il bridging verso reti terze, le notifiche push istantanee e i canali AI risiedono lato server.
 
 ---
 
@@ -47,7 +47,7 @@ Nella schermata **Aggiungi Account & Bridge** di Confluo, premendo **Connetti** 
 ## 3. Notifiche Push Istantanee (senza Google FCM)
 Attualmente Confluo usa `PushSyncWorker` (WorkManager ogni 15 minuti) come fallback locale. Per avere notifiche istantanee:
 
-1. **Sygnal** (Matrix Push Gateway): da configurare come gateway push per l'app ID `it.farnararo.beeper`.
+1. **Sygnal** (Matrix Push Gateway): da configurare come gateway push per l'app ID `it.farnararo.confluo`.
 2. **UnifiedPush + ntfy**:
    - Istanza **ntfy** self-hosted (es. `https://ntfy.example.com`).
    - Collegamento di Sygnal verso il server UnifiedPush/ntfy (push HTTP senza passare da Firebase).
@@ -56,7 +56,7 @@ Attualmente Confluo usa `PushSyncWorker` (WorkManager ogni 15 minuti) come fallb
 ---
 
 ## 4. Canali AI (Claude Duet, ChatGPT, Grok, Muse)
-In Beeper i canali AI sono stanze Matrix gestite da bot dedicati. Lato server basta eseguire un piccolo servizio Python/Go (es. con `matrix-nio` o `mautrix-python`) registrato con i seguenti localpart:
+In Confluo i canali AI sono stanze Matrix gestite da bot dedicati. Lato server basta eseguire un piccolo servizio Python/Go (es. con `matrix-nio` o `mautrix-python`) registrato con i seguenti localpart:
 
 - **Claude Duet**: `@claudebot` (API Anthropic Claude)
 - **ChatGPT**: `@chatgptbot` (API OpenAI)

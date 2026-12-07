@@ -1,4 +1,4 @@
-package it.farnararo.beeper.data
+package it.farnararo.confluo.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.map
 import org.matrix.rustcomponents.sdk.Session
 import org.matrix.rustcomponents.sdk.SlidingSyncVersion
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "beeper_session")
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "confluo_session")
 
 data class PushSettings(
     val enabled: Boolean = false,

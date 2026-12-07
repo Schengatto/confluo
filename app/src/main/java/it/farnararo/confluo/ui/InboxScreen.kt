@@ -1,4 +1,4 @@
-package it.farnararo.beeper.ui
+package it.farnararo.confluo.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -63,22 +63,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import it.farnararo.beeper.model.BridgeNetwork
-import it.farnararo.beeper.model.ChatRoomSummary
-import it.farnararo.beeper.model.InboxTab
-import it.farnararo.beeper.model.SyncStatus
-import it.farnararo.beeper.model.UserSearchHit
-import it.farnararo.beeper.ui.components.AvatarWithNetworkBadge
-import it.farnararo.beeper.ui.theme.BeeperBackground
-import it.farnararo.beeper.ui.theme.BeeperDivider
-import it.farnararo.beeper.ui.theme.BeeperError
-import it.farnararo.beeper.ui.theme.BeeperPrimary
-import it.farnararo.beeper.ui.theme.BeeperSuccess
-import it.farnararo.beeper.ui.theme.BeeperSurface
-import it.farnararo.beeper.ui.theme.BeeperSurfaceElevated
-import it.farnararo.beeper.ui.theme.BeeperTextPrimary
-import it.farnararo.beeper.ui.theme.BeeperTextSecondary
-import it.farnararo.beeper.ui.theme.BeeperWarning
+import it.farnararo.confluo.model.BridgeNetwork
+import it.farnararo.confluo.model.ChatRoomSummary
+import it.farnararo.confluo.model.InboxTab
+import it.farnararo.confluo.model.SyncStatus
+import it.farnararo.confluo.model.UserSearchHit
+import it.farnararo.confluo.ui.components.AvatarWithNetworkBadge
+import it.farnararo.confluo.ui.theme.ConfluoBackground
+import it.farnararo.confluo.ui.theme.ConfluoDivider
+import it.farnararo.confluo.ui.theme.ConfluoError
+import it.farnararo.confluo.ui.theme.ConfluoPrimary
+import it.farnararo.confluo.ui.theme.ConfluoSuccess
+import it.farnararo.confluo.ui.theme.ConfluoSurface
+import it.farnararo.confluo.ui.theme.ConfluoSurfaceElevated
+import it.farnararo.confluo.ui.theme.ConfluoTextPrimary
+import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
+import it.farnararo.confluo.ui.theme.ConfluoWarning
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -112,17 +112,17 @@ fun InboxScreen(
     var showNewChatDialog by remember { mutableStateOf(false) }
 
     Scaffold(
-        containerColor = BeeperBackground,
+        containerColor = ConfluoBackground,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = BeeperSurface),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = ConfluoSurface),
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = "Inbox",
                             fontWeight = FontWeight.Bold,
                             fontSize = 22.sp,
-                            color = BeeperTextPrimary,
+                            color = ConfluoTextPrimary,
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         SyncStatusPill(syncStatus)
@@ -136,21 +136,21 @@ fun InboxScreen(
                         Icon(
                             imageVector = if (searchExpanded) Icons.Default.Close else Icons.Default.Search,
                             contentDescription = "Cerca",
-                            tint = BeeperTextPrimary,
+                            tint = ConfluoTextPrimary,
                         )
                     }
                     IconButton(onClick = onOpenBridges) {
                         Icon(
                             imageVector = Icons.Default.Hub,
                             contentDescription = "Reti e Bridge",
-                            tint = BeeperTextPrimary,
+                            tint = ConfluoTextPrimary,
                         )
                     }
                     IconButton(onClick = onOpenSettings) {
                         Icon(
                             imageVector = Icons.Default.Settings,
                             contentDescription = "Impostazioni",
-                            tint = BeeperTextPrimary,
+                            tint = ConfluoTextPrimary,
                         )
                     }
                 },
@@ -159,7 +159,7 @@ fun InboxScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { showNewChatDialog = true },
-                containerColor = BeeperPrimary,
+                containerColor = ConfluoPrimary,
                 contentColor = Color.White,
             ) {
                 Icon(Icons.Default.Edit, contentDescription = "Nuova chat")
@@ -185,12 +185,12 @@ fun InboxScreen(
 
             TabRow(
                 selectedTabIndex = selectedTab.ordinal,
-                containerColor = BeeperSurface,
-                contentColor = BeeperPrimary,
+                containerColor = ConfluoSurface,
+                contentColor = ConfluoPrimary,
                 indicator = { tabPositions ->
                     TabRowDefaults.SecondaryIndicator(
                         Modifier.tabIndicatorOffset(tabPositions[selectedTab.ordinal]),
-                        color = BeeperPrimary,
+                        color = ConfluoPrimary,
                     )
                 },
             ) {
@@ -202,7 +202,7 @@ fun InboxScreen(
                             Text(
                                 text = tab.label,
                                 fontWeight = if (selectedTab == tab) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selectedTab == tab) BeeperTextPrimary else BeeperTextSecondary,
+                                color = if (selectedTab == tab) ConfluoTextPrimary else ConfluoTextSecondary,
                             )
                         },
                     )
@@ -215,7 +215,7 @@ fun InboxScreen(
                 onSelectNetwork = onSelectNetwork,
             )
 
-            HorizontalDivider(color = BeeperDivider)
+            HorizontalDivider(color = ConfluoDivider)
 
             if (rooms.isEmpty()) {
                 Box(
@@ -228,7 +228,7 @@ fun InboxScreen(
                         } else {
                             "Nessuna chat trovata"
                         },
-                        color = BeeperTextSecondary,
+                        color = ConfluoTextSecondary,
                     )
                 }
             } else {
@@ -287,9 +287,9 @@ private fun NewChatDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = BeeperSurface,
-        titleContentColor = BeeperTextPrimary,
-        textContentColor = BeeperTextPrimary,
+        containerColor = ConfluoSurface,
+        titleContentColor = ConfluoTextPrimary,
+        textContentColor = ConfluoTextPrimary,
         title = { Text("Nuova chat", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -312,13 +312,13 @@ private fun NewChatDialog(
                 )
                 if (userSearchResults.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Risultati", color = BeeperTextSecondary, fontSize = 12.sp)
+                        Text("Risultati", color = ConfluoTextSecondary, fontSize = 12.sp)
                         userSearchResults.take(4).forEach { hit ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(BeeperSurfaceElevated)
+                                    .background(ConfluoSurfaceElevated)
                                     .clickable { onStartDirect(hit.userId, hit.displayName) }
                                     .padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -326,13 +326,13 @@ private fun NewChatDialog(
                                 Column {
                                     Text(
                                         text = hit.displayName ?: hit.userId,
-                                        color = BeeperTextPrimary,
+                                        color = ConfluoTextPrimary,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 14.sp,
                                     )
                                     Text(
                                         text = hit.userId,
-                                        color = BeeperTextSecondary,
+                                        color = ConfluoTextSecondary,
                                         fontSize = 11.sp,
                                     )
                                 }
@@ -354,12 +354,12 @@ private fun NewChatDialog(
                     }
                 },
             ) {
-                Text(if (groupName.isNotBlank()) "Crea gruppo" else "Avvia chat", color = BeeperPrimary)
+                Text(if (groupName.isNotBlank()) "Crea gruppo" else "Avvia chat", color = ConfluoPrimary)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Annulla", color = BeeperTextSecondary)
+                Text("Annulla", color = ConfluoTextSecondary)
             }
         },
     )
@@ -368,11 +368,11 @@ private fun NewChatDialog(
 @Composable
 private fun SyncStatusPill(status: SyncStatus) {
     val (color, label) = when (status) {
-        SyncStatus.RUNNING -> BeeperSuccess to "Live"
-        SyncStatus.CONNECTING -> BeeperWarning to "Sync"
-        SyncStatus.OFFLINE -> BeeperTextSecondary to "Offline"
-        SyncStatus.ERROR -> BeeperError to "Errore"
-        SyncStatus.DISCONNECTED -> BeeperTextSecondary to "Off"
+        SyncStatus.RUNNING -> ConfluoSuccess to "Live"
+        SyncStatus.CONNECTING -> ConfluoWarning to "Sync"
+        SyncStatus.OFFLINE -> ConfluoTextSecondary to "Offline"
+        SyncStatus.ERROR -> ConfluoError to "Errore"
+        SyncStatus.DISCONNECTED -> ConfluoTextSecondary to "Off"
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -419,10 +419,10 @@ private fun NetworkFilterRow(
                 Text(if (totalUnread > 0) "Tutte ($totalUnread)" else "Tutte")
             },
             colors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = BeeperPrimary,
+                selectedContainerColor = ConfluoPrimary,
                 selectedLabelColor = Color.White,
-                containerColor = BeeperSurfaceElevated,
-                labelColor = BeeperTextPrimary,
+                containerColor = ConfluoSurfaceElevated,
+                labelColor = ConfluoTextPrimary,
             ),
         )
 
@@ -438,8 +438,8 @@ private fun NetworkFilterRow(
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = network.badgeColor,
                     selectedLabelColor = Color.White,
-                    containerColor = BeeperSurfaceElevated,
-                    labelColor = BeeperTextPrimary,
+                    containerColor = ConfluoSurfaceElevated,
+                    labelColor = ConfluoTextPrimary,
                 ),
             )
         }
@@ -484,7 +484,7 @@ private fun RoomRow(
                 ) {
                     Text(
                         text = room.displayName,
-                        color = BeeperTextPrimary,
+                        color = ConfluoTextPrimary,
                         fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.SemiBold,
                         fontSize = 15.sp,
                         maxLines = 1,
@@ -495,7 +495,7 @@ private fun RoomRow(
                         Icon(
                             imageVector = Icons.Default.PushPin,
                             contentDescription = null,
-                            tint = BeeperTextSecondary,
+                            tint = ConfluoTextSecondary,
                             modifier = Modifier
                                 .size(14.dp)
                                 .padding(end = 2.dp),
@@ -505,7 +505,7 @@ private fun RoomRow(
                         Icon(
                             imageVector = Icons.Default.Lock,
                             contentDescription = null,
-                            tint = BeeperTextSecondary,
+                            tint = ConfluoTextSecondary,
                             modifier = Modifier
                                 .size(13.dp)
                                 .padding(end = 4.dp),
@@ -513,7 +513,7 @@ private fun RoomRow(
                     }
                     Text(
                         text = formatTimestamp(room.lastTimestampMs),
-                        color = if (hasUnread) BeeperPrimary else BeeperTextSecondary,
+                        color = if (hasUnread) ConfluoPrimary else ConfluoTextSecondary,
                         fontSize = 12.sp,
                     )
                 }
@@ -526,7 +526,7 @@ private fun RoomRow(
                 ) {
                     Text(
                         text = room.lastMessage.ifBlank { "Nessun messaggio" },
-                        color = if (hasUnread) BeeperTextPrimary else BeeperTextSecondary,
+                        color = if (hasUnread) ConfluoTextPrimary else ConfluoTextSecondary,
                         fontSize = 13.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -537,7 +537,7 @@ private fun RoomRow(
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(BeeperPrimary)
+                                .background(ConfluoPrimary)
                                 .padding(horizontal = 7.dp, vertical = 2.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -554,7 +554,7 @@ private fun RoomRow(
                             modifier = Modifier
                                 .size(10.dp)
                                 .clip(CircleShape)
-                                .background(BeeperPrimary),
+                                .background(ConfluoPrimary),
                         )
                     }
                 }

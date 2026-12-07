@@ -1,4 +1,4 @@
-package it.farnararo.beeper.ui.components
+package it.farnararo.confluo.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,9 +17,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import it.farnararo.beeper.model.BridgeNetwork
-import it.farnararo.beeper.ui.theme.BeeperBackground
-import it.farnararo.beeper.ui.theme.BeeperSurfaceElevated
+import it.farnararo.confluo.model.BridgeNetwork
+import it.farnararo.confluo.ui.theme.ConfluoBackground
+import it.farnararo.confluo.ui.theme.ConfluoSurfaceElevated
 
 @Composable
 fun AvatarWithNetworkBadge(
@@ -53,7 +53,7 @@ fun AvatarWithNetworkBadge(
                 .align(Alignment.BottomEnd)
                 .clip(RoundedCornerShape(6.dp))
                 .background(network.badgeColor)
-                .border(1.5.dp, BeeperBackground, RoundedCornerShape(6.dp))
+                .border(1.5.dp, ConfluoBackground, RoundedCornerShape(6.dp))
                 .padding(horizontal = 4.dp, vertical = 1.dp),
             contentAlignment = Alignment.Center,
         ) {

@@ -1,22 +1,22 @@
-package it.farnararo.beeper.ui
+package it.farnararo.confluo.ui
 
 import android.app.Application
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import it.farnararo.beeper.BeeperApp
-import it.farnararo.beeper.data.PushSettings
-import it.farnararo.beeper.data.SessionStore
-import it.farnararo.beeper.data.TimelineSession
-import it.farnararo.beeper.model.BridgeNetwork
-import it.farnararo.beeper.model.BridgeStatus
-import it.farnararo.beeper.model.ChatMessage
-import it.farnararo.beeper.model.ChatRoomSummary
-import it.farnararo.beeper.model.InboxTab
-import it.farnararo.beeper.model.SyncStatus
-import it.farnararo.beeper.model.UserSearchHit
-import it.farnararo.beeper.push.PushSyncWorker
+import it.farnararo.confluo.ConfluoApp
+import it.farnararo.confluo.data.PushSettings
+import it.farnararo.confluo.data.SessionStore
+import it.farnararo.confluo.data.TimelineSession
+import it.farnararo.confluo.model.BridgeNetwork
+import it.farnararo.confluo.model.BridgeStatus
+import it.farnararo.confluo.model.ChatMessage
+import it.farnararo.confluo.model.ChatRoomSummary
+import it.farnararo.confluo.model.InboxTab
+import it.farnararo.confluo.model.SyncStatus
+import it.farnararo.confluo.model.UserSearchHit
+import it.farnararo.confluo.push.PushSyncWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,9 +29,9 @@ import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.MediaSource
 import java.io.File
 
-class BeeperViewModel(application: Application) : AndroidViewModel(application) {
+class ConfluoViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val app = application as BeeperApp
+    private val app = application as ConfluoApp
     private val manager = app.matrixManager
     private val sessionStore = app.sessionStore
 

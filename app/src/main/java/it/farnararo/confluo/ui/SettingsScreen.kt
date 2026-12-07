@@ -1,4 +1,4 @@
-package it.farnararo.beeper.ui
+package it.farnararo.confluo.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -35,16 +35,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import it.farnararo.beeper.data.PushSettings
-import it.farnararo.beeper.model.SyncStatus
-import it.farnararo.beeper.ui.theme.BeeperBackground
-import it.farnararo.beeper.ui.theme.BeeperError
-import it.farnararo.beeper.ui.theme.BeeperPrimary
-import it.farnararo.beeper.ui.theme.BeeperSuccess
-import it.farnararo.beeper.ui.theme.BeeperSurface
-import it.farnararo.beeper.ui.theme.BeeperSurfaceElevated
-import it.farnararo.beeper.ui.theme.BeeperTextPrimary
-import it.farnararo.beeper.ui.theme.BeeperTextSecondary
+import it.farnararo.confluo.data.PushSettings
+import it.farnararo.confluo.model.SyncStatus
+import it.farnararo.confluo.ui.theme.ConfluoBackground
+import it.farnararo.confluo.ui.theme.ConfluoError
+import it.farnararo.confluo.ui.theme.ConfluoPrimary
+import it.farnararo.confluo.ui.theme.ConfluoSuccess
+import it.farnararo.confluo.ui.theme.ConfluoSurface
+import it.farnararo.confluo.ui.theme.ConfluoSurfaceElevated
+import it.farnararo.confluo.ui.theme.ConfluoTextPrimary
+import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,21 +67,21 @@ fun SettingsScreen(
     var recoveryFeedback by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
-        containerColor = BeeperBackground,
+        containerColor = ConfluoBackground,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = BeeperSurface),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = ConfluoSurface),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Indietro",
-                            tint = BeeperTextPrimary,
+                            tint = ConfluoTextPrimary,
                         )
                     }
                 },
                 title = {
-                    Text("Impostazioni", color = BeeperTextPrimary, fontWeight = FontWeight.Bold)
+                    Text("Impostazioni", color = ConfluoTextPrimary, fontWeight = FontWeight.Bold)
                 },
             )
         },
@@ -95,29 +95,29 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Surface(
-                color = BeeperSurfaceElevated,
+                color = ConfluoSurfaceElevated,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Account Matrix", color = BeeperTextSecondary, fontSize = 12.sp)
+                    Text("Account Matrix", color = ConfluoTextSecondary, fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = userId ?: "Non connesso",
-                        color = BeeperTextPrimary,
+                        color = ConfluoTextPrimary,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 16.sp,
                     )
                     Text(
                         text = "Stato sync: ${syncStatus.name}",
-                        color = BeeperTextSecondary,
+                        color = ConfluoTextSecondary,
                         fontSize = 12.sp,
                     )
                 }
             }
 
             Surface(
-                color = BeeperSurfaceElevated,
+                color = ConfluoSurfaceElevated,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -125,10 +125,10 @@ fun SettingsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Sicurezza E2EE & Backup", color = BeeperTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Sicurezza E2EE & Backup", color = ConfluoTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         text = "Verifica: $verificationState • Backup: $recoveryState",
-                        color = BeeperTextSecondary,
+                        color = ConfluoTextSecondary,
                         fontSize = 12.sp,
                     )
                     OutlinedTextField(
@@ -141,7 +141,7 @@ fun SettingsScreen(
                     if (recoveryFeedback != null) {
                         Text(
                             text = recoveryFeedback!!,
-                            color = if (recoveryFeedback!!.startsWith("Errore")) BeeperError else BeeperSuccess,
+                            color = if (recoveryFeedback!!.startsWith("Errore")) ConfluoError else ConfluoSuccess,
                             fontSize = 12.sp,
                         )
                     }
@@ -156,7 +156,7 @@ fun SettingsScreen(
                                 }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = BeeperPrimary),
+                        colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
                         shape = RoundedCornerShape(10.dp),
                     ) {
                         Text("Sblocca chiavi")
@@ -165,7 +165,7 @@ fun SettingsScreen(
             }
 
             Surface(
-                color = BeeperSurfaceElevated,
+                color = ConfluoSurfaceElevated,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -176,10 +176,10 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Mostra bot bridge in Inbox", color = BeeperTextPrimary, fontSize = 15.sp)
+                        Text("Mostra bot bridge in Inbox", color = ConfluoTextPrimary, fontSize = 15.sp)
                         Text(
                             "Includi @whatsappbot, @metabot ecc. nella lista principale",
-                            color = BeeperTextSecondary,
+                            color = ConfluoTextSecondary,
                             fontSize = 12.sp,
                         )
                     }
@@ -188,7 +188,7 @@ fun SettingsScreen(
             }
 
             Surface(
-                color = BeeperSurfaceElevated,
+                color = ConfluoSurfaceElevated,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -201,10 +201,10 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Notifiche in background", color = BeeperTextPrimary, fontSize = 15.sp)
+                            Text("Notifiche in background", color = ConfluoTextPrimary, fontSize = 15.sp)
                             Text(
                                 "Controllo periodico messaggi non letti (WorkManager)",
-                                color = BeeperTextSecondary,
+                                color = ConfluoTextSecondary,
                                 fontSize = 12.sp,
                             )
                         }
@@ -227,7 +227,7 @@ fun SettingsScreen(
 
                     Button(
                         onClick = { onSavePushSettings(pushEnabled, ntfyUrl) },
-                        colors = ButtonDefaults.buttonColors(containerColor = BeeperPrimary),
+                        colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
                         shape = RoundedCornerShape(10.dp),
                     ) {
                         Text("Salva impostazioni notifiche")
@@ -237,7 +237,7 @@ fun SettingsScreen(
 
             Button(
                 onClick = onLogout,
-                colors = ButtonDefaults.buttonColors(containerColor = BeeperError),
+                colors = ButtonDefaults.buttonColors(containerColor = ConfluoError),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()

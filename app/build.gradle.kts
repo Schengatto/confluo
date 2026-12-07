@@ -6,11 +6,11 @@ plugins {
 }
 
 android {
-    namespace = "it.farnararo.beeper"
+    namespace = "it.farnararo.confluo"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "it.farnararo.beeper"
+        applicationId = "it.farnararo.confluo"
         minSdk = 26
         targetSdk = 36
         versionCode = 1

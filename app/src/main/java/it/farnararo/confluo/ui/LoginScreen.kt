@@ -1,4 +1,4 @@
-package it.farnararo.beeper.ui
+package it.farnararo.confluo.ui
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -44,13 +44,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import it.farnararo.beeper.R
-import it.farnararo.beeper.data.SessionStore
-import it.farnararo.beeper.ui.theme.BeeperBackground
-import it.farnararo.beeper.ui.theme.BeeperError
-import it.farnararo.beeper.ui.theme.BeeperPrimary
-import it.farnararo.beeper.ui.theme.BeeperSurface
-import it.farnararo.beeper.ui.theme.BeeperTextSecondary
+import it.farnararo.confluo.R
+import it.farnararo.confluo.data.SessionStore
+import it.farnararo.confluo.ui.theme.ConfluoBackground
+import it.farnararo.confluo.ui.theme.ConfluoError
+import it.farnararo.confluo.ui.theme.ConfluoPrimary
+import it.farnararo.confluo.ui.theme.ConfluoSurface
+import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
 
 @Composable
 fun LoginScreen(
@@ -66,12 +66,12 @@ fun LoginScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(BeeperBackground)
+            .background(ConfluoBackground)
             .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            color = BeeperSurface,
+            color = ConfluoSurface,
             shape = RoundedCornerShape(20.dp),
             tonalElevation = 4.dp,
             modifier = Modifier.fillMaxWidth(),
@@ -97,7 +97,7 @@ fun LoginScreen(
                 Text(
                     text = "Tutte le tue chat in un'unica inbox su Matrix.",
                     fontSize = 14.sp,
-                    color = BeeperTextSecondary,
+                    color = ConfluoTextSecondary,
                 )
 
                 Spacer(modifier = Modifier.height(4.dp))
@@ -151,7 +151,7 @@ fun LoginScreen(
                 if (error != null) {
                     Text(
                         text = error,
-                        color = BeeperError,
+                        color = ConfluoError,
                         fontSize = 13.sp,
                     )
                 }
@@ -159,7 +159,7 @@ fun LoginScreen(
                 Button(
                     onClick = { onLogin(homeserver, username, password) },
                     enabled = !isLoggingIn,
-                    colors = ButtonDefaults.buttonColors(containerColor = BeeperPrimary),
+                    colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()

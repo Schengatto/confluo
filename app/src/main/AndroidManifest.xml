@@ -7,13 +7,13 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
-        android:name=".BeeperApp"
+        android:name=".ConfluoApp"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.BeeperClone">
+        android:theme="@style/Theme.Confluo">
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -1,4 +1,4 @@
-package it.farnararo.beeper.push
+package it.farnararo.confluo.push
 
 import android.content.Context
 import androidx.work.Constraints
@@ -8,7 +8,7 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import it.farnararo.beeper.BeeperApp
+import it.farnararo.confluo.ConfluoApp
 import kotlinx.coroutines.delay
 import java.util.concurrent.TimeUnit
 
@@ -18,7 +18,7 @@ class PushSyncWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val app = applicationContext as? BeeperApp ?: return Result.failure()
+        val app = applicationContext as? ConfluoApp ?: return Result.failure()
         val manager = app.matrixManager
         if (!manager.isLoggedIn.value) {
             val restored = manager.tryRestoreSession()
@@ -54,7 +54,7 @@ class PushSyncWorker(
     }
 
     companion object {
-        private const val WORK_NAME = "beeper_push_sync"
+        private const val WORK_NAME = "confluo_push_sync"
 
         fun schedule(context: Context) {
             val constraints = Constraints.Builder()

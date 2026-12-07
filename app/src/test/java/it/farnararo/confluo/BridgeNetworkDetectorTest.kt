@@ -1,7 +1,7 @@
-package it.farnararo.beeper
+package it.farnararo.confluo
 
-import it.farnararo.beeper.model.BridgeNetwork
-import it.farnararo.beeper.model.BridgeNetworkDetector
+import it.farnararo.confluo.model.BridgeNetwork
+import it.farnararo.confluo.model.BridgeNetworkDetector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

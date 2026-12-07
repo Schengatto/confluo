@@ -1,4 +1,4 @@
-package it.farnararo.beeper.push
+package it.farnararo.confluo.push
 
 import android.Manifest
 import android.app.NotificationChannel
@@ -11,10 +11,10 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import it.farnararo.beeper.MainActivity
+import it.farnararo.confluo.MainActivity
 
 object NotificationHelper {
-    private const val CHANNEL_ID = "beeper_messages"
+    private const val CHANNEL_ID = "confluo_messages"
     private const val CHANNEL_NAME = "Messaggi"
 
     fun createChannel(context: Context) {
@@ -24,7 +24,7 @@ object NotificationHelper {
             CHANNEL_NAME,
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Notifiche nuovi messaggi Beeper"
+            description = "Notifiche nuovi messaggi Confluo"
         }
         manager.createNotificationChannel(channel)
     }

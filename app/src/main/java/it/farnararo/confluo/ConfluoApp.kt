@@ -1,11 +1,11 @@
-package it.farnararo.beeper
+package it.farnararo.confluo
 
 import android.app.Application
-import it.farnararo.beeper.data.MatrixClientManager
-import it.farnararo.beeper.data.SessionStore
-import it.farnararo.beeper.push.NotificationHelper
+import it.farnararo.confluo.data.MatrixClientManager
+import it.farnararo.confluo.data.SessionStore
+import it.farnararo.confluo.push.NotificationHelper
 
-class BeeperApp : Application() {
+class ConfluoApp : Application() {
     lateinit var sessionStore: SessionStore
         private set
     lateinit var matrixManager: MatrixClientManager

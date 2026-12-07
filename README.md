@@ -13,7 +13,7 @@
 
 ---
 
-**Confluo** is a self-hosted, Beeper-style Android Matrix client built with **Kotlin**, **Jetpack Compose**, and the official **`matrix-rust-sdk`** (with Sliding Sync). Connect directly to your own Matrix homeserver and Mautrix bridges—no central servers, no telemetry, full end-to-end encryption.
+**Confluo** is a self-hosted, Android Matrix client built with **Kotlin**, **Jetpack Compose**, and the official **`matrix-rust-sdk`** (with Sliding Sync). Connect directly to your own Matrix homeserver and Mautrix bridges—no central servers, no telemetry, full end-to-end encryption.
 
 ## Features
 
@@ -48,18 +48,18 @@
 
 ```text
 confluo/
-├── app/src/main/java/it/farnararo/beeper/
+├── app/src/main/java/it/farnararo/confluo/
 │   ├── MainActivity.kt              # Navigation host & permission handling
 │   ├── data/
 │   │   ├── MatrixClientManager.kt   # matrix-rust-sdk client, sync, timeline & media
 │   │   └── SessionStore.kt          # DataStore session & push preferences
 │   ├── model/
-│   │   └── BeeperModels.kt          # BridgeNetwork, BridgeNetworkDetector, UI models
+│   │   └── ConfluoModels.kt          # BridgeNetwork, BridgeNetworkDetector, UI models
 │   ├── push/
 │   │   ├── NotificationHelper.kt    # Android notification channel & builder
 │   │   └── PushSyncWorker.kt        # Periodic background unread check
 │   └── ui/
-│       ├── BeeperViewModel.kt       # State & actions for inbox, chat, bridges, settings
+│       ├── ConfluoViewModel.kt       # State & actions for inbox, chat, bridges, settings
 │       ├── InboxScreen.kt           # Tabs, network filters, room actions, new chat
 │       ├── ChatScreen.kt            # Timeline, media, voice notes, reactions, replies
 │       ├── BridgesScreen.kt         # Categorized network & AI directory

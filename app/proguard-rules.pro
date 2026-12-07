@@ -16,7 +16,7 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class it.farnararo.beeper.**$$serializer { *; }
--keepclassmembers class it.farnararo.beeper.** {
+-keep,includedescriptorclasses class it.farnararo.confluo.**$$serializer { *; }
+-keepclassmembers class it.farnararo.confluo.** {
     *** Companion;
 }

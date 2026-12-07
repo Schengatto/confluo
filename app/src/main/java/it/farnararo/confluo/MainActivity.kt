@@ -1,4 +1,4 @@
-package it.farnararo.beeper
+package it.farnararo.confluo
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -24,15 +24,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import it.farnararo.beeper.ui.BeeperViewModel
-import it.farnararo.beeper.ui.BridgesScreen
-import it.farnararo.beeper.ui.ChatScreen
-import it.farnararo.beeper.ui.InboxScreen
-import it.farnararo.beeper.ui.LoginScreen
-import it.farnararo.beeper.ui.SettingsScreen
-import it.farnararo.beeper.ui.theme.BeeperBackground
-import it.farnararo.beeper.ui.theme.BeeperPrimary
-import it.farnararo.beeper.ui.theme.BeeperTheme
+import it.farnararo.confluo.ui.ConfluoViewModel
+import it.farnararo.confluo.ui.BridgesScreen
+import it.farnararo.confluo.ui.ChatScreen
+import it.farnararo.confluo.ui.InboxScreen
+import it.farnararo.confluo.ui.LoginScreen
+import it.farnararo.confluo.ui.SettingsScreen
+import it.farnararo.confluo.ui.theme.ConfluoBackground
+import it.farnararo.confluo.ui.theme.ConfluoPrimary
+import it.farnararo.confluo.ui.theme.ConfluoTheme
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -42,15 +42,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            BeeperTheme {
-                BeeperRoot()
+            ConfluoTheme {
+                ConfluoRoot()
             }
         }
     }
 }
 
 @Composable
-private fun BeeperRoot(vm: BeeperViewModel = viewModel()) {
+private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
     val isRestoring by vm.isRestoring.collectAsState()
     val isLoggedIn by vm.isLoggedIn.collectAsState()
     val isLoggingIn by vm.isLoggingIn.collectAsState()
@@ -76,10 +76,10 @@ private fun BeeperRoot(vm: BeeperViewModel = viewModel()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(BeeperBackground),
+                .background(ConfluoBackground),
             contentAlignment = Alignment.Center,
         ) {
-            CircularProgressIndicator(color = BeeperPrimary)
+            CircularProgressIndicator(color = ConfluoPrimary)
         }
         return
     }

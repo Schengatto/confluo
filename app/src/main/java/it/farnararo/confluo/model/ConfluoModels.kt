@@ -1,4 +1,4 @@
-package it.farnararo.beeper.model
+package it.farnararo.confluo.model
 
 import androidx.compose.ui.graphics.Color
 import org.matrix.rustcomponents.sdk.MediaSource

@@ -1,4 +1,4 @@
-package it.farnararo.beeper.ui
+package it.farnararo.confluo.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -82,19 +82,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import it.farnararo.beeper.model.ChatMessage
-import it.farnararo.beeper.model.ChatRoomSummary
-import it.farnararo.beeper.model.MessageKind
-import it.farnararo.beeper.model.SendStatus
-import it.farnararo.beeper.ui.components.NetworkPill
-import it.farnararo.beeper.ui.theme.BeeperBackground
-import it.farnararo.beeper.ui.theme.BeeperDivider
-import it.farnararo.beeper.ui.theme.BeeperError
-import it.farnararo.beeper.ui.theme.BeeperPrimary
-import it.farnararo.beeper.ui.theme.BeeperSurface
-import it.farnararo.beeper.ui.theme.BeeperSurfaceElevated
-import it.farnararo.beeper.ui.theme.BeeperTextPrimary
-import it.farnararo.beeper.ui.theme.BeeperTextSecondary
+import it.farnararo.confluo.model.ChatMessage
+import it.farnararo.confluo.model.ChatRoomSummary
+import it.farnararo.confluo.model.MessageKind
+import it.farnararo.confluo.model.SendStatus
+import it.farnararo.confluo.ui.components.NetworkPill
+import it.farnararo.confluo.ui.theme.ConfluoBackground
+import it.farnararo.confluo.ui.theme.ConfluoDivider
+import it.farnararo.confluo.ui.theme.ConfluoError
+import it.farnararo.confluo.ui.theme.ConfluoPrimary
+import it.farnararo.confluo.ui.theme.ConfluoSurface
+import it.farnararo.confluo.ui.theme.ConfluoSurfaceElevated
+import it.farnararo.confluo.ui.theme.ConfluoTextPrimary
+import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
 import kotlinx.coroutines.launch
 import org.matrix.rustcomponents.sdk.MediaSource
 import java.io.File
@@ -217,16 +217,16 @@ fun ChatScreen(
     }
 
     Scaffold(
-        containerColor = BeeperBackground,
+        containerColor = ConfluoBackground,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = BeeperSurface),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = ConfluoSurface),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Indietro",
-                            tint = BeeperTextPrimary,
+                            tint = ConfluoTextPrimary,
                         )
                     }
                 },
@@ -235,7 +235,7 @@ fun ChatScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = room?.displayName ?: "Chat",
-                                color = BeeperTextPrimary,
+                                color = ConfluoTextPrimary,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 16.sp,
                                 maxLines = 1,
@@ -247,7 +247,7 @@ fun ChatScreen(
                                 Icon(
                                     imageVector = Icons.Default.Lock,
                                     contentDescription = null,
-                                    tint = BeeperTextSecondary,
+                                    tint = ConfluoTextSecondary,
                                     modifier = Modifier.size(14.dp),
                                 )
                             }
@@ -264,9 +264,9 @@ fun ChatScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(BeeperSurface),
+                    .background(ConfluoSurface),
             ) {
-                HorizontalDivider(color = BeeperDivider)
+                HorizontalDivider(color = ConfluoDivider)
                 if (room?.isBridgeBotRoom == true) {
                     Row(
                         modifier = Modifier
@@ -293,20 +293,20 @@ fun ChatScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(BeeperSurfaceElevated)
+                            .background(ConfluoSurfaceElevated)
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = bannerTitle,
-                                color = BeeperPrimary,
+                                color = ConfluoPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
                                 text = bannerBody,
-                                color = BeeperTextSecondary,
+                                color = ConfluoTextSecondary,
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -325,7 +325,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Annulla",
-                                tint = BeeperTextSecondary,
+                                tint = ConfluoTextSecondary,
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -341,14 +341,14 @@ fun ChatScreen(
                         Icon(
                             imageVector = Icons.Default.Image,
                             contentDescription = "Allega immagine",
-                            tint = BeeperTextSecondary,
+                            tint = ConfluoTextSecondary,
                         )
                     }
                     IconButton(onClick = { filePicker.launch("*/*") }) {
                         Icon(
                             imageVector = Icons.Default.AttachFile,
                             contentDescription = "Allega file",
-                            tint = BeeperTextSecondary,
+                            tint = ConfluoTextSecondary,
                         )
                     }
                     OutlinedTextField(
@@ -381,7 +381,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Send,
                                 contentDescription = "Invia",
-                                tint = BeeperPrimary,
+                                tint = ConfluoPrimary,
                             )
                         }
                     } else {
@@ -402,7 +402,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = if (isRecording) Icons.Default.Stop else Icons.Default.Mic,
                                 contentDescription = if (isRecording) "Ferma e invia" else "Nota vocale",
-                                tint = if (isRecording) BeeperError else BeeperTextSecondary,
+                                tint = if (isRecording) ConfluoError else ConfluoTextSecondary,
                             )
                         }
                     }
@@ -424,7 +424,7 @@ fun ChatScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     TextButton(onClick = onPaginateBackwards) {
-                        Text("Carica messaggi precedenti", color = BeeperTextSecondary, fontSize = 12.sp)
+                        Text("Carica messaggi precedenti", color = ConfluoTextSecondary, fontSize = 12.sp)
                     }
                 }
             }
@@ -466,7 +466,7 @@ private fun MessageBubble(
         ) {
             Text(
                 text = message.body,
-                color = BeeperTextSecondary,
+                color = ConfluoTextSecondary,
                 fontSize = 11.sp,
             )
         }
@@ -475,7 +475,7 @@ private fun MessageBubble(
 
     var menuExpanded by remember { mutableStateOf(false) }
     val alignment = if (message.isOwn) Alignment.CenterEnd else Alignment.CenterStart
-    val bubbleColor = if (message.isOwn) BeeperPrimary else BeeperSurfaceElevated
+    val bubbleColor = if (message.isOwn) ConfluoPrimary else ConfluoSurfaceElevated
 
     Box(
         modifier = Modifier.fillMaxWidth(),
@@ -502,7 +502,7 @@ private fun MessageBubble(
                     if (!message.isOwn && !isDirectRoom) {
                         Text(
                             text = message.senderName,
-                            color = BeeperPrimary,
+                            color = ConfluoPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -593,7 +593,7 @@ private fun MessageBubble(
                         if (message.sendStatus == SendStatus.SENDING) {
                             Text(" • …", color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
                         } else if (message.sendStatus == SendStatus.FAILED) {
-                            Text(" • !", color = BeeperError, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text(" • !", color = ConfluoError, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -609,14 +609,14 @@ private fun MessageBubble(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
-                                    if (r.reactedByMe) BeeperPrimary.copy(alpha = 0.35f) else BeeperSurfaceElevated,
+                                    if (r.reactedByMe) ConfluoPrimary.copy(alpha = 0.35f) else ConfluoSurfaceElevated,
                                 )
                                 .clickable { onReact(r.emoji) }
                                 .padding(horizontal = 7.dp, vertical = 2.dp),
                         ) {
                             Text(
                                 text = "${r.emoji} ${r.count}",
-                                color = BeeperTextPrimary,
+                                color = ConfluoTextPrimary,
                                 fontSize = 11.sp,
                             )
                         }
@@ -669,7 +669,7 @@ private fun MessageBubble(
                 }
                 if (message.isOwn && message.kind != MessageKind.REDACTED && message.eventId != null) {
                     DropdownMenuItem(
-                        text = { Text("Elimina", color = BeeperError) },
+                        text = { Text("Elimina", color = ConfluoError) },
                         onClick = {
                             menuExpanded = false
                             onDelete()

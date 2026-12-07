@@ -1,4 +1,4 @@
-package it.farnararo.beeper.ui
+package it.farnararo.confluo.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -42,15 +42,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import it.farnararo.beeper.model.BridgeCategory
-import it.farnararo.beeper.model.BridgeStatus
-import it.farnararo.beeper.ui.theme.BeeperBackground
-import it.farnararo.beeper.ui.theme.BeeperPrimary
-import it.farnararo.beeper.ui.theme.BeeperSuccess
-import it.farnararo.beeper.ui.theme.BeeperSurface
-import it.farnararo.beeper.ui.theme.BeeperSurfaceElevated
-import it.farnararo.beeper.ui.theme.BeeperTextPrimary
-import it.farnararo.beeper.ui.theme.BeeperTextSecondary
+import it.farnararo.confluo.model.BridgeCategory
+import it.farnararo.confluo.model.BridgeStatus
+import it.farnararo.confluo.ui.theme.ConfluoBackground
+import it.farnararo.confluo.ui.theme.ConfluoPrimary
+import it.farnararo.confluo.ui.theme.ConfluoSuccess
+import it.farnararo.confluo.ui.theme.ConfluoSurface
+import it.farnararo.confluo.ui.theme.ConfluoSurfaceElevated
+import it.farnararo.confluo.ui.theme.ConfluoTextPrimary
+import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,21 +77,21 @@ fun BridgesScreen(
     }
 
     Scaffold(
-        containerColor = BeeperBackground,
+        containerColor = ConfluoBackground,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = BeeperSurface),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = ConfluoSurface),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Indietro",
-                            tint = BeeperTextPrimary,
+                            tint = ConfluoTextPrimary,
                         )
                     }
                 },
                 title = {
-                    Text("Aggiungi Account & Bridge", color = BeeperTextPrimary, fontWeight = FontWeight.Bold)
+                    Text("Aggiungi Account & Bridge", color = ConfluoTextPrimary, fontWeight = FontWeight.Bold)
                 },
             )
         },
@@ -121,7 +121,7 @@ fun BridgesScreen(
                     item(key = "header_${category.name}") {
                         Text(
                             text = category.label,
-                            color = BeeperTextSecondary,
+                            color = ConfluoTextSecondary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
@@ -129,7 +129,7 @@ fun BridgesScreen(
                     }
                     items(itemsInCategory, key = { it.network.name }) { bridge ->
                         Surface(
-                            color = BeeperSurfaceElevated,
+                            color = ConfluoSurfaceElevated,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -158,7 +158,7 @@ fun BridgesScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
                                             text = bridge.network.displayName,
-                                            color = BeeperTextPrimary,
+                                            color = ConfluoTextPrimary,
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 15.sp,
                                         )
@@ -167,26 +167,26 @@ fun BridgesScreen(
                                             modifier = Modifier
                                                 .size(8.dp)
                                                 .clip(CircleShape)
-                                                .background(if (bridge.isConnected) BeeperSuccess else BeeperTextSecondary),
+                                                .background(if (bridge.isConnected) ConfluoSuccess else ConfluoTextSecondary),
                                         )
                                     }
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = bridge.summary,
-                                        color = BeeperTextSecondary,
+                                        color = ConfluoTextSecondary,
                                         fontSize = 12.sp,
                                     )
                                 }
 
                                 if (bridge.roomId != null) {
                                     TextButton(onClick = { onOpenBotRoom(bridge.roomId) }) {
-                                        Text("Apri", color = BeeperPrimary, fontWeight = FontWeight.SemiBold)
+                                        Text("Apri", color = ConfluoPrimary, fontWeight = FontWeight.SemiBold)
                                     }
                                 } else {
                                     TextButton(onClick = {
                                         onConnectBot(bridge.botUserId, bridge.network.displayName)
                                     }) {
-                                        Text("Connetti", color = BeeperPrimary, fontWeight = FontWeight.SemiBold)
+                                        Text("Connetti", color = ConfluoPrimary, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }
