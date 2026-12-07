@@ -5,11 +5,11 @@
 Confluo is an open-source, self-hosted-first Matrix client for Android (`it.farnararo.confluo`).
 
 ## 1. No Developer-Operated Servers
-Confluo does **not** operate any central backend servers, analytics, crash reporting, or telemetry services. The app connects exclusively to the Matrix homeserver (and optional UnifiedPush / ntfy endpoint) explicitly configured by you.
+Confluo does **not** operate any central backend servers, analytics, crash reporting, or telemetry services. The app connects exclusively to the Matrix homeserver explicitly configured by you. If you enable instant notifications, the UnifiedPush distributor app you installed (e.g. ntfy) and its server deliver wake-up messages that contain only room and event IDs, never message content.
 
 ## 2. Data Stored Locally on Your Device
 - **Matrix session & encryption keys:** Stored locally in your device's private app storage (`DataStore` and `matrix_data` / `matrix_cache`) so you stay signed in and can decrypt E2EE messages. Android cloud backup (`allowBackup`) is disabled.
-- **Push settings:** Your background notification preference and optional ntfy/UnifiedPush URL are stored locally on your device.
+- **Push settings:** Your notification preference, the UnifiedPush endpoint and the optional push gateway URL are stored locally on your device. The endpoint is also registered as a pusher on your homeserver, and is removed when you turn notifications off or log out.
 
 ## 3. Permissions Used
 - **Internet (`INTERNET`, `ACCESS_NETWORK_STATE`):** Required to communicate with your Matrix homeserver and optional push endpoint.

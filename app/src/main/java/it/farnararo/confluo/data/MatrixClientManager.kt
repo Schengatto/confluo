@@ -33,6 +33,7 @@ import org.matrix.rustcomponents.sdk.EventOrTransactionId
 import org.matrix.rustcomponents.sdk.EventSendState
 import org.matrix.rustcomponents.sdk.EventTimelineItem
 import org.matrix.rustcomponents.sdk.FileInfo
+import org.matrix.rustcomponents.sdk.HttpPusherData
 import org.matrix.rustcomponents.sdk.ImageInfo
 import org.matrix.rustcomponents.sdk.InReplyToDetails
 import org.matrix.rustcomponents.sdk.LatestEventValue
@@ -40,6 +41,9 @@ import org.matrix.rustcomponents.sdk.MediaSource
 import org.matrix.rustcomponents.sdk.MessageType
 import org.matrix.rustcomponents.sdk.MsgLikeKind
 import org.matrix.rustcomponents.sdk.ProfileDetails
+import org.matrix.rustcomponents.sdk.PushFormat
+import org.matrix.rustcomponents.sdk.PusherIdentifiers
+import org.matrix.rustcomponents.sdk.PusherKind
 import org.matrix.rustcomponents.sdk.ReceiptType
 import org.matrix.rustcomponents.sdk.RecoveryState
 import org.matrix.rustcomponents.sdk.Room
@@ -64,7 +68,11 @@ import org.matrix.rustcomponents.sdk.UploadSource
 import org.matrix.rustcomponents.sdk.VerificationState
 import org.matrix.rustcomponents.sdk.messageEventContentFromMarkdown
 import java.io.File
+import java.util.Locale
 import java.time.Duration
+
+/** app_id dei pusher Matrix registrati da Confluo. */
+const val PUSHER_APP_ID = "it.farnararo.confluo"
 
 class MatrixClientManager(
     private val context: Context,
@@ -89,7 +97,7 @@ class MatrixClientManager(
     private val _currentUserId = MutableStateFlow<String?>(null)
     val currentUserId: StateFlow<String?> = _currentUserId.asStateFlow()
 
-    private val _homeserverDomain = MutableStateFlow("example.org")
+    private val _homeserverDomain = MutableStateFlow("")
     val homeserverDomain: StateFlow<String> = _homeserverDomain.asStateFlow()
 
     private val _syncStatus = MutableStateFlow(SyncStatus.DISCONNECTED)
@@ -111,7 +119,7 @@ class MatrixClientManager(
         withContext(Dispatchers.IO) {
             val saved = sessionStore.loadSession() ?: return@withContext false
             try {
-                val builtClient = buildClient(saved.homeserverUrl)
+                val builtClient = buildClient(saved.homeserverUrl, discover = false)
                 builtClient.restoreSession(saved)
                 attachClient(builtClient)
                 true
@@ -128,8 +136,9 @@ class MatrixClientManager(
     ): Result<Unit> = clientMutex.withLock {
         withContext(Dispatchers.IO) {
             runCatching {
-                val normalizedUrl = homeserverUrl.trim().removeSuffix("/")
-                val builtClient = buildClient(normalizedUrl)
+                val server = homeserverUrl.trim().removeSuffix("/")
+                require(server.isNotEmpty()) { "Inserisci il server Matrix" }
+                val builtClient = buildClient(server)
                 builtClient.login(
                     username = username.trim(),
                     password = password,
@@ -170,11 +179,15 @@ class MatrixClientManager(
         }
     }
 
-    private suspend fun buildClient(homeserverUrl: String): Client {
+    /**
+     * Al login accetta sia un nome server (example.com, risolto via .well-known) sia un URL completo.
+     * Al ripristino usa l'URL salvato senza scoperta, così funziona anche offline.
+     */
+    private suspend fun buildClient(serverNameOrUrl: String, discover: Boolean = true): Client {
         val dataDir = File(context.filesDir, "matrix_data").apply { mkdirs() }
         val cacheDir = File(context.cacheDir, "matrix_cache").apply { mkdirs() }
-        return ClientBuilder()
-            .homeserverUrl(homeserverUrl)
+        val builder = ClientBuilder()
+        return (if (discover) builder.serverNameOrHomeserverUrl(serverNameOrUrl) else builder.homeserverUrl(serverNameOrUrl))
             .sessionPaths(dataDir.absolutePath, cacheDir.absolutePath)
             .slidingSyncVersionBuilder(SlidingSyncVersionBuilder.DISCOVER)
             .autoEnableCrossSigning(true)
@@ -186,7 +199,8 @@ class MatrixClientManager(
         client = builtClient
         val uid = runCatching { builtClient.userId() }.getOrNull()
         _currentUserId.value = uid
-        _homeserverDomain.value = uid?.substringAfter(":", "example.org") ?: "example.org"
+        _homeserverDomain.value = runCatching { builtClient.userIdServerName() }.getOrNull()
+            ?: uid?.substringAfter(":", "").orEmpty()
         _isLoggedIn.value = true
         _syncStatus.value = SyncStatus.CONNECTING
 
@@ -224,6 +238,34 @@ class MatrixClientManager(
         roomEntriesHandle = result.entriesStream()
 
         sync.start()
+    }
+
+    /**
+     * Registra sul homeserver un pusher HTTP che invia le notifiche al gateway Matrix
+     * (es. ntfy: https://ntfy.example.com/_matrix/push/v1/notify) con pushkey = endpoint UnifiedPush.
+     */
+    suspend fun registerPusher(endpoint: String, gatewayUrl: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val c = client ?: return@withContext Result.failure(IllegalStateException("Non connesso"))
+        runCatching {
+            c.setPusher(
+                identifiers = PusherIdentifiers(pushkey = endpoint, appId = PUSHER_APP_ID),
+                kind = PusherKind.Http(
+                    HttpPusherData(url = gatewayUrl, format = PushFormat.EVENT_ID_ONLY, defaultPayload = null),
+                ),
+                appDisplayName = "Confluo",
+                deviceDisplayName = "Confluo Android",
+                profileTag = null,
+                lang = Locale.getDefault().toLanguageTag(),
+                append = false,
+            )
+        }
+    }
+
+    suspend fun unregisterPusher(endpoint: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val c = client ?: return@withContext Result.failure(IllegalStateException("Non connesso"))
+        runCatching {
+            c.deletePusher(PusherIdentifiers(pushkey = endpoint, appId = PUSHER_APP_ID))
+        }
     }
 
     private fun refreshEncryptionStatus(c: Client) {

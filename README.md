@@ -27,7 +27,7 @@
 - **Inbox Power Actions**: Long-press any chat to **Pin/Unpin**, **Archive/Restore**, or **Mark as Unread/Read**, plus a **New Chat** dialog with user search for DMs and group rooms.
 - **Add Account & Bridge Hub**: Categorized directory (`AI Assistants`, `Messaging`, `Social`) to open or start a direct management chat with any bridge bot, complete with quick-command chips (`help`, `login`, `login-qr`, `list-logins`, `ping`).
 - **End-to-End Encryption & Recovery**: Cross-signing and key backup status in Settings with one-step **Recovery Key** unlock.
-- **Background Notifications**: Configurable background unread sync via `WorkManager` (`PushSyncWorker`) and optional UnifiedPush / `ntfy` endpoint configuration.
+- **Push Notifications without Google**: Instant notifications via **UnifiedPush** (e.g. the ntfy app), with ntfy doubling as the Matrix push gateway; a 15-minute `WorkManager` check (`PushSyncWorker`) stays on as a fallback.
 
 ## Supported Networks & Channels
 
@@ -41,7 +41,7 @@
 
 - **UI**: Jetpack Compose (Material 3), Navigation Compose, Coil
 - **Matrix Core**: `org.matrix.rustcomponents:sdk-android` (`26.12.02`) with `SyncService`, `RoomListService`, and `Timeline`
-- **Persistence & Background**: AndroidX DataStore Preferences (`SessionStore`), WorkManager (`PushSyncWorker`)
+- **Persistence & Background**: AndroidX DataStore Preferences (`SessionStore`), WorkManager (`PushSyncWorker`), UnifiedPush connector (`ConfluoPushService`)
 - **Language & Build**: Kotlin `2.2.21`, AGP `8.13.2`, Java `17`, `minSdk 26`, `targetSdk 36`
 
 ## Project Structure
@@ -56,8 +56,10 @@ confluo/
 │   ├── model/
 │   │   └── ConfluoModels.kt          # BridgeNetwork, BridgeNetworkDetector, UI models
 │   ├── push/
+│   │   ├── ConfluoPushService.kt    # UnifiedPush events (endpoint, push messages)
+│   │   ├── PushRegistrar.kt         # UnifiedPush registration & Matrix pusher
 │   │   ├── NotificationHelper.kt    # Android notification channel & builder
-│   │   └── PushSyncWorker.kt        # Periodic background unread check
+│   │   └── PushSyncWorker.kt        # Unread check (periodic and on push)
 │   └── ui/
 │       ├── ConfluoViewModel.kt       # State & actions for inbox, chat, bridges, settings
 │       ├── InboxScreen.kt           # Tabs, network filters, room actions, new chat
@@ -65,7 +67,8 @@ confluo/
 │       ├── BridgesScreen.kt         # Categorized network & AI directory
 │       ├── SettingsScreen.kt        # E2EE recovery, notifications, logout
 │       └── LoginScreen.kt           # Homeserver login
-├── backend/                         # Self-hosted Docker Compose backend template
+├── backend/                         # Self-hosted Docker Compose stack
+│   └── ai-bot/                      # Matrix bots for Claude, ChatGPT, Grok, Muse
 ├── SERVER_SETUP.md                  # Full server-side architecture & bridge guide
 └── PRIVACY.md                       # Privacy policy
 ```
@@ -84,10 +87,10 @@ The generated APK will be at `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Self-Hosting Your Backend
 
-Confluo connects to **your own** Matrix homeserver (Synapse with native Sliding Sync `MSC4186` or Sliding Sync proxy) and Mautrix bridges.
+Confluo connects to **your own** Matrix homeserver (Synapse with native Sliding Sync, MSC4186) and Mautrix bridges. At login you can enter either your server name (resolved via `.well-known`) or the homeserver URL.
 
 - Quick-start Docker stack: [`backend/README.md`](backend/README.md) & [`backend/docker-compose.yml`](backend/docker-compose.yml)
-- Full architecture, push (Sygnal / UnifiedPush + `ntfy`), and AI bot setup: [`SERVER_SETUP.md`](SERVER_SETUP.md)
+- Full architecture, push (UnifiedPush + `ntfy` as Matrix push gateway), and AI bot setup: [`SERVER_SETUP.md`](SERVER_SETUP.md)
 
 ## Privacy
 

@@ -98,6 +98,7 @@ dependencies {
     implementation(libs.matrix.rust.sdk)
     implementation("org.rustls:rustls-platform-verifier:0.2.0")
     implementation(libs.coil.compose)
+    implementation(libs.unifiedpush.connector)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

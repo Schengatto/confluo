@@ -45,7 +45,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import it.farnararo.confluo.R
-import it.farnararo.confluo.data.SessionStore
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoError
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
@@ -58,7 +57,7 @@ fun LoginScreen(
     error: String?,
     onLogin: (homeserver: String, username: String, password: String) -> Unit,
 ) {
-    var homeserver by remember { mutableStateOf(SessionStore.DEFAULT_HOMESERVER_URL) }
+    var homeserver by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
@@ -105,7 +104,8 @@ fun LoginScreen(
                 OutlinedTextField(
                     value = homeserver,
                     onValueChange = { homeserver = it },
-                    label = { Text("Homeserver Matrix") },
+                    label = { Text("Server Matrix") },
+                    placeholder = { Text("example.com o https://matrix.example.com") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Uri,

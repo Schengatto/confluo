@@ -54,15 +54,16 @@ fun SettingsScreen(
     recoveryState: String,
     verificationState: String,
     pushSettings: PushSettings,
+    hasPushDistributor: Boolean,
     showBridgeBots: Boolean,
     onToggleShowBridgeBots: () -> Unit,
     onRecoverEncryption: (String, (Result<Unit>) -> Unit) -> Unit,
-    onSavePushSettings: (enabled: Boolean, ntfyUrl: String) -> Unit,
+    onSavePushSettings: (enabled: Boolean, gatewayUrl: String) -> Unit,
     onLogout: () -> Unit,
     onBack: () -> Unit,
 ) {
     var pushEnabled by remember(pushSettings) { mutableStateOf(pushSettings.enabled) }
-    var ntfyUrl by remember(pushSettings) { mutableStateOf(pushSettings.ntfyUrl) }
+    var gatewayUrl by remember(pushSettings) { mutableStateOf(pushSettings.gatewayUrl) }
     var recoveryKey by remember { mutableStateOf("") }
     var recoveryFeedback by remember { mutableStateOf<String?>(null) }
 
@@ -203,7 +204,11 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Notifiche in background", color = ConfluoTextPrimary, fontSize = 15.sp)
                             Text(
-                                "Controllo periodico messaggi non letti (WorkManager)",
+                                if (hasPushDistributor) {
+                                    "Istantanee via UnifiedPush, più un controllo ogni 15 minuti"
+                                } else {
+                                    "Controllo ogni 15 minuti. Per le notifiche istantanee installa ntfy (UnifiedPush)"
+                                },
                                 color = ConfluoTextSecondary,
                                 fontSize = 12.sp,
                             )
@@ -212,21 +217,33 @@ fun SettingsScreen(
                             checked = pushEnabled,
                             onCheckedChange = {
                                 pushEnabled = it
-                                onSavePushSettings(pushEnabled, ntfyUrl)
+                                onSavePushSettings(pushEnabled, gatewayUrl)
                             },
                         )
                     }
 
+                    if (pushEnabled) {
+                        val status = when {
+                            !hasPushDistributor -> "UnifiedPush: nessun distributore installato"
+                            pushSettings.endpoint.isBlank() -> "UnifiedPush: in attesa dell'endpoint dal distributore"
+                            pushSettings.registeredGateway.isBlank() -> "UnifiedPush: endpoint ricevuto, pusher non registrato sul server"
+                            else -> "UnifiedPush attivo tramite ${pushSettings.registeredGateway}"
+                        }
+                        Text(status, color = ConfluoTextSecondary, fontSize = 12.sp)
+                    }
+
                     OutlinedTextField(
-                        value = ntfyUrl,
-                        onValueChange = { ntfyUrl = it },
-                        label = { Text("Endpoint UnifiedPush / ntfy (opzionale)") },
+                        value = gatewayUrl,
+                        onValueChange = { gatewayUrl = it },
+                        label = { Text("Gateway push Matrix (opzionale)") },
+                        placeholder = { Text("https://ntfy.example.com") },
+                        supportingText = { Text("Vuoto = stesso server dell'endpoint UnifiedPush") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
 
                     Button(
-                        onClick = { onSavePushSettings(pushEnabled, ntfyUrl) },
+                        onClick = { onSavePushSettings(pushEnabled, gatewayUrl) },
                         colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
                         shape = RoundedCornerShape(10.dp),
                     ) {

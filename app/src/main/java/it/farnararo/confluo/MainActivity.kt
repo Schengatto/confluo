@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
@@ -196,6 +197,7 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 recoveryState = recoveryState,
                 verificationState = verificationState,
                 pushSettings = pushSettings,
+                hasPushDistributor = remember { vm.hasPushDistributor() },
                 showBridgeBots = showBridgeBots,
                 onToggleShowBridgeBots = vm::toggleShowBridgeBots,
                 onRecoverEncryption = vm::recoverEncryption,

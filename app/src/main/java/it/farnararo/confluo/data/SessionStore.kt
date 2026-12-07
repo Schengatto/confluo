@@ -17,15 +17,18 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 data class PushSettings(
     val enabled: Boolean = false,
-    val ntfyUrl: String = "",
+    /** Gateway push Matrix scelto a mano; vuoto = ricavato dall'endpoint UnifiedPush. */
+    val gatewayUrl: String = "",
+    /** Endpoint UnifiedPush attuale (vuoto se nessun distributore è registrato). */
+    val endpoint: String = "",
+    /** Gateway con cui il pusher è registrato sul homeserver. */
+    val registeredGateway: String = "",
     val pollingIntervalMinutes: Int = 15,
 )
 
 class SessionStore(private val context: Context) {
 
     companion object {
-        const val DEFAULT_HOMESERVER_URL = "https://matrix.example.com"
-
         private val KEY_ACCESS_TOKEN = stringPreferencesKey("access_token")
         private val KEY_REFRESH_TOKEN = stringPreferencesKey("refresh_token")
         private val KEY_USER_ID = stringPreferencesKey("user_id")
@@ -34,14 +37,19 @@ class SessionStore(private val context: Context) {
         private val KEY_OAUTH_DATA = stringPreferencesKey("oauth_data")
         private val KEY_SLIDING_SYNC_VERSION = stringPreferencesKey("sliding_sync_version")
         private val KEY_PUSH_ENABLED = booleanPreferencesKey("push_enabled")
-        private val KEY_NTFY_URL = stringPreferencesKey("ntfy_url")
+        // Chiave storica: prima conteneva l'"endpoint ntfy", ora il gateway push Matrix.
+        private val KEY_GATEWAY_URL = stringPreferencesKey("ntfy_url")
+        private val KEY_UP_ENDPOINT = stringPreferencesKey("unifiedpush_endpoint")
+        private val KEY_REGISTERED_GATEWAY = stringPreferencesKey("pusher_gateway")
         private val KEY_LAST_NOTIFIED_EVENT = stringPreferencesKey("last_notified_event")
     }
 
     val pushSettingsFlow: Flow<PushSettings> = context.dataStore.data.map { prefs ->
         PushSettings(
             enabled = prefs[KEY_PUSH_ENABLED] ?: false,
-            ntfyUrl = prefs[KEY_NTFY_URL] ?: "",
+            gatewayUrl = prefs[KEY_GATEWAY_URL] ?: "",
+            endpoint = prefs[KEY_UP_ENDPOINT] ?: "",
+            registeredGateway = prefs[KEY_REGISTERED_GATEWAY] ?: "",
         )
     }
 
@@ -98,10 +106,28 @@ class SessionStore(private val context: Context) {
         }
     }
 
-    suspend fun updatePushSettings(enabled: Boolean, ntfyUrl: String) {
+    suspend fun pushSettings(): PushSettings = pushSettingsFlow.first()
+
+    suspend fun updatePushSettings(enabled: Boolean, gatewayUrl: String) {
         context.dataStore.edit { prefs ->
             prefs[KEY_PUSH_ENABLED] = enabled
-            prefs[KEY_NTFY_URL] = ntfyUrl.trim()
+            prefs[KEY_GATEWAY_URL] = gatewayUrl.trim()
+        }
+    }
+
+    suspend fun setPushEndpoint(endpoint: String?) {
+        context.dataStore.edit { prefs ->
+            if (endpoint.isNullOrBlank()) prefs.remove(KEY_UP_ENDPOINT) else prefs[KEY_UP_ENDPOINT] = endpoint
+        }
+    }
+
+    suspend fun setRegisteredGateway(gateway: String?) {
+        context.dataStore.edit { prefs ->
+            if (gateway.isNullOrBlank()) {
+                prefs.remove(KEY_REGISTERED_GATEWAY)
+            } else {
+                prefs[KEY_REGISTERED_GATEWAY] = gateway
+            }
         }
     }
 

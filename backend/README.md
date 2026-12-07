@@ -1,32 +1,22 @@
 # Confluo — Guida Self-Hosting Backend
 
-Confluo non usa server centralizzati: ogni utente gestisce il proprio homeserver Matrix, Sliding Sync e i bridge desiderati.
+Confluo non usa server centralizzati: ogni utente gestisce il proprio homeserver Matrix e i bridge desiderati.
 
 ## Prerequisiti
 - Un server Linux / VPS con Docker e Docker Compose v2
-- Un dominio con record DNS puntati al server (es. `matrix.example.com`, `slidingsync.example.com`)
+- Un dominio con i record DNS verso il server: `example.com` (server name), `matrix.example.com` (Synapse) e, se vuoi le notifiche istantanee, `ntfy.example.com`
 - Un reverse proxy HTTPS (es. Caddy o Nginx)
 
 ## 1. Configurazione iniziale
 ```bash
 cd backend
 cp .env.example .env
-# Modifica .env impostando MATRIX_DOMAIN, POSTGRES_PASSWORD e SYNCV3_SECRET
+# Modifica .env: MATRIX_DOMAIN e POSTGRES_PASSWORD
 ```
 
-Genera la configurazione iniziale di Synapse:
+Genera la configurazione iniziale di Synapse e avvia:
 ```bash
 docker compose run --rm synapse generate
-```
-
-Crea il database `slidingsync` in PostgreSQL (la prima volta):
-```bash
-docker compose up -d postgres
-docker compose exec postgres psql -U synapse -c "CREATE DATABASE slidingsync;"
-```
-
-Avvia il core (Synapse + Sliding Sync):
-```bash
 docker compose up -d
 ```
 
@@ -35,16 +25,31 @@ Crea il tuo utente Matrix:
 docker compose exec synapse register_new_matrix_user -c /data/homeserver.yaml http://localhost:8008
 ```
 
-## 2. Reverse Proxy & `.well-known`
-Confluo usa `SlidingSyncVersionBuilder.DISCOVER`, quindi il tuo dominio deve esporre `/.well-known/matrix/client` con l'URL del homeserver e del proxy Sliding Sync.
-Vedi [`Caddyfile.example`](Caddyfile.example) per una configurazione pronta con Caddy.
+## 2. Sliding Sync nativo
+Confluo usa il Sliding Sync nativo di Synapse (MSC4186); il vecchio `sliding-sync-proxy` non serve più e non è supportato dal client. Verifica che il server lo annunci:
+```bash
+curl -s https://matrix.example.com/_matrix/client/versions | grep -o 'org.matrix.simplified_msc3575'
+```
+Se la riga non compare (Synapse vecchio), aggiorna Synapse oppure aggiungi a `data/synapse/homeserver.yaml`:
+```yaml
+experimental_features:
+  msc4186_enabled: true
+```
+(le versioni di Synapse più vecchie usavano `msc3575_enabled`) e riavvia Synapse.
 
-## 3. Abilitare i Bridge Mautrix
+> **Se arrivi dal proxy:** togli il servizio `sliding-sync` e il database `slidingsync`
+> (`docker compose exec postgres psql -U synapse -c "DROP DATABASE slidingsync;"`) e la voce
+> `org.matrix.msc3575.proxy` dal `.well-known`.
+
+## 3. Reverse proxy e `.well-known`
+Il dominio `example.com` deve esporre `/.well-known/matrix/client` con l'URL del homeserver: così nell'app basta scrivere `example.com` come server. Vedi [`Caddyfile.example`](Caddyfile.example).
+
+## 4. Bridge Mautrix
 Avvia solo i bridge che ti servono usando i profili Docker Compose:
 ```bash
 docker compose --profile whatsapp --profile telegram up -d
 ```
-Profili disponibili: `whatsapp`, `telegram`, `signal`, `meta`, `discord`, `push` (`ntfy`).
+Profili disponibili: `whatsapp`, `telegram`, `signal`, `meta`, `discord`, `push` (ntfy), `ai` (bot AI).
 
 Per ogni bridge:
 1. Avvialo una prima volta per generare `./data/bridges/<rete>/config.yaml`.
@@ -52,7 +57,38 @@ Per ogni bridge:
 3. Genera `registration.yaml` e registralo in `./data/synapse/homeserver.yaml` sotto `app_service_config_files`.
 4. Riavvia Synapse e il bridge.
 
-Una volta collegato, apri **Aggiungi Account & Bridge** nell'app Confluo e premi **Connetti** per avviare la chat col bot (es. `@whatsappbot:matrix.example.com`) e fare il login (QR / codice).
+Una volta collegato, apri **Aggiungi Account & Bridge** nell'app Confluo e premi **Connetti** per avviare la chat col bot (es. `@whatsappbot:example.com`) e fare il login (QR / codice).
 
-## 4. Notifiche Push (opzionale)
-Confluo supporta il polling in background tramite WorkManager oppure endpoint **UnifiedPush / ntfy** configurabili nelle Impostazioni dell'app (vedi anche [`../SERVER_SETUP.md`](../SERVER_SETUP.md) per Sygnal con app ID `it.farnararo.confluo`).
+## 5. Notifiche push istantanee (profilo `push`)
+ntfy fa due lavori: è il server UnifiedPush a cui si collega l'app ntfy sul telefono, ed è il **gateway push Matrix** (`https://ntfy.example.com/_matrix/push/v1/notify`) a cui Synapse invia le notifiche. Sygnal e Firebase non servono.
+
+```bash
+# in .env: NTFY_BASE_URL=https://ntfy.example.com
+docker compose --profile push up -d
+```
+
+Sul telefono:
+1. Installa **ntfy** (F-Droid o Play Store) e nelle sue impostazioni imposta come server predefinito `https://ntfy.example.com`.
+2. In Confluo → Impostazioni attiva **Notifiche in background**. Confluo si registra presso ntfy e crea il pusher sul homeserver; lo stato compare sotto l'interruttore.
+3. Il campo **Gateway push Matrix** serve solo se il gateway non sta sullo stesso host dell'endpoint UnifiedPush.
+
+Senza un distributore UnifiedPush Confluo continua a controllare i messaggi ogni 15 minuti.
+
+## 6. Bot AI (profilo `ai`)
+Il servizio [`ai-bot`](ai-bot/) gestisce `@claudebot`, `@chatgptbot`, `@grokbot` e `@musebot` in un solo processo. Ogni bot è un normale utente Matrix:
+
+```bash
+for bot in claudebot chatgptbot grokbot musebot; do
+  docker compose exec synapse register_new_matrix_user -c /data/homeserver.yaml \
+    --no-admin -u "$bot" http://localhost:8008
+done
+mkdir -p data/ai-bot && sudo chown 1000 data/ai-bot
+```
+
+In `.env` imposta `ALLOWED_USERS` (chi può usare i bot: protegge le tue chiavi API) e, per ogni bot che vuoi, la sua password e la chiave o l'URL del modello. I bot senza configurazione non partono.
+
+```bash
+docker compose --profile ai up -d --build
+```
+
+Da Confluo apri **Aggiungi Account & Bridge → Assistenti AI → Connetti**: il bot accetta l'invito e risponde. `!reset` azzera la conversazione. La cronologia sta in memoria e si perde al riavvio del servizio. Le stanze cifrate non sono supportate: Confluo crea le DM con i bot senza cifratura.

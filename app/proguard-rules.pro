@@ -21,3 +21,7 @@
 -keepclassmembers class it.farnararo.confluo.** {
     *** Companion;
 }
+
+# UnifiedPush connector (usa Tink per le chiavi Web Push)
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn javax.annotation.**

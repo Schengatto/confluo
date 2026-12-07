@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.workDataOf
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -24,6 +27,9 @@ class PushSyncWorker(
             val restored = manager.tryRestoreSession()
             if (!restored) return Result.success()
             delay(3000)
+        } else if (inputData.getBoolean(KEY_FROM_PUSH, false)) {
+            // Il push arriva prima che la sync abbia aggiornato la lista stanze.
+            delay(2000)
         }
 
         val unreadRooms = manager.rooms.value.filter {
@@ -55,6 +61,19 @@ class PushSyncWorker(
 
     companion object {
         private const val WORK_NAME = "confluo_push_sync"
+        private const val WORK_NAME_NOW = "confluo_push_now"
+        private const val KEY_FROM_PUSH = "from_push"
+
+        /** Controllo immediato, chiamato quando arriva una notifica UnifiedPush. */
+        fun runNow(context: Context) {
+            val req = OneTimeWorkRequestBuilder<PushSyncWorker>()
+                .setConstraints(
+                    Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build(),
+                )
+                .setInputData(workDataOf(KEY_FROM_PUSH to true))
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME_NOW, ExistingWorkPolicy.REPLACE, req)
+        }
 
         fun schedule(context: Context) {
             val constraints = Constraints.Builder()

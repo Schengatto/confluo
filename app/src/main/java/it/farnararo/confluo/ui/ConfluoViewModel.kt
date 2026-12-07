@@ -7,7 +7,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import it.farnararo.confluo.ConfluoApp
 import it.farnararo.confluo.data.PushSettings
-import it.farnararo.confluo.data.SessionStore
 import it.farnararo.confluo.data.TimelineSession
 import it.farnararo.confluo.model.BridgeNetwork
 import it.farnararo.confluo.model.BridgeStatus
@@ -16,6 +15,7 @@ import it.farnararo.confluo.model.ChatRoomSummary
 import it.farnararo.confluo.model.InboxTab
 import it.farnararo.confluo.model.SyncStatus
 import it.farnararo.confluo.model.UserSearchHit
+import it.farnararo.confluo.push.PushRegistrar
 import it.farnararo.confluo.push.PushSyncWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -108,18 +108,21 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
-            manager.tryRestoreSession()
+            val restored = manager.tryRestoreSession()
             _isRestoring.value = false
+            // Notifiche attive ma senza endpoint (es. dopo l'aggiornamento dall'app senza UnifiedPush).
+            val push = sessionStore.pushSettings()
+            if (restored && push.enabled && push.endpoint.isBlank()) PushRegistrar.register(app)
         }
     }
 
     fun login(
-        homeserverUrl: String = SessionStore.DEFAULT_HOMESERVER_URL,
+        homeserverUrl: String,
         username: String,
         password: String,
     ) {
-        if (username.isBlank() || password.isBlank()) {
-            _loginError.value = "Inserisci username e password"
+        if (homeserverUrl.isBlank() || username.isBlank() || password.isBlank()) {
+            _loginError.value = "Inserisci server, username e password"
             return
         }
         viewModelScope.launch {
@@ -129,6 +132,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             res.onFailure { err ->
                 _loginError.value = err.localizedMessage ?: "Login fallito"
             }
+            res.onSuccess {
+                // Nuovo dispositivo: se le notifiche erano attive, registra di nuovo il pusher.
+                if (sessionStore.pushSettings().enabled) PushRegistrar.register(app)
+            }
             _isLoggingIn.value = false
         }
     }
@@ -137,6 +144,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             closeRoom()
             PushSyncWorker.cancel(app)
+            PushRegistrar.unregister(app)
             manager.logout()
         }
     }
@@ -358,13 +366,23 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun savePushSettings(enabled: Boolean, ntfyUrl: String) {
+    fun hasPushDistributor(): Boolean = PushRegistrar.distributors(app).isNotEmpty()
+
+    fun savePushSettings(enabled: Boolean, gatewayUrl: String) {
         viewModelScope.launch {
-            sessionStore.updatePushSettings(enabled, ntfyUrl)
+            val before = sessionStore.pushSettings()
+            sessionStore.updatePushSettings(enabled, gatewayUrl)
             if (enabled) {
+                // Il polling resta come riserva anche con UnifiedPush attivo.
                 PushSyncWorker.schedule(app)
+                if (before.endpoint.isBlank() || !before.enabled) {
+                    PushRegistrar.register(app)
+                } else if (before.gatewayUrl != gatewayUrl.trim()) {
+                    PushRegistrar.syncPusher(app)
+                }
             } else {
                 PushSyncWorker.cancel(app)
+                PushRegistrar.unregister(app)
             }
         }
     }

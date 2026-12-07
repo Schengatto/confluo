@@ -1,24 +1,31 @@
 # Confluo — Server-Side Architecture & Setup
 
-Per replicare l'esperienza completa di messaggistica unificata su **Confluo**, l'app Android comunica esclusivamente via protocollo **Matrix** (con `matrix-rust-sdk` e Sliding Sync). Tutto il bridging verso reti terze, le notifiche push istantanee e i canali AI risiedono lato server.
+Confluo parla solo il protocollo **Matrix** (con `matrix-rust-sdk` e Sliding Sync). Il bridging verso le altre reti, le notifiche push e i canali AI stanno lato server. La guida passo passo con Docker Compose è in [`backend/README.md`](backend/README.md).
+
+```text
+ Telefono                                   Server
+┌──────────────┐  Matrix C-S + Sliding Sync ┌───────────────────────────────┐
+│   Confluo    │ ─────────────────────────▶ │ Synapse ──▶ bridge Mautrix     │
+│              │                            │    │    └─▶ ai-bot (Claude, …)  │
+│  ntfy (UP)   │ ◀───── UnifiedPush ─────── │ ntfy ◀── pusher (gateway push) │
+└──────────────┘                            └───────────────────────────────┘
+```
 
 ---
 
 ## 1. Homeserver Matrix + Sliding Sync
-Confluo utilizza `RoomListService` e `SyncService` (`SlidingSyncVersionBuilder.DISCOVER`).
+Confluo usa `RoomListService` e `SyncService` con `SlidingSyncVersionBuilder.DISCOVER`, che sceglie il **Sliding Sync nativo** (MSC4186) se il server lo annuncia in `/_matrix/client/versions` (`org.matrix.simplified_msc3575`). Il vecchio `sliding-sync-proxy` non è supportato dalla versione attuale del `matrix-rust-sdk`.
 
-- **Homeserver consigliato**: **Synapse** (con supporto Sliding Sync nativo MSC3575/MSC4186 abilitato oppure **sliding-sync-proxy** davanti a Synapse) o **Continuwuity** / **Conduit**.
-- **Well-known** (`/.well-known/matrix/client`):
+- **Homeserver consigliato**: **Synapse** recente (Sliding Sync nativo incluso). Altri server vanno bene se implementano MSC4186.
+- **Login**: in Confluo puoi scrivere il server name (`example.com`) oppure l'URL del homeserver; il nome viene risolto tramite `.well-known`.
+- **Well-known** (`https://example.com/.well-known/matrix/client`):
   ```json
-  {
-    "m.homeserver": { "base_url": "https://matrix.example.com" },
-    "org.matrix.msc3575.proxy": { "url": "https://slidingsync.example.com" }
-  }
+  { "m.homeserver": { "base_url": "https://matrix.example.com" } }
   ```
 
 ---
 
-## 2. Bridge Mautrix (Canali Messaggistica & Social)
+## 2. Bridge Mautrix (messaggistica e social)
 Ogni rete richiede un appservice bridge collegato al homeserver tramite file `registration.yaml`.
 
 ### Reti principali (Mautrix Go / Megabridge)
@@ -40,27 +47,29 @@ Ogni rete richiede un appservice bridge collegato al homeserver tramite file `re
 Per **Reddit**, **Tumblr**, **LINE**, **Viber**, **Snapchat**, **WeChat**, **GroupMe** esistono bridge community o implementazioni parziali (spesso più fragili per via delle API proprietarie). Confluo è già predisposto in `BridgeNetwork` per riconoscerli automaticamente se presenti.
 
 ### Provisioning da app
-Nella schermata **Aggiungi Account & Bridge** di Confluo, premendo **Connetti** viene aperta una DM con il bot del bridge (es. `@whatsappbot:domain`) e nella chat compaiono i comandi rapidi (`help`, `login`, `login-qr`, `list-logins`, `ping`).
+Nella schermata **Aggiungi Account & Bridge** di Confluo, premendo **Connetti** viene aperta una DM con il bot del bridge (es. `@whatsappbot:example.com`) e nella chat compaiono i comandi rapidi (`help`, `login`, `login-qr`, `list-logins`, `ping`).
 
 ---
 
-## 3. Notifiche Push Istantanee (senza Google FCM)
-Attualmente Confluo usa `PushSyncWorker` (WorkManager ogni 15 minuti) come fallback locale. Per avere notifiche istantanee:
+## 3. Notifiche push istantanee (senza Google FCM)
+Confluo usa **UnifiedPush** con **ntfy**, che fa anche da gateway push Matrix: Sygnal non serve.
 
-1. **Sygnal** (Matrix Push Gateway): da configurare come gateway push per l'app ID `it.farnararo.confluo`.
-2. **UnifiedPush + ntfy**:
-   - Istanza **ntfy** self-hosted (es. `https://ntfy.example.com`).
-   - Collegamento di Sygnal verso il server UnifiedPush/ntfy (push HTTP senza passare da Firebase).
-   - Registrazione del `Pusher` dal client Matrix verso l'endpoint UnifiedPush configurato nelle Impostazioni.
+1. L'app ntfy sul telefono (il *distributore*) dà a Confluo un endpoint, es. `https://ntfy.example.com/upAbC123`.
+2. Confluo registra sul homeserver un pusher HTTP con `app_id` `it.farnararo.confluo`, `pushkey` = endpoint e `url` = `https://ntfy.example.com/_matrix/push/v1/notify` (stesso host dell'endpoint, oppure il gateway indicato nelle Impostazioni).
+3. A ogni messaggio Synapse chiama il gateway (formato `event_id_only`), ntfy inoltra al telefono, Confluo si sveglia e mostra la notifica leggendo i messaggi non letti dal homeserver.
+
+Il controllo periodico (`PushSyncWorker`, ogni 15 minuti) resta attivo come riserva, ed è l'unico meccanismo se sul telefono non c'è un distributore UnifiedPush.
 
 ---
 
-## 4. Canali AI (Claude Duet, ChatGPT, Grok, Muse)
-In Confluo i canali AI sono stanze Matrix gestite da bot dedicati. Lato server basta eseguire un piccolo servizio Python/Go (es. con `matrix-nio` o `mautrix-python`) registrato con i seguenti localpart:
+## 4. Canali AI (Claude, ChatGPT, Grok, Muse)
+In Confluo i canali AI sono DM con bot Matrix. Il servizio [`backend/ai-bot`](backend/ai-bot/) (Python, `matrix-nio`) li gestisce tutti:
 
-- **Claude Duet**: `@claudebot` (API Anthropic Claude)
-- **ChatGPT**: `@chatgptbot` (API OpenAI)
-- **Grok Bot**: `@grokbot` (API xAI)
-- **Muse**: `@musebot` (assistente custom / modello locale via Ollama/vLLM)
+| Bot | Localpart | Modello |
+|---|---|---|
+| Claude Duet | `@claudebot` | API Anthropic (`claude-opus-5-5` di default) |
+| ChatGPT | `@chatgptbot` | API OpenAI |
+| Grok Bot | `@grokbot` | API xAI |
+| Muse | `@musebot` | modello locale con API compatibile OpenAI (Ollama, vLLM) |
 
 Confluo riconosce automaticamente questi bot nella categoria **Assistenti AI**, non li nasconde tra i bot di sistema e li rende accessibili sia dall'Inbox principale sia dalla schermata **Aggiungi Account & Bridge**.

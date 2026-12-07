@@ -1,5 +1,8 @@
 # Confluo Self-Hosted Backend Stack
 # Copy .env.example to .env and customize all values before starting.
+#
+# Sliding Sync: Synapse lo implementa in modo nativo (MSC4186), non serve più il proxy.
+# Il matrix-rust-sdk usato da Confluo non supporta più il vecchio sliding-sync-proxy.
 
 services:
   postgres:
@@ -31,22 +34,6 @@ services:
       - ./data/synapse:/data
     ports:
       - "127.0.0.1:8008:8008"
-
-  sliding-sync:
-    image: ghcr.io/matrix-org/sliding-sync:latest
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-      synapse:
-        condition: service_started
-    environment:
-      SYNCV3_SERVER: http://synapse:8008
-      SYNCV3_DB: postgres://${POSTGRES_USER:-synapse}:${POSTGRES_PASSWORD}@postgres:5432/${SYNC_DB:-slidingsync}?sslmode=disable
-      SYNCV3_SECRET: ${SYNCV3_SECRET:?Set SYNCV3_SECRET in .env}
-      SYNCV3_BINDADDR: 0.0.0.0:8009
-    ports:
-      - "127.0.0.1:8009:8009"
 
   # --- Optional Mautrix Bridges (enable via --profile <name>) ---
 
@@ -95,15 +82,41 @@ services:
     volumes:
       - ./data/bridges/discord:/data
 
-  # --- Optional Push Server (enable via --profile push) ---
+  # --- Optional Push (enable via --profile push) ---
+  # ntfy fa sia da server UnifiedPush sia da gateway push Matrix
+  # (https://ntfy.example.com/_matrix/push/v1/notify): Sygnal non serve.
 
   ntfy:
     image: binwiederhier/ntfy:latest
     profiles: ["push"]
     command: serve
     restart: unless-stopped
+    environment:
+      NTFY_BASE_URL: ${NTFY_BASE_URL:-https://ntfy.example.com}
+      NTFY_BEHIND_PROXY: "true"
+      NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
+      NTFY_CACHE_DURATION: 12h
     volumes:
       - ./data/ntfy/cache:/var/cache/ntfy
       - ./data/ntfy/etc:/etc/ntfy
     ports:
       - "127.0.0.1:8090:80"
+
+  # --- Optional AI assistants (enable via --profile ai) ---
+  # Un solo processo che gestisce @claudebot, @chatgptbot, @grokbot e @musebot.
+  # Ogni bot parte solo se in .env ci sono la sua password Matrix e la sua chiave/URL.
+
+  ai-bot:
+    build: ./ai-bot
+    profiles: ["ai"]
+    restart: unless-stopped
+    depends_on:
+      - synapse
+    env_file: .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # per raggiungere Ollama sull'host
+    environment:
+      MATRIX_HOMESERVER: http://synapse:8008
+      BOT_STATE_DIR: /data
+    volumes:
+      - ./data/ai-bot:/data

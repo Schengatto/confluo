@@ -1,18 +1,25 @@
-# Example Caddy reverse proxy configuration for Confluo backend
-# Replace matrix.example.com and slidingsync.example.com with your domains.
+# Example Caddy reverse proxy configuration for the Confluo backend.
+# example.com      = server name Matrix (ID utente @nome:example.com)
+# matrix.example.com = Synapse
+# ntfy.example.com   = ntfy (UnifiedPush + gateway push Matrix), facoltativo
 
-matrix.example.com {
+example.com {
     handle /.well-known/matrix/client {
         header Content-Type application/json
         header Access-Control-Allow-Origin *
-        respond `{"m.homeserver":{"base_url":"https://matrix.example.com"},"org.matrix.msc3575.proxy":{"url":"https://slidingsync.example.com"}}` 200
+        respond `{"m.homeserver":{"base_url":"https://matrix.example.com"}}` 200
     }
-
-    handle /_matrix/* {
-        reverse_proxy 127.0.0.1:8008
+    handle /.well-known/matrix/server {
+        header Content-Type application/json
+        respond `{"m.server":"matrix.example.com:443"}` 200
     }
 }
 
-slidingsync.example.com {
-    reverse_proxy 127.0.0.1:8009
+matrix.example.com {
+    reverse_proxy /_matrix/* 127.0.0.1:8008
+    reverse_proxy /_synapse/client/* 127.0.0.1:8008
+}
+
+ntfy.example.com {
+    reverse_proxy 127.0.0.1:8090
 }
