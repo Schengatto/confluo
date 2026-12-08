@@ -36,8 +36,8 @@ class PushSyncWorker(
             !it.isBridgeBotRoom && !it.isLowPriority && (it.unreadCount > 0 || it.isMarkedUnread)
         }
         if (unreadRooms.isNotEmpty()) {
-            val top = unreadRooms.first()
-            val fingerprint = "${top.id}:${top.lastTimestampMs}:${unreadRooms.size}"
+            val top = latestActiveRoom(unreadRooms)
+            val fingerprint = unreadFingerprint(unreadRooms)
             val lastSeen = app.sessionStore.getLastNotifiedEventId()
             if (lastSeen != fingerprint) {
                 val totalUnread = unreadRooms.sumOf { maxOf(it.unreadCount, if (it.isMarkedUnread) 1 else 0) }
