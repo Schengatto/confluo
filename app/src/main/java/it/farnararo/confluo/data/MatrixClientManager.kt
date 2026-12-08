@@ -115,7 +115,7 @@ class MatrixClientManager(
     private val _verificationState = MutableStateFlow("UNKNOWN")
     val verificationState: StateFlow<String> = _verificationState.asStateFlow()
 
-    suspend fun tryRestoreSession(): Boolean = clientMutex.withLock {
+    suspend fun tryRestoreSession(): Boolean = clientMutex.restoreUnlessAttached(isAttached = { client != null }) {
         withContext(Dispatchers.IO) {
             val saved = sessionStore.loadSession() ?: return@withContext false
             try {
