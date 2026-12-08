@@ -234,7 +234,7 @@ class MatrixClientManager(
                 }
             },
         )
-        roomListController = result.controller()
+        roomListController = result.controller().also { it.showInboxRooms() }
         roomEntriesHandle = result.entriesStream()
 
         sync.start()
