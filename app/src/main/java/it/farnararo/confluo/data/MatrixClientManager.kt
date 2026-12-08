@@ -507,13 +507,10 @@ class MatrixClientManager(
     ): Result<String> = withContext(Dispatchers.IO) {
         val c = client ?: return@withContext Result.failure(IllegalStateException("Non connesso"))
         val cleanId = targetUserId.trim()
-        val existing = _rooms.value.firstOrNull { summary ->
-            summary.isDirect && (
-                summary.displayName.equals(cleanId, ignoreCase = true) ||
-                    summary.id == cleanId
-                )
+        val existingRoomId = findExistingDirectRoomId(cleanId, _rooms.value) { userId ->
+            c.getDmRoom(userId)?.use { it.id() }
         }
-        if (existing != null) return@withContext Result.success(existing.id)
+        if (existingRoomId != null) return@withContext Result.success(existingRoomId)
 
         runCatching {
             val params = CreateRoomParameters(
