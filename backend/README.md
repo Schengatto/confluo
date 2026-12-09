@@ -17,7 +17,11 @@ Prerequisiti: **Docker** (Docker Desktop su Windows/macOS, Docker Engine su Linu
   setup.bat
   ```
 
-Lo script genera `.env` con password e token casuali, configura **Synapse + PostgreSQL + Sliding Sync nativo**, registra i bridge scelti (`whatsapp`, `telegram`, `signal`, `meta`, `instagram`, `discord`, `push`, `ai`, `custom`), crea l'utente admin e ti mostra i comandi/configurazione **Tailscale Serve** per accedere in HTTPS dall'app senza aprire porte sul router.
+Lo script genera `.env` con password e token casuali, configura **Synapse + PostgreSQL + Sliding Sync nativo** (`max_upload_size: 100M` e `doublepuppet.yaml`), registra i bridge scelti (`whatsapp`, `telegram`, `signal`, `meta`, `instagram`, `discord`, `push`, `ai`, `custom`) con `thread_backfill.batch_count: -1` su `meta`/`instagram`, crea l'utente admin e configura **Tailscale Serve** per accedere in HTTPS dall'app senza aprire porte sul router.
+
+Opzioni utili:
+- `./setup.sh --no-tailscale` — se hai già `tailscale serve` attivo su alcune porte e vuoi esporre manualmente solo Synapse (`tailscale serve --bg 8008`).
+- `./setup.sh --check` — verifica che Synapse e Sliding Sync MSC4186 rispondano localmente.
 
 ---
 
@@ -86,13 +90,14 @@ Avvia solo i bridge che ti servono usando i profili Docker Compose:
 ```bash
 docker compose --profile whatsapp --profile telegram up -d
 ```
-Profili disponibili: `whatsapp`, `telegram`, `signal`, `meta`, `discord`, `push` (ntfy), `ai` (bot AI), `subito` / `custom` (bridge custom es. Subito.it).
+Profili disponibili: `whatsapp`, `telegram`, `signal`, `meta`, `instagram`, `discord`, `push` (ntfy), `ai` (bot AI), `subito` / `custom` (bridge custom es. Subito.it / eBay).
 
 Per ogni bridge:
 1. Avvialo una prima volta per generare `./data/bridges/<rete>/config.yaml`.
-2. Configura l'URL del homeserver (`http://synapse:8008`) e il dominio nel `config.yaml` del bridge.
-3. Genera `registration.yaml` e registralo in `./data/synapse/homeserver.yaml` sotto `app_service_config_files`.
-4. Riavvia Synapse e il bridge.
+2. Configura l'URL del homeserver (`http://synapse:8008`), il dominio e i permessi nel `config.yaml` del bridge; per `meta` e `instagram` imposta anche `network.thread_backfill.batch_count: -1` (altrimenti sincronizza solo la prima pagina di chat).
+3. Per il double puppeting, crea `./data/synapse/appservices/doublepuppet.yaml`, registralo in `homeserver.yaml` e imposta `<dominio>: as_token:<token>` sotto `double_puppet.secrets` nel `config.yaml` del bridge (e `max_upload_size: 100M` in `homeserver.yaml`).
+4. Genera `registration.yaml` e registralo in `./data/synapse/homeserver.yaml` sotto `app_service_config_files`.
+5. Riavvia Synapse e il bridge.
 
 Una volta collegato, apri **Aggiungi Account & Bridge** nell'app Confluo e premi **Connetti** per avviare la chat col bot (es. `@whatsappbot:example.com`) e fare il login (QR / codice).
 
@@ -133,8 +138,8 @@ Da Confluo apri **Aggiungi Account & Bridge → Assistenti AI → Connetti**: il
 ## 7. Bridge custom (es. Subito.it, profilo `subito` / `custom`)
 Il servizio [`custom-bridge`](custom-bridge/) implementa un Application Service Matrix per portali senza bridge Mautrix ufficiale (a partire da `@subitobot` e `@subito_<id>`).
 
-1. Copia [`custom-bridge/registration.yaml.example`](custom-bridge/registration.yaml.example) in `./data/bridges/custom/registration.yaml` e in `./data/synapse/custom-bridge-registration.yaml`, sostituendo `as_token` e `hs_token` con token casuali.
-2. Aggiungi `- /data/custom-bridge-registration.yaml` sotto `app_service_config_files` in `./data/synapse/homeserver.yaml`.
+1. Copia [`custom-bridge/registration.yaml.example`](custom-bridge/registration.yaml.example) in `./data/bridges/custom/registration.yaml` e in `./data/synapse/appservices/custom-bridge-registration.yaml`, sostituendo `as_token` e `hs_token` con token casuali.
+2. Aggiungi `- /data/appservices/custom-bridge-registration.yaml` sotto `app_service_config_files` in `./data/synapse/homeserver.yaml`.
 3. Imposta `ALLOWED_USERS` in `.env` e avvia:
    ```bash
    docker compose --profile subito up -d --build
