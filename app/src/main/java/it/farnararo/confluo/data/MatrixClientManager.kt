@@ -1533,7 +1533,7 @@ class MatrixClientManager(
         network: BridgeNetwork?,
     ): ChatMessage? {
         val event: EventTimelineItem = item.asEvent() ?: return null
-        val uniqueId = item.uniqueId().toString()
+        val uniqueId = "$roomId:${item.uniqueId()}"
         val eventId = when (val id = event.eventOrTransactionId) {
             is EventOrTransactionId.EventId -> id.eventId
             is EventOrTransactionId.TransactionId -> null

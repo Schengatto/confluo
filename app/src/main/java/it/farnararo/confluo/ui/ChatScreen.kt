@@ -682,7 +682,7 @@ fun ChatScreen(
                 (room != null && room.joinedMembersCount <= 3 && distinctOtherSenders <= 1) ||
                 (room != null && room.network != BridgeNetwork.MATRIX && room.joinedMembersCount <= 4 && distinctOtherSenders <= 1)
 
-            items(messages, key = { it.id }) { msg ->
+            items(messages, key = { "${it.roomId}:${it.id}" }) { msg ->
                 val isBookmarked = msg.eventId != null && msg.eventId in bookmarkedEventIds
                 MessageBubble(
                     message = msg,
