@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 from typing import Any
 
+import httpx
 import yaml
 from aiohttp import web
 
 from connectors.base import BaseConnector, ExternalMessage, ExternalThread, sanitize_localpart_suffix
 from connectors.ebay import EbayConnector
 from connectors.subito import SubitoConnector
+from connectors.temu import TemuConnector
 from connectors.vinted import VintedConnector
 from matrix_api import MatrixAppserviceClient
 from store import BridgeStore
@@ -264,12 +266,22 @@ class AppserviceBridge:
                 room_id,
                 f"Successfully logged in as `{st.account_label}`.",
             )
-            await self.sync_connector(connector)
         except Exception as exc:
             await self.matrix.send_text(
                 bot_mxid,
                 room_id,
                 f"Login {connector.display_name} fallito: {exc}",
+            )
+            return
+
+        try:
+            await self.sync_connector(connector)
+        except Exception as exc:
+            log.exception("Initial sync failed after %s login", connector.name)
+            await self.matrix.send_text(
+                bot_mxid,
+                room_id,
+                f"Sessione salvata, ma sincronizzazione iniziale {connector.display_name} fallita: {exc}",
             )
 
     def _primary_owner(self) -> str | None:
@@ -278,11 +290,16 @@ class AppserviceBridge:
         return next(iter(sorted(self.allowed_users)))
 
     async def _ensure_bridged_room(
-        self, connector: BaseConnector, thread: ExternalThread
+        self,
+        connector: BaseConnector,
+        thread: ExternalThread,
+        *,
+        force_recreate: bool = False,
     ) -> str | None:
-        existing = self.store.get_matrix_room(connector.name, thread.id)
-        if existing:
-            return existing
+        if not force_recreate:
+            existing = self.store.get_matrix_room(connector.name, thread.id)
+            if existing:
+                return existing
 
         owner = self._primary_owner()
         if not owner:
@@ -353,7 +370,55 @@ class AppserviceBridge:
                 await self.matrix.join_room(ghost_mxid, room_id)
             except Exception:
                 pass
-            await self.matrix.send_text(ghost_mxid, room_id, msg.text)
+            try:
+                await self.matrix.send_text(ghost_mxid, room_id, msg.text)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code not in (403, 404):
+                    log.warning(
+                        "Failed sending %s message %s to %s: %s",
+                        connector.name,
+                        msg.id,
+                        room_id,
+                        exc,
+                    )
+                    continue
+                log.warning(
+                    "Ghost %s got %s in %s; recreating DM room for thread %s",
+                    ghost_mxid,
+                    exc.response.status_code,
+                    room_id,
+                    msg.thread_id,
+                )
+                thread = thread_map.get(msg.thread_id) or ExternalThread(
+                    id=msg.thread_id,
+                    title=msg.sender.display_name,
+                    participants=[msg.sender],
+                )
+                room_id = await self._ensure_bridged_room(
+                    connector, thread, force_recreate=True
+                )
+                if not room_id:
+                    continue
+                try:
+                    await self.matrix.send_text(ghost_mxid, room_id, msg.text)
+                except Exception as retry_exc:
+                    log.warning(
+                        "Retry failed for %s message %s in %s: %s",
+                        connector.name,
+                        msg.id,
+                        room_id,
+                        retry_exc,
+                    )
+                    continue
+            except Exception as exc:
+                log.warning(
+                    "Failed sending %s message %s to %s: %s",
+                    connector.name,
+                    msg.id,
+                    room_id,
+                    exc,
+                )
+                continue
             self.store.mark_message_seen(connector.name, msg.id)
             bridged_count += 1
 
@@ -435,7 +500,12 @@ async def main() -> None:
 
     store = BridgeStore(data_dir / "bridge.db")
     matrix = MatrixAppserviceClient(homeserver, as_token, domain)
-    connectors: list[BaseConnector] = [SubitoConnector(), VintedConnector(), EbayConnector()]
+    connectors: list[BaseConnector] = [
+        SubitoConnector(),
+        VintedConnector(),
+        EbayConnector(),
+        TemuConnector(),
+    ]
 
     bridge = AppserviceBridge(
         matrix=matrix,

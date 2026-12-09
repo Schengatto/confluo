@@ -21,6 +21,7 @@ class FakeMatrixTransport(httpx.AsyncBaseTransport):
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict[str, str], Any]] = []
+        self.forbidden_rooms: set[str] = set()
         self._room_seq = 0
         self._event_seq = 0
 
@@ -33,6 +34,9 @@ class FakeMatrixTransport(httpx.AsyncBaseTransport):
             self._room_seq += 1
             return httpx.Response(200, json={"room_id": f"!room{self._room_seq}:example.com"})
         if "/send/m.room.message/" in request.url.path:
+            for room_id in self.forbidden_rooms:
+                if f"/rooms/{room_id}/" in request.url.path or f"/rooms/{room_id.replace('!', '%21')}/" in request.url.path:
+                    return httpx.Response(403, json={"errcode": "M_FORBIDDEN", "error": "Not in room"})
             self._event_seq += 1
             return httpx.Response(200, json={"event_id": f"$evt{self._event_seq}"})
         return httpx.Response(200, json={})
@@ -204,6 +208,38 @@ def test_bot_invite_login_and_inbound_outbound_bridging(bridge_env):
         assert path == "/channels/messaging/subito-thread-1/message"
         assert payload == {"message": {"text": "Si, ancora disponibile!"}}
         assert store.is_message_seen("subito", "ext-out-1")
+
+        store.close()
+
+    asyncio.run(_run())
+
+
+def test_sync_recreates_room_on_403(bridge_env) -> None:
+    async def _run() -> None:
+        bridge, store, matrix_transport, _, subito = bridge_env
+        await subito.login_with_input(
+            json.dumps(
+                {
+                    "api_key": "subito-key",
+                    "token": "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyX2lkIjoic2VsbGVyXzEifQ.sig",
+                    "user_id": "seller_1",
+                }
+            )
+        )
+        store.save_bridged_room(
+            connector="subito",
+            external_thread_id="messaging:subito-thread-1",
+            matrix_room_id="!stale:example.com",
+            title="Stale room",
+        )
+        matrix_transport.forbidden_rooms.add("!stale:example.com")
+
+        new_count = await bridge.sync_connector(subito)
+        assert new_count == 1
+        new_room = store.get_matrix_room("subito", "messaging:subito-thread-1")
+        assert new_room is not None
+        assert new_room != "!stale:example.com"
+        assert store.is_message_seen("subito", "ext-msg-1")
 
         store.close()
 
