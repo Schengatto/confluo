@@ -7,9 +7,20 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import it.farnararo.confluo.ConfluoApp
+import it.farnararo.confluo.data.AppLockSettings
+import it.farnararo.confluo.data.AppLockTimeout
 import it.farnararo.confluo.data.PushSettings
 import it.farnararo.confluo.data.TimelineSession
+import it.farnararo.confluo.model.AutoArchivePolicy
+import it.farnararo.confluo.model.AutoArchiveRule
+import it.farnararo.confluo.model.BookmarkedMessage
 import it.farnararo.confluo.model.BridgeNetwork
+import it.farnararo.confluo.model.ChatReminder
+import it.farnararo.confluo.model.RoomDraft
+import it.farnararo.confluo.model.ScheduledMessage
+import it.farnararo.confluo.push.ReminderWorker
+import it.farnararo.confluo.push.ScheduledMessageWorker
+import java.util.UUID
 import it.farnararo.confluo.model.BridgeStatus
 import it.farnararo.confluo.model.InitialSyncState
 import it.farnararo.confluo.model.ChatMessage
@@ -124,6 +135,18 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     val verificationState: StateFlow<String> = manager.verificationState
     val pushSettings: StateFlow<PushSettings> = sessionStore.pushSettingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PushSettings())
+    val appLockSettings: StateFlow<AppLockSettings> = sessionStore.appLockSettingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppLockSettings())
+    val roomDrafts: StateFlow<Map<String, RoomDraft>> = sessionStore.roomDraftsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+    val bookmarks: StateFlow<List<BookmarkedMessage>> = sessionStore.bookmarksFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val autoArchiveRule: StateFlow<AutoArchiveRule> = sessionStore.autoArchiveRuleFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AutoArchiveRule.OFF)
+    val scheduledMessages: StateFlow<List<ScheduledMessage>> = sessionStore.scheduledMessagesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val reminders: StateFlow<List<ChatReminder>> = sessionStore.remindersFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _isRestoring = MutableStateFlow(true)
     val isRestoring: StateFlow<Boolean> = _isRestoring.asStateFlow()
@@ -254,6 +277,21 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             val push = sessionStore.pushSettings()
             if (restored && push.enabled && push.endpoint.isBlank()) PushRegistrar.register(app)
             if (restored && push.alwaysConnected) ConfluoSyncService.start(app)
+            sessionStore.loadScheduledMessages().forEach { item ->
+                ScheduledMessageWorker.enqueue(app, item.id, item.scheduledAtMs)
+            }
+            sessionStore.loadReminders().forEach { item ->
+                ReminderWorker.enqueue(app, item.id, item.remindAtMs)
+            }
+        }
+        viewModelScope.launch {
+            combine(manager.rooms, autoArchiveRule) { rooms, rule ->
+                AutoArchivePolicy.roomIdsToAutoArchive(rooms, rule, System.currentTimeMillis())
+            }.collect { toArchive ->
+                toArchive.forEach { roomId ->
+                    manager.setRoomArchived(roomId, true)
+                }
+            }
         }
     }
 
@@ -491,9 +529,16 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeRoom() {
+        val closingRoomId = _activeRoomId.value
         val outgoing = _activeOutgoingRoomId.value
         if (outgoing != null) {
             viewModelScope.launch { manager.sendTyping(outgoing, false) }
+        }
+        if (closingRoomId != null) {
+            val closingRoom = manager.rooms.value.firstOrNull { it.id == closingRoomId }
+            if (closingRoom != null && AutoArchivePolicy.shouldAutoArchiveOnRead(closingRoom, autoArchiveRule.value)) {
+                viewModelScope.launch { manager.setRoomArchived(closingRoomId, true) }
+            }
         }
         activeTimelineSessions.values.forEach { it.close() }
         activeTimelineSessions.clear()
@@ -558,10 +603,148 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             ?: return
         val timeline = activeTimelineSessions[targetRoomId]?.timeline ?: return
         val replyId = if (replyMsg?.roomId == targetRoomId) replyMsg.eventId else null
+        val activeRootId = _activeRoomId.value
         _replyingTo.value = null
         viewModelScope.launch {
             manager.sendTyping(targetRoomId, false)
-            runCatching { manager.sendText(timeline, trimmed, replyId) }
+            val result = runCatching { manager.sendText(timeline, trimmed, replyId) }
+            if (result.isSuccess) {
+                sessionStore.saveRoomDraft(targetRoomId, null)
+                if (activeRootId != null && activeRootId != targetRoomId) {
+                    sessionStore.saveRoomDraft(activeRootId, null)
+                }
+            }
+        }
+    }
+
+    fun saveDraft(roomId: String, text: String, replyTo: ChatMessage?) {
+        viewModelScope.launch {
+            val draft = if (text.isBlank() && replyTo == null) {
+                null
+            } else {
+                RoomDraft(
+                    text = text,
+                    replyToEventId = replyTo?.eventId,
+                    replyToSender = replyTo?.senderName,
+                    replyToBody = replyTo?.body,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+            }
+            sessionStore.saveRoomDraft(roomId, draft)
+        }
+    }
+
+    fun toggleBookmark(roomId: String, roomName: String, message: ChatMessage) {
+        val eventId = message.eventId ?: return
+        viewModelScope.launch {
+            val current = bookmarks.value
+            val exists = current.any { it.roomId == roomId && it.eventId == eventId }
+            val updated = if (exists) {
+                current.filterNot { it.roomId == roomId && it.eventId == eventId }
+            } else {
+                listOf(
+                    BookmarkedMessage(
+                        roomId = roomId,
+                        roomName = roomName,
+                        eventId = eventId,
+                        senderName = message.senderName,
+                        body = message.body.ifBlank { message.filename ?: "Allegato" },
+                        timestampMs = message.timestampMs,
+                        savedAtMs = System.currentTimeMillis(),
+                    ),
+                ) + current
+            }
+            sessionStore.saveBookmarks(updated)
+        }
+    }
+
+    fun removeBookmark(roomId: String, eventId: String) {
+        viewModelScope.launch {
+            sessionStore.saveBookmarks(
+                bookmarks.value.filterNot { it.roomId == roomId && it.eventId == eventId },
+            )
+        }
+    }
+
+    fun setAutoArchiveRule(rule: AutoArchiveRule) {
+        viewModelScope.launch {
+            sessionStore.setAutoArchiveRule(rule)
+        }
+    }
+
+    fun scheduleMessage(
+        roomId: String,
+        roomName: String,
+        text: String,
+        replyToEventId: String?,
+        scheduledAtMs: Long,
+    ) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val item = ScheduledMessage(
+                id = UUID.randomUUID().toString(),
+                roomId = roomId,
+                roomName = roomName,
+                text = trimmed,
+                replyToEventId = replyToEventId,
+                scheduledAtMs = scheduledAtMs,
+            )
+            val updated = sessionStore.loadScheduledMessages() + item
+            sessionStore.saveScheduledMessages(updated)
+            ScheduledMessageWorker.enqueue(app, item.id, item.scheduledAtMs)
+            sessionStore.saveRoomDraft(roomId, null)
+            _replyingTo.value = null
+        }
+    }
+
+    fun updateScheduledMessage(id: String, newText: String, newScheduledAtMs: Long) {
+        val trimmed = newText.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val updated = sessionStore.loadScheduledMessages().map {
+                if (it.id == id) it.copy(text = trimmed, scheduledAtMs = newScheduledAtMs) else it
+            }
+            sessionStore.saveScheduledMessages(updated)
+            ScheduledMessageWorker.enqueue(app, id, newScheduledAtMs)
+        }
+    }
+
+    fun cancelScheduledMessage(id: String) {
+        viewModelScope.launch {
+            val updated = sessionStore.loadScheduledMessages().filterNot { it.id == id }
+            sessionStore.saveScheduledMessages(updated)
+            ScheduledMessageWorker.cancel(app, id)
+        }
+    }
+
+    fun scheduleReminder(
+        roomId: String,
+        roomName: String,
+        eventId: String? = null,
+        previewText: String,
+        remindAtMs: Long,
+    ) {
+        viewModelScope.launch {
+            val item = ChatReminder(
+                id = UUID.randomUUID().toString(),
+                roomId = roomId,
+                roomName = roomName,
+                eventId = eventId,
+                previewText = previewText,
+                remindAtMs = remindAtMs,
+            )
+            val updated = sessionStore.loadReminders() + item
+            sessionStore.saveReminders(updated)
+            ReminderWorker.enqueue(app, item.id, item.remindAtMs)
+        }
+    }
+
+    fun cancelReminder(id: String) {
+        viewModelScope.launch {
+            val updated = sessionStore.loadReminders().filterNot { it.id == id }
+            sessionStore.saveReminders(updated)
+            ReminderWorker.cancel(app, id)
         }
     }
 
@@ -662,10 +845,11 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     fun openOrCreateDirectChat(
         userId: String,
         roomName: String? = null,
+        encrypted: Boolean = true,
         onRoomReady: (String) -> Unit,
     ) {
         viewModelScope.launch {
-            val res = manager.openOrCreateDirectRoom(userId, roomName)
+            val res = manager.openOrCreateDirectRoom(userId, roomName, encrypted = encrypted)
             res.onSuccess { onRoomReady(it) }
         }
     }
@@ -720,6 +904,18 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setAppLockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            sessionStore.setAppLockEnabled(enabled)
+        }
+    }
+
+    fun setAppLockTimeout(timeout: AppLockTimeout) {
+        viewModelScope.launch {
+            sessionStore.setAppLockTimeout(timeout)
+        }
+    }
+
     fun startBridgeWizard(bridge: BridgeStatus) {
         closeBridgeWizard()
         wizardStartMs = System.currentTimeMillis()
@@ -759,6 +955,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                 val res = manager.openOrCreateDirectRoom(
                     current.bridge.botUserId,
                     "${current.bridge.network.displayName} bridge bot",
+                    encrypted = false,
                 )
                 val created = res.getOrNull()
                 if (created == null) {

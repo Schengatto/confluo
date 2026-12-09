@@ -40,7 +40,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.ScheduleSend
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
@@ -90,10 +93,13 @@ import it.farnararo.confluo.model.ChatMessage
 import it.farnararo.confluo.model.ChatRoomSummary
 import it.farnararo.confluo.model.MergedChatGroup
 import it.farnararo.confluo.model.MessageKind
+import it.farnararo.confluo.model.RoomDraft
+import it.farnararo.confluo.model.ScheduledMessage
 import it.farnararo.confluo.model.SendStatus
 import it.farnararo.confluo.ui.components.AvatarWithNetworkBadge
 import it.farnararo.confluo.ui.components.MergeChatsDialog
 import it.farnararo.confluo.ui.components.NetworkPill
+import it.farnararo.confluo.ui.components.ScheduleTimeDialog
 import it.farnararo.confluo.ui.components.UnmergeConfirmDialog
 import it.farnararo.confluo.ui.components.UserAvatar
 import it.farnararo.confluo.ui.theme.ConfluoBackground
@@ -122,6 +128,15 @@ fun ChatScreen(
     activeNetworkFilter: BridgeNetwork? = null,
     allRooms: List<ChatRoomSummary> = emptyList(),
     editingGroup: MergedChatGroup? = null,
+    initialDraft: RoomDraft? = null,
+    onDraftChanged: (String, ChatMessage?) -> Unit = { _, _ -> },
+    bookmarkedEventIds: Set<String> = emptySet(),
+    onToggleBookmark: (ChatMessage) -> Unit = {},
+    scheduledMessages: List<ScheduledMessage> = emptyList(),
+    onScheduleMessage: (text: String, scheduledAtMs: Long) -> Unit = { _, _ -> },
+    onUpdateScheduledMessage: (id: String, text: String, scheduledAtMs: Long) -> Unit = { _, _, _ -> },
+    onCancelScheduledMessage: (id: String) -> Unit = {},
+    onScheduleReminder: (ChatMessage, Long) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onPaginateBackwards: () -> Unit,
     onSendMessage: (String) -> Unit,
@@ -143,10 +158,14 @@ fun ChatScreen(
     var showHeaderMenu by remember { mutableStateOf(false) }
     var showManageMergeDialog by remember { mutableStateOf(false) }
     var showUnmergeDialog by remember { mutableStateOf(false) }
+    var showScheduleSendDialog by remember { mutableStateOf(false) }
+    var reschedulingItem by remember { mutableStateOf<ScheduledMessage?>(null) }
+    var reminderTargetMsg by remember { mutableStateOf<ChatMessage?>(null) }
     val context = LocalContext.current
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
-    var draft by remember { mutableStateOf("") }
+    var draft by remember(room?.id) { mutableStateOf(initialDraft?.text.orEmpty()) }
+    var restoredReplyDraft by remember(room?.id) { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     var isRecording by remember { mutableStateOf(false) }
@@ -225,9 +244,26 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(room?.id, messages.size) {
+        if (!restoredReplyDraft && initialDraft?.replyToEventId != null && replyingTo == null) {
+            val target = messages.firstOrNull { it.eventId == initialDraft.replyToEventId }
+            if (target != null) {
+                restoredReplyDraft = true
+                onReplyTo(target)
+            }
+        }
+    }
+
     LaunchedEffect(editingMessage?.id) {
         if (editingMessage != null) {
             draft = editingMessage.body
+        }
+    }
+
+    LaunchedEffect(room?.id, draft, replyingTo?.eventId, editingMessage?.id) {
+        val rid = room?.id ?: return@LaunchedEffect
+        if (editingMessage == null) {
+            onDraftChanged(draft, replyingTo)
         }
     }
 
@@ -417,6 +453,67 @@ fun ChatScreen(
                         }
                     }
                 }
+                if (scheduledMessages.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(ConfluoSurfaceElevated)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        scheduledMessages.forEach { sched ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Schedule,
+                                    contentDescription = null,
+                                    tint = ConfluoPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Programmato · ${formatMessageTime(sched.scheduledAtMs)}",
+                                        color = ConfluoPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = sched.text,
+                                        color = ConfluoTextPrimary,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { reschedulingItem = sched },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Schedule,
+                                        contentDescription = "Riprogramma",
+                                        tint = ConfluoTextSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onCancelScheduledMessage(sched.id) },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Annulla invio programmato",
+                                        tint = ConfluoTextSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 val bannerTitle = when {
                     editingMessage != null -> "Modifica messaggio"
                     replyingTo != null -> "Risposta a ${replyingTo.senderName}"
@@ -506,6 +603,17 @@ fun ChatScreen(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     if (draft.isNotBlank()) {
+                        if (editingMessage == null) {
+                            IconButton(
+                                onClick = { showScheduleSendDialog = true },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ScheduleSend,
+                                    contentDescription = "Programma invio",
+                                    tint = ConfluoTextSecondary,
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = {
                                 onSendMessage(draft)
@@ -575,14 +683,18 @@ fun ChatScreen(
                 (room != null && room.network != BridgeNetwork.MATRIX && room.joinedMembersCount <= 4 && distinctOtherSenders <= 1)
 
             items(messages, key = { it.id }) { msg ->
+                val isBookmarked = msg.eventId != null && msg.eventId in bookmarkedEventIds
                 MessageBubble(
                     message = msg,
                     isDirectRoom = isSingleChat,
                     showNetworkBadge = room?.isMerged == true,
+                    isBookmarked = isBookmarked,
                     onReply = { onReplyTo(msg) },
                     onCopy = { clipboard.setText(AnnotatedString(msg.body)) },
                     onEdit = { onEditMessage(msg) },
                     onDelete = { onRedactMessage(msg.eventId) },
+                    onToggleBookmark = { onToggleBookmark(msg) },
+                    onRemindMe = { reminderTargetMsg = msg },
                     onReact = { emoji -> onToggleReaction(msg.eventId, emoji) },
                     onLoadMedia = onLoadMedia,
                     onLoadAvatar = onLoadAvatar,
@@ -615,6 +727,43 @@ fun ChatScreen(
             },
         )
     }
+
+    if (showScheduleSendDialog && draft.isNotBlank()) {
+        ScheduleTimeDialog(
+            title = "Programma invio",
+            subtitle = draft,
+            onSelectTimestamp = { ts ->
+                onScheduleMessage(draft, ts)
+                draft = ""
+                showScheduleSendDialog = false
+            },
+            onDismiss = { showScheduleSendDialog = false },
+        )
+    }
+
+    reschedulingItem?.let { item ->
+        ScheduleTimeDialog(
+            title = "Riprogramma invio",
+            subtitle = item.text,
+            onSelectTimestamp = { ts ->
+                onUpdateScheduledMessage(item.id, item.text, ts)
+                reschedulingItem = null
+            },
+            onDismiss = { reschedulingItem = null },
+        )
+    }
+
+    reminderTargetMsg?.let { msg ->
+        ScheduleTimeDialog(
+            title = "Imposta promemoria",
+            subtitle = msg.body.ifBlank { msg.filename ?: "Messaggio" },
+            onSelectTimestamp = { ts ->
+                onScheduleReminder(msg, ts)
+                reminderTargetMsg = null
+            },
+            onDismiss = { reminderTargetMsg = null },
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -623,10 +772,13 @@ private fun MessageBubble(
     message: ChatMessage,
     isDirectRoom: Boolean,
     showNetworkBadge: Boolean = false,
+    isBookmarked: Boolean = false,
     onReply: () -> Unit,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onToggleBookmark: () -> Unit = {},
+    onRemindMe: () -> Unit = {},
     onReact: (String) -> Unit,
     onLoadMedia: suspend (MediaSource) -> ByteArray?,
     onLoadAvatar: suspend (String) -> ByteArray?,
@@ -771,6 +923,16 @@ private fun MessageBubble(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
+                        if (isBookmarked) {
+                            Icon(
+                                imageVector = Icons.Default.Bookmark,
+                                contentDescription = "Segnalibro",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .padding(end = 2.dp),
+                            )
+                        }
                         if (message.isEdited) {
                             Text(
                                 text = "modificato • ",
@@ -848,6 +1010,24 @@ private fun MessageBubble(
                         onClick = {
                             menuExpanded = false
                             onCopy()
+                        },
+                    )
+                }
+                if (message.eventId != null && message.kind != MessageKind.REDACTED) {
+                    DropdownMenuItem(
+                        text = { Text(if (isBookmarked) "Rimuovi segnalibro" else "Salva segnalibro") },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleBookmark()
+                        },
+                    )
+                }
+                if (message.kind != MessageKind.REDACTED) {
+                    DropdownMenuItem(
+                        text = { Text("Promemoria") },
+                        onClick = {
+                            menuExpanded = false
+                            onRemindMe()
                         },
                     )
                 }

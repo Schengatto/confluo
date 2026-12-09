@@ -43,18 +43,20 @@ import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
+private const val EBAY_WEB_INBOX_URL = "https://www.ebay.it/mesg/inbox"
+
 /**
- * Full-screen in-app WebView dialog for eBay OAuth 2.0 login.
+ * Full-screen in-app WebView dialog for eBay login.
  *
- * Loads the eBay authorization URL, lets the user sign in and grant consent,
- * intercepts the redirect containing `?code=...`, and forwards the JSON payload
- * to `@ebaybot`.
+ * When [authorizeUrl] is provided, runs the OAuth 2.0 flow and intercepts `?code=...`.
+ * Otherwise loads the eBay web inbox, lets the user sign in, and captures the
+ * authenticated web session cookies to forward to `@ebaybot`.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun EbayWebViewDialog(
-    authorizeUrl: String,
+    authorizeUrl: String? = null,
     title: String = "Accedi a eBay",
     onCapturedJson: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -62,8 +64,11 @@ fun EbayWebViewDialog(
     var isLoading by remember { mutableStateOf(true) }
     var statusHint by remember { mutableStateOf("Accedi con il tuo account eBay...") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val isOAuthMode = !authorizeUrl.isNullOrBlank()
+    val startUrl = authorizeUrl?.takeIf { it.isNotBlank() } ?: EBAY_WEB_INBOX_URL
     val redirectUri = remember(authorizeUrl) {
-        runCatching { Uri.parse(authorizeUrl).getQueryParameter("redirect_uri").orEmpty() }.getOrDefault("")
+        if (authorizeUrl.isNullOrBlank()) ""
+        else runCatching { Uri.parse(authorizeUrl).getQueryParameter("redirect_uri").orEmpty() }.getOrDefault("")
     }
 
     DisposableEffect(Unit) {
@@ -135,8 +140,48 @@ fun EbayWebViewDialog(
 
                             lateinit var wv: WebView
 
+                            fun maybeCaptureWebCookies(rawUrl: String?, cookieManager: CookieManager): Boolean {
+                                if (isOAuthMode || rawUrl.isNullOrBlank()) return false
+                                val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+                                val host = (uri.host ?: "").lowercase()
+                                val path = (uri.path ?: "").lowercase()
+                                if (!host.contains("ebay.")) return false
+                                if (host.startsWith("signin.") || host.startsWith("auth.") || path.contains("signin")) {
+                                    return false
+                                }
+                                if (!path.contains("/mesg") && !path.contains("/mye")) return false
+
+                                val cookies = listOf(
+                                    cookieManager.getCookie("https://www.ebay.it"),
+                                    cookieManager.getCookie("https://mesg.ebay.it"),
+                                    cookieManager.getCookie(rawUrl),
+                                ).filterNotNull()
+                                    .flatMap { it.split(";") }
+                                    .map { it.trim() }
+                                    .filter { it.contains("=") }
+                                    .distinctBy { it.substringBefore("=").trim() }
+                                    .joinToString("; ")
+
+                                val hasSession = cookies.contains("s=") ||
+                                    cookies.contains("nonsession=") ||
+                                    cookies.contains("ebay=")
+                                if (!hasSession || cookies.length < 20) return false
+                                if (!submitted.compareAndSet(false, true)) return true
+                                statusHint = "Sessione eBay acquisita..."
+                                val baseUrl = "${uri.scheme ?: "https"}://${uri.host ?: "www.ebay.it"}"
+                                val json = JSONObject().apply {
+                                    put("cookies", cookies)
+                                    put("base_url", baseUrl)
+                                }.toString()
+                                wv.post { onCapturedJson(json) }
+                                return true
+                            }
+
                             fun handleCallbackUrl(rawUrl: String?): Boolean {
                                 if (rawUrl.isNullOrBlank()) return false
+                                if (!isOAuthMode) {
+                                    return maybeCaptureWebCookies(rawUrl, cookieManager)
+                                }
                                 val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
                                 val code = uri.getQueryParameter("code")
                                 if (!code.isNullOrBlank()) {
@@ -193,7 +238,7 @@ fun EbayWebViewDialog(
                                     }
                                 }
 
-                                loadUrl(authorizeUrl)
+                                loadUrl(startUrl)
                             }
                             webViewRef = wv
                             wv

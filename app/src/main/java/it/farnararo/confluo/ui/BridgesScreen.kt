@@ -1013,7 +1013,7 @@ private fun BridgeWizardDialog(
                                     onDismiss = { showCookieWebView = false },
                                 )
                             }
-                        } else if (network == BridgeNetwork.EBAY && ebayAuthUrl != null) {
+                        } else if (network == BridgeNetwork.EBAY && (ebayAuthUrl != null || isCookiePrompt)) {
                             var showEbayWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
                             Button(
                                 onClick = { showEbayWebView = true },
@@ -1145,7 +1145,7 @@ private fun BridgeWizardDialog(
                             !isBrowserFallbackChoice &&
                             messengerFlowOptions.isEmpty() &&
                             !(isCookiePrompt && (network == BridgeNetwork.LINKEDIN || network == BridgeNetwork.MESSENGER)) &&
-                            !(network == BridgeNetwork.EBAY && ebayAuthUrl != null)
+                            !(network == BridgeNetwork.EBAY && (ebayAuthUrl != null || isCookiePrompt))
                         ) {
                             Button(
                                 onClick = {

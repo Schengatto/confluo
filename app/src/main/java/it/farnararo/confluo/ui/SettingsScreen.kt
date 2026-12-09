@@ -2,6 +2,8 @@ package it.farnararo.confluo.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +20,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -38,7 +42,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import it.farnararo.confluo.data.AppLockSettings
+import it.farnararo.confluo.data.AppLockTimeout
 import it.farnararo.confluo.data.PushSettings
+import it.farnararo.confluo.model.AutoArchiveRule
 import it.farnararo.confluo.model.SyncStatus
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoError
@@ -49,7 +56,7 @@ import it.farnararo.confluo.ui.theme.ConfluoSurfaceElevated
 import it.farnararo.confluo.ui.theme.ConfluoTextPrimary
 import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     userId: String?,
@@ -57,6 +64,9 @@ fun SettingsScreen(
     recoveryState: String,
     verificationState: String,
     pushSettings: PushSettings,
+    appLockSettings: AppLockSettings = AppLockSettings(),
+    onToggleAppLock: (Boolean) -> Unit = {},
+    onSelectAppLockTimeout: (AppLockTimeout) -> Unit = {},
     hasPushDistributor: Boolean,
     hasContactsPermission: Boolean = true,
     onRequestContactsPermission: () -> Unit = {},
@@ -65,6 +75,8 @@ fun SettingsScreen(
     onToggleShowBridgeBots: () -> Unit,
     autoMergeEnabled: Boolean = true,
     onToggleAutoMerge: (Boolean) -> Unit = {},
+    autoArchiveRule: AutoArchiveRule = AutoArchiveRule.OFF,
+    onSelectAutoArchiveRule: (AutoArchiveRule) -> Unit = {},
     onRecoverEncryption: (String, (Result<Unit>) -> Unit) -> Unit,
     onSavePushSettings: (enabled: Boolean, gatewayUrl: String) -> Unit,
     onToggleAlwaysConnected: (Boolean) -> Unit = {},
@@ -195,6 +207,98 @@ fun SettingsScreen(
                         checked = pushSettings.alwaysConnected,
                         onCheckedChange = onToggleAlwaysConnected,
                     )
+                }
+            }
+
+            Surface(
+                color = ConfluoSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Blocco app", color = ConfluoTextPrimary, fontSize = 15.sp)
+                            Text(
+                                "Richiedi impronta, volto o PIN del dispositivo per aprire Confluo",
+                                color = ConfluoTextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        Switch(
+                            checked = appLockSettings.enabled,
+                            onCheckedChange = onToggleAppLock,
+                        )
+                    }
+                    if (appLockSettings.enabled) {
+                        Text(
+                            "Richiedi blocco dopo",
+                            color = ConfluoTextSecondary,
+                            fontSize = 12.sp,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            AppLockTimeout.entries.forEach { option ->
+                                FilterChip(
+                                    selected = appLockSettings.timeout == option,
+                                    onClick = { onSelectAppLockTimeout(option) },
+                                    label = { Text(option.label, fontSize = 12.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = ConfluoPrimary.copy(alpha = 0.2f),
+                                        selectedLabelColor = ConfluoPrimary,
+                                        labelColor = ConfluoTextSecondary,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                color = ConfluoSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Archiviazione automatica", color = ConfluoTextPrimary, fontSize = 15.sp)
+                    Text(
+                        "Archivia automaticamente le chat lette o inattive (escluse quelle fissate)",
+                        color = ConfluoTextSecondary,
+                        fontSize = 12.sp,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        AutoArchiveRule.entries.forEach { rule ->
+                            FilterChip(
+                                selected = autoArchiveRule == rule,
+                                onClick = { onSelectAutoArchiveRule(rule) },
+                                label = { Text(rule.label, fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = ConfluoPrimary.copy(alpha = 0.2f),
+                                    selectedLabelColor = ConfluoPrimary,
+                                    labelColor = ConfluoTextSecondary,
+                                ),
+                            )
+                        }
+                    }
                 }
             }
 

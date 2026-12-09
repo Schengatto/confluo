@@ -8,9 +8,19 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import it.farnararo.confluo.model.AutoArchiveRule
+import it.farnararo.confluo.model.BookmarkedMessage
+import it.farnararo.confluo.model.ChatReminder
+import it.farnararo.confluo.model.RoomDraft
+import it.farnararo.confluo.model.ScheduledMessage
+import it.farnararo.confluo.widget.WidgetSnapshot
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import org.matrix.rustcomponents.sdk.Session
 import org.matrix.rustcomponents.sdk.SlidingSyncVersion
 
@@ -27,6 +37,30 @@ data class PushSettings(
     val pollingIntervalMinutes: Int = 15,
     val alwaysConnected: Boolean = false,
 )
+
+enum class AppLockTimeout(val label: String, val millis: Long) {
+    IMMEDIATE("Immediato", 0L),
+    ONE_MINUTE("1 minuto", 60_000L),
+    FIVE_MINUTES("5 minuti", 300_000L),
+}
+
+data class AppLockSettings(
+    val enabled: Boolean = false,
+    val timeout: AppLockTimeout = AppLockTimeout.IMMEDIATE,
+)
+
+object AppLockPolicy {
+    fun shouldLock(
+        enabled: Boolean,
+        timeout: AppLockTimeout,
+        lastBackgroundAtMs: Long,
+        nowMs: Long,
+    ): Boolean {
+        if (!enabled) return false
+        if (lastBackgroundAtMs <= 0L) return true
+        return (nowMs - lastBackgroundAtMs).coerceAtLeast(0L) >= timeout.millis
+    }
+}
 
 class SessionStore(private val context: Context) {
 
@@ -48,6 +82,62 @@ class SessionStore(private val context: Context) {
         private val KEY_MERGED_CHATS_JSON = stringPreferencesKey("merged_chats_json")
         private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         private val KEY_ALWAYS_CONNECTED = booleanPreferencesKey("always_connected")
+        private val KEY_APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        private val KEY_APP_LOCK_TIMEOUT = stringPreferencesKey("app_lock_timeout")
+        private val KEY_ROOM_DRAFTS_JSON = stringPreferencesKey("room_drafts_json")
+        private val KEY_BOOKMARKS_JSON = stringPreferencesKey("bookmarks_json")
+        private val KEY_AUTO_ARCHIVE_RULE = stringPreferencesKey("auto_archive_rule")
+        private val KEY_SCHEDULED_MESSAGES_JSON = stringPreferencesKey("scheduled_messages_json")
+        private val KEY_REMINDERS_JSON = stringPreferencesKey("reminders_json")
+        private val KEY_WIDGET_SNAPSHOT_JSON = stringPreferencesKey("widget_snapshot_json")
+        private val jsonCodec = Json { ignoreUnknownKeys = true }
+    }
+
+    val scheduledMessagesFlow: Flow<List<ScheduledMessage>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[KEY_SCHEDULED_MESSAGES_JSON] ?: return@map emptyList()
+        runCatching {
+            jsonCodec.decodeFromString(ListSerializer(ScheduledMessage.serializer()), raw)
+        }.getOrDefault(emptyList())
+    }
+
+    val remindersFlow: Flow<List<ChatReminder>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[KEY_REMINDERS_JSON] ?: return@map emptyList()
+        runCatching {
+            jsonCodec.decodeFromString(ListSerializer(ChatReminder.serializer()), raw)
+        }.getOrDefault(emptyList())
+    }
+
+    val roomDraftsFlow: Flow<Map<String, RoomDraft>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[KEY_ROOM_DRAFTS_JSON] ?: return@map emptyMap()
+        runCatching {
+            jsonCodec.decodeFromString(
+                MapSerializer(String.serializer(), RoomDraft.serializer()),
+                raw,
+            )
+        }.getOrDefault(emptyMap())
+    }
+
+    val bookmarksFlow: Flow<List<BookmarkedMessage>> = context.dataStore.data.map { prefs ->
+        val raw = prefs[KEY_BOOKMARKS_JSON] ?: return@map emptyList()
+        runCatching {
+            jsonCodec.decodeFromString(ListSerializer(BookmarkedMessage.serializer()), raw)
+        }.getOrDefault(emptyList())
+    }
+
+    val autoArchiveRuleFlow: Flow<AutoArchiveRule> = context.dataStore.data.map { prefs ->
+        prefs[KEY_AUTO_ARCHIVE_RULE]?.let { raw ->
+            runCatching { AutoArchiveRule.valueOf(raw) }.getOrNull()
+        } ?: AutoArchiveRule.OFF
+    }
+
+    val appLockSettingsFlow: Flow<AppLockSettings> = context.dataStore.data.map { prefs ->
+        val timeout = prefs[KEY_APP_LOCK_TIMEOUT]?.let { raw ->
+            runCatching { AppLockTimeout.valueOf(raw) }.getOrNull()
+        } ?: AppLockTimeout.IMMEDIATE
+        AppLockSettings(
+            enabled = prefs[KEY_APP_LOCK_ENABLED] ?: false,
+            timeout = timeout,
+        )
     }
 
     val pushSettingsFlow: Flow<PushSettings> = context.dataStore.data.map { prefs ->
@@ -114,6 +204,14 @@ class SessionStore(private val context: Context) {
             prefs.remove(KEY_MERGED_CHATS_JSON)
             prefs.remove(KEY_ONBOARDING_COMPLETED)
             prefs.remove(KEY_ALWAYS_CONNECTED)
+            prefs.remove(KEY_APP_LOCK_ENABLED)
+            prefs.remove(KEY_APP_LOCK_TIMEOUT)
+            prefs.remove(KEY_ROOM_DRAFTS_JSON)
+            prefs.remove(KEY_BOOKMARKS_JSON)
+            prefs.remove(KEY_AUTO_ARCHIVE_RULE)
+            prefs.remove(KEY_SCHEDULED_MESSAGES_JSON)
+            prefs.remove(KEY_REMINDERS_JSON)
+            prefs.remove(KEY_WIDGET_SNAPSHOT_JSON)
         }
     }
 
@@ -191,6 +289,106 @@ class SessionStore(private val context: Context) {
     suspend fun setAlwaysConnected(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[KEY_ALWAYS_CONNECTED] = enabled
+        }
+    }
+
+    suspend fun setAppLockEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_APP_LOCK_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setAppLockTimeout(timeout: AppLockTimeout) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_APP_LOCK_TIMEOUT] = timeout.name
+        }
+    }
+
+    suspend fun saveRoomDraft(roomId: String, draft: RoomDraft?) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[KEY_ROOM_DRAFTS_JSON]?.let { raw ->
+                runCatching {
+                    jsonCodec.decodeFromString(
+                        MapSerializer(String.serializer(), RoomDraft.serializer()),
+                        raw,
+                    )
+                }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            if (draft == null || (draft.text.isBlank() && draft.replyToEventId == null)) {
+                current.remove(roomId)
+            } else {
+                current[roomId] = draft
+            }
+            if (current.isEmpty()) {
+                prefs.remove(KEY_ROOM_DRAFTS_JSON)
+            } else {
+                prefs[KEY_ROOM_DRAFTS_JSON] = jsonCodec.encodeToString(
+                    MapSerializer(String.serializer(), RoomDraft.serializer()),
+                    current,
+                )
+            }
+        }
+    }
+
+    suspend fun saveBookmarks(bookmarks: List<BookmarkedMessage>) {
+        context.dataStore.edit { prefs ->
+            if (bookmarks.isEmpty()) {
+                prefs.remove(KEY_BOOKMARKS_JSON)
+            } else {
+                prefs[KEY_BOOKMARKS_JSON] = jsonCodec.encodeToString(
+                    ListSerializer(BookmarkedMessage.serializer()),
+                    bookmarks,
+                )
+            }
+        }
+    }
+
+    suspend fun setAutoArchiveRule(rule: AutoArchiveRule) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_AUTO_ARCHIVE_RULE] = rule.name
+        }
+    }
+
+    suspend fun loadScheduledMessages(): List<ScheduledMessage> = scheduledMessagesFlow.first()
+
+    suspend fun saveScheduledMessages(items: List<ScheduledMessage>) {
+        context.dataStore.edit { prefs ->
+            if (items.isEmpty()) {
+                prefs.remove(KEY_SCHEDULED_MESSAGES_JSON)
+            } else {
+                prefs[KEY_SCHEDULED_MESSAGES_JSON] = jsonCodec.encodeToString(
+                    ListSerializer(ScheduledMessage.serializer()),
+                    items,
+                )
+            }
+        }
+    }
+
+    suspend fun loadReminders(): List<ChatReminder> = remindersFlow.first()
+
+    suspend fun saveReminders(items: List<ChatReminder>) {
+        context.dataStore.edit { prefs ->
+            if (items.isEmpty()) {
+                prefs.remove(KEY_REMINDERS_JSON)
+            } else {
+                prefs[KEY_REMINDERS_JSON] = jsonCodec.encodeToString(
+                    ListSerializer(ChatReminder.serializer()),
+                    items,
+                )
+            }
+        }
+    }
+
+    suspend fun loadWidgetSnapshot(): WidgetSnapshot {
+        val raw = context.dataStore.data.first()[KEY_WIDGET_SNAPSHOT_JSON] ?: return WidgetSnapshot()
+        return runCatching {
+            jsonCodec.decodeFromString(WidgetSnapshot.serializer(), raw)
+        }.getOrDefault(WidgetSnapshot())
+    }
+
+    suspend fun saveWidgetSnapshot(snapshot: WidgetSnapshot) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_WIDGET_SNAPSHOT_JSON] = jsonCodec.encodeToString(WidgetSnapshot.serializer(), snapshot)
         }
     }
 }

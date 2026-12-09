@@ -20,6 +20,7 @@ import it.farnararo.confluo.model.UserSearchHit
 import it.farnararo.confluo.model.applyAutoMerge
 import it.farnararo.confluo.model.extractAutoMergeKeysForRooms
 import it.farnararo.confluo.model.isInvalidSingleWordHandleGroup
+import it.farnararo.confluo.widget.InboxWidgetUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -600,6 +601,7 @@ class MatrixClientManager(
             _rooms.value = sorted
             hasCompletedInitialRoomRefresh = true
             roomCacheStore.saveRooms(sorted)
+            scope.launch { InboxWidgetUpdater.update(context, sorted) }
             updateBridgeStatuses(sorted)
             runAutoMergeIfEnabled(sorted)
             if (pendingBridgeInvites.isNotEmpty()) {
@@ -1341,6 +1343,7 @@ class MatrixClientManager(
     suspend fun openOrCreateDirectRoom(
         targetUserId: String,
         roomName: String? = null,
+        encrypted: Boolean = true,
     ): Result<String> = withContext(Dispatchers.IO) {
         val c = client ?: return@withContext Result.failure(IllegalStateException("Non connesso"))
         val cleanId = targetUserId.trim()
@@ -1350,7 +1353,7 @@ class MatrixClientManager(
             val params = CreateRoomParameters(
                 name = roomName,
                 topic = null,
-                isEncrypted = false,
+                isEncrypted = encrypted,
                 isDirect = true,
                 visibility = RoomVisibility.Private,
                 preset = RoomPreset.TRUSTED_PRIVATE_CHAT,
@@ -1698,6 +1701,20 @@ class MatrixClientManager(
             }
         }
     }
+
+    suspend fun sendTextToRoom(roomId: String, text: String, replyToEventId: String? = null): Boolean =
+        withContext(Dispatchers.IO) {
+            val room = getRoom(roomId) ?: return@withContext false
+            runCatching {
+                val timeline = room.timeline()
+                try {
+                    sendText(timeline, text, replyToEventId)
+                    true
+                } finally {
+                    timeline.close()
+                }
+            }.getOrDefault(false)
+        }
 
     suspend fun editMessage(roomId: String, eventId: String, newText: String) {
         withContext(Dispatchers.IO) {

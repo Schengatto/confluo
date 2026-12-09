@@ -114,6 +114,9 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.unifiedpush.connector)
     implementation(libs.firebase.messaging)
+    implementation(libs.androidx.biometric)
+    implementation(libs.androidx.glance.appwidget)
+    implementation(libs.androidx.glance.material3)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

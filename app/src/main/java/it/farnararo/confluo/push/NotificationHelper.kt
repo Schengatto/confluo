@@ -22,6 +22,7 @@ object NotificationHelper {
     private const val STATUS_CHANNEL_ID = "confluo_sync_status"
     private const val STATUS_CHANNEL_NAME = "Connessione in background"
     const val FOREGROUND_NOTIFICATION_ID = 1002
+    const val EXTRA_ROOM_ID = "confluo_room_id"
 
     fun createChannel(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -106,6 +107,7 @@ object NotificationHelper {
         notificationId: Int,
         title: String,
         body: String,
+        roomId: String? = null,
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -117,6 +119,9 @@ object NotificationHelper {
 
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (!roomId.isNullOrBlank()) {
+                putExtra(EXTRA_ROOM_ID, roomId)
+            }
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -135,5 +140,23 @@ object NotificationHelper {
             .build()
 
         NotificationManagerCompat.from(context).notify(notificationId, notification)
+    }
+
+    fun showReminderNotification(
+        context: Context,
+        reminderId: String,
+        roomId: String,
+        roomName: String,
+        previewText: String,
+    ) {
+        createChannel(context)
+        val notifId = 2000 + (reminderId.hashCode() and 0x0FFF)
+        showMessageNotification(
+            context = context,
+            notificationId = notifId,
+            title = "Promemoria: $roomName",
+            body = previewText.ifBlank { "Apri la chat per rispondere" },
+            roomId = roomId,
+        )
     }
 }

@@ -8,28 +8,47 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -37,6 +56,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import it.farnararo.confluo.data.AppLockPolicy
+import it.farnararo.confluo.push.NotificationHelper
 import it.farnararo.confluo.ui.ConfluoViewModel
 import it.farnararo.confluo.ui.BridgesScreen
 import it.farnararo.confluo.ui.ChatScreen
@@ -47,33 +68,137 @@ import it.farnararo.confluo.ui.OnboardingScreen
 import it.farnararo.confluo.ui.SettingsScreen
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
+import it.farnararo.confluo.ui.theme.ConfluoTextPrimary
+import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
 import it.farnararo.confluo.ui.theme.ConfluoTheme
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
+    private var pendingDeepLinkRoomId by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingDeepLinkRoomId = intent?.getStringExtra(NotificationHelper.EXTRA_ROOM_ID)
         enableEdgeToEdge()
         setContent {
             ConfluoTheme {
-                ConfluoRoot()
+                ConfluoRoot(
+                    deepLinkRoomId = pendingDeepLinkRoomId,
+                    onConsumeDeepLink = { pendingDeepLinkRoomId = null },
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val roomId = intent.getStringExtra(NotificationHelper.EXTRA_ROOM_ID)
+        if (!roomId.isNullOrBlank()) {
+            pendingDeepLinkRoomId = roomId
         }
     }
 }
 
 @Composable
-private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
+private fun ConfluoRoot(
+    deepLinkRoomId: String? = null,
+    onConsumeDeepLink: () -> Unit = {},
+    vm: ConfluoViewModel = viewModel(),
+) {
     val isRestoring by vm.isRestoring.collectAsState()
     val isLoggedIn by vm.isLoggedIn.collectAsState()
     val isLoggingIn by vm.isLoggingIn.collectAsState()
     val loginError by vm.loginError.collectAsState()
     val showOnboarding by vm.showOnboarding.collectAsState()
+    val appLockSettings by vm.appLockSettings.collectAsState()
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    var isAppLocked by rememberSaveable { mutableStateOf(false) }
+    var lastBackgroundAtMs by rememberSaveable { mutableLongStateOf(0L) }
+    var lockInitialized by rememberSaveable { mutableStateOf(false) }
+    var lockError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(appLockSettings.enabled, isLoggedIn) {
+        if (!appLockSettings.enabled || !isLoggedIn) {
+            isAppLocked = false
+            lockInitialized = true
+        } else if (!lockInitialized) {
+            isAppLocked = true
+            lockInitialized = true
+        }
+    }
+
+    val launchBiometricPrompt = remember(context) {
+        {
+            val activity = context as? FragmentActivity
+            if (activity != null) {
+                lockError = null
+                val executor = ContextCompat.getMainExecutor(activity)
+                val prompt = BiometricPrompt(
+                    activity,
+                    executor,
+                    object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                            isAppLocked = false
+                            lockError = null
+                        }
+
+                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                            if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
+                                errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON
+                            ) {
+                                lockError = errString.toString()
+                            }
+                        }
+                    },
+                )
+                val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                val info = BiometricPrompt.PromptInfo.Builder()
+                    .setTitle("Sblocca Confluo")
+                    .setSubtitle("Usa impronta, volto o credenziali del dispositivo")
+                    .setAllowedAuthenticators(authenticators)
+                    .build()
+                prompt.authenticate(info)
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, appLockSettings, isLoggedIn) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (appLockSettings.enabled && isLoggedIn) {
+                        lastBackgroundAtMs = System.currentTimeMillis()
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (AppLockPolicy.shouldLock(
+                            enabled = appLockSettings.enabled && isLoggedIn,
+                            timeout = appLockSettings.timeout,
+                            lastBackgroundAtMs = lastBackgroundAtMs,
+                            nowMs = System.currentTimeMillis(),
+                        )
+                    ) {
+                        isAppLocked = true
+                    }
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(isAppLocked, isLoggedIn, isRestoring) {
+        if (isAppLocked && isLoggedIn && !isRestoring) {
+            launchBiometricPrompt()
+        }
+    }
     var hasContactsPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(
@@ -200,6 +325,47 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
         return
     }
 
+    if (isAppLocked && appLockSettings.enabled) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ConfluoBackground)
+                .padding(32.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = null,
+                    tint = ConfluoPrimary,
+                    modifier = Modifier.size(56.dp),
+                )
+                Text(
+                    text = "Confluo bloccata",
+                    color = ConfluoTextPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = lockError ?: "Autenticati per accedere ai tuoi messaggi",
+                    color = ConfluoTextSecondary,
+                    fontSize = 13.sp,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = launchBiometricPrompt,
+                    colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                ) {
+                    Text("Sblocca")
+                }
+            }
+        }
+        return
+    }
+
     val navController = rememberNavController()
     val rooms by vm.filteredRooms.collectAsState()
     val inboxRooms by vm.inboxRooms.collectAsState()
@@ -224,11 +390,22 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
     val pushSettings by vm.pushSettings.collectAsState()
     val showBridgeBots by vm.showBridgeBots.collectAsState()
     val autoMergeEnabled by vm.autoMergeEnabled.collectAsState()
+    val roomDrafts by vm.roomDrafts.collectAsState()
+    val bookmarks by vm.bookmarks.collectAsState()
+    val autoArchiveRule by vm.autoArchiveRule.collectAsState()
+    val scheduledMessages by vm.scheduledMessages.collectAsState()
     val userSearchResults by vm.userSearchResults.collectAsState()
 
     fun navigateToRoom(roomId: String) {
         val encoded = URLEncoder.encode(roomId, StandardCharsets.UTF_8.name())
         navController.navigate("chat/$encoded")
+    }
+
+    LaunchedEffect(deepLinkRoomId, isLoggedIn, isAppLocked) {
+        if (!deepLinkRoomId.isNullOrBlank() && isLoggedIn && !isAppLocked) {
+            navigateToRoom(deepLinkRoomId)
+            onConsumeDeepLink()
+        }
     }
 
     NavHost(navController = navController, startDestination = "inbox") {
@@ -238,6 +415,17 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 allRooms = allRooms,
                 mergeSuggestions = mergeSuggestions,
                 mergedGroups = mergedGroups,
+                roomDrafts = roomDrafts,
+                bookmarks = bookmarks,
+                onRemoveBookmark = vm::removeBookmark,
+                onScheduleRoomReminder = { room, remindAtMs ->
+                    vm.scheduleReminder(
+                        roomId = room.id,
+                        roomName = room.displayName,
+                        previewText = room.lastMessage,
+                        remindAtMs = remindAtMs,
+                    )
+                },
                 selectedTab = selectedTab,
                 selectedNetwork = selectedNetwork,
                 searchQuery = searchQuery,
@@ -256,7 +444,7 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 onSearchUsers = vm::searchUsers,
                 onClearUserSearch = vm::clearUserSearch,
                 onStartDirectChat = { userId, title ->
-                    vm.openOrCreateDirectChat(userId, title, ::navigateToRoom)
+                    vm.openOrCreateDirectChat(userId, title, onRoomReady = ::navigateToRoom)
                 },
                 onCreateGroupChat = { name, invites ->
                     vm.createGroupChat(name, invites, ::navigateToRoom)
@@ -303,6 +491,38 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 activeNetworkFilter = activeTimelineNetworkFilter,
                 allRooms = allRooms,
                 editingGroup = editingGroup,
+                initialDraft = roomDrafts[roomId],
+                onDraftChanged = { text, reply -> vm.saveDraft(roomId, text, reply) },
+                bookmarkedEventIds = remember(bookmarks, roomId) {
+                    bookmarks.filter { it.roomId == roomId }.map { it.eventId }.toSet()
+                },
+                onToggleBookmark = { msg ->
+                    vm.toggleBookmark(roomId, roomSummary?.displayName ?: roomId, msg)
+                },
+                scheduledMessages = remember(scheduledMessages, roomId) {
+                    scheduledMessages.filter { it.roomId == roomId }.sortedBy { it.scheduledAtMs }
+                },
+                onScheduleMessage = { text, scheduledAtMs ->
+                    val targetOut = activeOutgoingRoomId ?: roomId
+                    vm.scheduleMessage(
+                        roomId = targetOut,
+                        roomName = roomSummary?.displayName ?: roomId,
+                        text = text,
+                        replyToEventId = replyingTo?.eventId,
+                        scheduledAtMs = scheduledAtMs,
+                    )
+                },
+                onUpdateScheduledMessage = vm::updateScheduledMessage,
+                onCancelScheduledMessage = vm::cancelScheduledMessage,
+                onScheduleReminder = { msg, remindAtMs ->
+                    vm.scheduleReminder(
+                        roomId = roomId,
+                        roomName = roomSummary?.displayName ?: roomId,
+                        eventId = msg.eventId,
+                        previewText = msg.body.ifBlank { msg.filename ?: "Messaggio" },
+                        remindAtMs = remindAtMs,
+                    )
+                },
                 onBack = {
                     vm.closeRoom()
                     navController.popBackStack()
@@ -388,7 +608,7 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 },
                 onOpenBotRoom = ::navigateToRoom,
                 onConnectAiBot = { botUserId, displayName ->
-                    vm.openOrCreateDirectChat(botUserId, displayName, ::navigateToRoom)
+                    vm.openOrCreateDirectChat(botUserId, displayName, encrypted = false, onRoomReady = ::navigateToRoom)
                 },
                 onDisconnectAiBot = vm::disconnectAiBot,
                 onStartWizard = vm::startBridgeWizard,
@@ -405,6 +625,9 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 recoveryState = recoveryState,
                 verificationState = verificationState,
                 pushSettings = pushSettings,
+                appLockSettings = appLockSettings,
+                onToggleAppLock = vm::setAppLockEnabled,
+                onSelectAppLockTimeout = vm::setAppLockTimeout,
                 hasPushDistributor = remember { vm.hasPushDistributor() },
                 hasContactsPermission = hasContactsPermission,
                 onRequestContactsPermission = requestContactsPermission,
@@ -413,6 +636,8 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 onToggleShowBridgeBots = vm::toggleShowBridgeBots,
                 autoMergeEnabled = autoMergeEnabled,
                 onToggleAutoMerge = vm::setAutoMergeEnabled,
+                autoArchiveRule = autoArchiveRule,
+                onSelectAutoArchiveRule = vm::setAutoArchiveRule,
                 onRecoverEncryption = vm::recoverEncryption,
                 onSavePushSettings = vm::savePushSettings,
                 onToggleAlwaysConnected = vm::setAlwaysConnected,

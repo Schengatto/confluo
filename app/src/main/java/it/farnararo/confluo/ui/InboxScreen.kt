@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,8 +25,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.CallMerge
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Lock
@@ -72,17 +75,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import it.farnararo.confluo.model.BookmarkedMessage
 import it.farnararo.confluo.model.BridgeNetwork
 import it.farnararo.confluo.model.ChatRoomSummary
 import it.farnararo.confluo.model.InboxTab
 import it.farnararo.confluo.model.InitialSyncState
 import it.farnararo.confluo.model.MergeSuggestion
 import it.farnararo.confluo.model.MergedChatGroup
+import it.farnararo.confluo.model.RoomDraft
 import it.farnararo.confluo.model.SyncStatus
 import it.farnararo.confluo.model.UserSearchHit
 import it.farnararo.confluo.ui.components.AvatarWithNetworkBadge
 import it.farnararo.confluo.ui.components.MergeChatsDialog
 import it.farnararo.confluo.ui.components.NetworkPill
+import it.farnararo.confluo.ui.components.ScheduleTimeDialog
 import it.farnararo.confluo.ui.components.UnmergeConfirmDialog
 import it.farnararo.confluo.ui.components.UserAvatar
 import it.farnararo.confluo.ui.theme.ConfluoBackground
@@ -107,6 +113,10 @@ fun InboxScreen(
     allRooms: List<ChatRoomSummary>,
     mergeSuggestions: List<MergeSuggestion> = emptyList(),
     mergedGroups: List<MergedChatGroup> = emptyList(),
+    roomDrafts: Map<String, RoomDraft> = emptyMap(),
+    bookmarks: List<BookmarkedMessage> = emptyList(),
+    onRemoveBookmark: (roomId: String, eventId: String) -> Unit = { _, _ -> },
+    onScheduleRoomReminder: (room: ChatRoomSummary, remindAtMs: Long) -> Unit = { _, _ -> },
     selectedTab: InboxTab,
     selectedNetwork: BridgeNetwork?,
     searchQuery: String,
@@ -138,6 +148,8 @@ fun InboxScreen(
     var searchExpanded by remember { mutableStateOf(false) }
     var showNewChatDialog by remember { mutableStateOf(false) }
     var showMergeDialog by remember { mutableStateOf(false) }
+    var showBookmarksDialog by remember { mutableStateOf(false) }
+    var reminderRoom by remember { mutableStateOf<ChatRoomSummary?>(null) }
     var mergeInitialRoomIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editingGroup by remember { mutableStateOf<MergedChatGroup?>(null) }
     var unmergeTargetGroupId by remember { mutableStateOf<String?>(null) }
@@ -174,6 +186,24 @@ fun InboxScreen(
                             contentDescription = "Cerca",
                             tint = ConfluoTextPrimary,
                         )
+                    }
+                    IconButton(onClick = { showBookmarksDialog = true }) {
+                        Box {
+                            Icon(
+                                imageVector = Icons.Default.Bookmarks,
+                                contentDescription = "Segnalibri",
+                                tint = ConfluoTextPrimary,
+                            )
+                            if (bookmarks.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(ConfluoPrimary),
+                                )
+                            }
+                        }
                     }
                     IconButton(onClick = { onOpenMergeScreen(null) }) {
                         Box {
@@ -345,12 +375,14 @@ fun InboxScreen(
                     items(rooms, key = { it.id }) { room ->
                         RoomRow(
                             room = room,
+                            draftText = roomDrafts[room.id]?.text?.takeIf { it.isNotBlank() },
                             onClick = { onOpenRoom(room.id) },
                             onTogglePin = { onTogglePin(room.id, room.isPinned) },
                             onToggleArchive = { onToggleArchive(room.id, room.isLowPriority) },
                             onToggleUnread = {
                                 onToggleUnread(room.id, room.unreadCount > 0 || room.isMarkedUnread)
                             },
+                            onRemindMe = { reminderRoom = room },
                             onStartMerge = if (!room.isMerged && !room.isBridgeBotRoom) {
                                 { onOpenMergeScreen(room.id) }
                             } else {
@@ -443,6 +475,113 @@ fun InboxScreen(
             },
         )
     }
+
+    if (showBookmarksDialog) {
+        BookmarksDialog(
+            bookmarks = bookmarks,
+            onOpenRoom = { roomId ->
+                showBookmarksDialog = false
+                onOpenRoom(roomId)
+            },
+            onRemoveBookmark = onRemoveBookmark,
+            onDismiss = { showBookmarksDialog = false },
+        )
+    }
+
+    reminderRoom?.let { targetRoom ->
+        ScheduleTimeDialog(
+            title = "Promemoria per ${targetRoom.displayName}",
+            subtitle = targetRoom.lastMessage.takeIf { it.isNotBlank() },
+            onSelectTimestamp = { ts ->
+                onScheduleRoomReminder(targetRoom, ts)
+                reminderRoom = null
+            },
+            onDismiss = { reminderRoom = null },
+        )
+    }
+}
+
+@Composable
+private fun BookmarksDialog(
+    bookmarks: List<BookmarkedMessage>,
+    onOpenRoom: (String) -> Unit,
+    onRemoveBookmark: (roomId: String, eventId: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ConfluoSurface,
+        titleContentColor = ConfluoTextPrimary,
+        textContentColor = ConfluoTextPrimary,
+        title = { Text("Messaggi salvati", fontWeight = FontWeight.Bold) },
+        text = {
+            if (bookmarks.isEmpty()) {
+                Text(
+                    text = "Nessun segnalibro salvato. Tieni premuto un messaggio in chat per salvarlo qui.",
+                    color = ConfluoTextSecondary,
+                    fontSize = 13.sp,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(bookmarks, key = { "${it.roomId}:${it.eventId}" }) { item ->
+                        Surface(
+                            color = ConfluoSurfaceElevated,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenRoom(item.roomId) },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${item.roomName} · ${item.senderName}",
+                                        color = ConfluoPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = item.body,
+                                        color = ConfluoTextPrimary,
+                                        fontSize = 13.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = formatTimestamp(item.timestampMs),
+                                        color = ConfluoTextSecondary,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                                IconButton(onClick = { onRemoveBookmark(item.roomId, item.eventId) }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "Rimuovi",
+                                        tint = ConfluoTextSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Chiudi", color = ConfluoPrimary)
+            }
+        },
+    )
 }
 
 @Composable
@@ -791,10 +930,12 @@ private fun NetworkFilterRow(
 @Composable
 private fun RoomRow(
     room: ChatRoomSummary,
+    draftText: String? = null,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleArchive: () -> Unit,
     onToggleUnread: () -> Unit,
+    onRemindMe: () -> Unit = {},
     onStartMerge: (() -> Unit)? = null,
     onManageMerge: (() -> Unit)? = null,
     onUnmerge: (() -> Unit)? = null,
@@ -882,8 +1023,16 @@ private fun RoomRow(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = room.lastMessage.ifBlank { "Nessun messaggio" },
-                        color = if (hasUnread) ConfluoTextPrimary else ConfluoTextSecondary,
+                        text = if (draftText != null) {
+                            "Bozza: $draftText"
+                        } else {
+                            room.lastMessage.ifBlank { "Nessun messaggio" }
+                        },
+                        color = when {
+                            draftText != null -> ConfluoPrimary
+                            hasUnread -> ConfluoTextPrimary
+                            else -> ConfluoTextSecondary
+                        },
                         fontSize = 13.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -941,6 +1090,13 @@ private fun RoomRow(
                 onClick = {
                     menuExpanded = false
                     onToggleArchive()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Promemoria") },
+                onClick = {
+                    menuExpanded = false
+                    onRemindMe()
                 },
             )
             if (onStartMerge != null) {

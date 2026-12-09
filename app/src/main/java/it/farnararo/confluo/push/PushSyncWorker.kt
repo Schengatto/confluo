@@ -12,6 +12,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import it.farnararo.confluo.ConfluoApp
+import it.farnararo.confluo.widget.InboxWidgetUpdater
 import kotlinx.coroutines.delay
 import java.util.concurrent.TimeUnit
 
@@ -33,6 +34,7 @@ class PushSyncWorker(
         }
 
         NotificationHelper.notifyIfNewUnread(app)
+        InboxWidgetUpdater.update(app, manager.rooms.value)
         return Result.success()
     }
 

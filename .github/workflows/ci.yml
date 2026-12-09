@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  android:
+    name: Android Unit Tests & Debug Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests and build debug APK
+        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
+
+  backend:
+    name: Backend Python Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install custom-bridge dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/custom-bridge/requirements.txt -r backend/custom-bridge/requirements-dev.txt
+
+      - name: Run custom-bridge and setup tests
+        run: |
+          pytest backend/custom-bridge/tests backend/tests
+
+      - name: Install ai-bot dependencies
+        run: pip install -r backend/ai-bot/requirements-dev.txt
+
+      - name: Run ai-bot tests
+        run: pytest backend/ai-bot/tests

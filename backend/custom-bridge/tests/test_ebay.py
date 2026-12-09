@@ -264,3 +264,97 @@ def test_ebay_oauth_authorize_url_in_login_help(monkeypatch):
     assert "response_type=code" in url
     assert url in ebay.login_help
 
+
+class FakeEbayWebTransport(httpx.AsyncBaseTransport):
+    """Simulates eBay web inbox and messaging endpoints with session cookies."""
+
+    def __init__(self) -> None:
+        self.sent_payloads: list[dict[str, Any]] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if "s=valid_cookie" not in request.headers.get("cookie", ""):
+            return httpx.Response(401, json={"error": "unauthorized"})
+
+        path = request.url.path
+        if path == "/mesg/inbox":
+            html = (
+                '<html><head><meta name="srt" value="csrf_srt_12345678"></head>'
+                '<body><script>window.__USER__={"userId":"seller_lorenzo"};</script></body></html>'
+            )
+            return httpx.Response(200, text=html, headers={"content-type": "text/html"})
+
+        if path == "/mesg/api/threads":
+            return httpx.Response(
+                200,
+                json={
+                    "threads": [
+                        {
+                            "threadId": "web-thread-1",
+                            "otherPartyUsername": "buyer_anna",
+                            "itemTitle": "Fotocamera vintage",
+                            "itemId": "998877",
+                            "messages": [
+                                {
+                                    "messageId": "wm-1",
+                                    "messageText": "Disponibile?",
+                                    "sentDate": "2026-12-09T12:00:00Z",
+                                    "senderUsername": "buyer_anna",
+                                },
+                                {
+                                    "messageId": "wm-2",
+                                    "messageText": "Si, disponibile!",
+                                    "sentDate": "2026-12-09T12:05:00Z",
+                                    "senderUsername": "seller_lorenzo",
+                                    "isSelf": True,
+                                },
+                            ],
+                        }
+                    ]
+                },
+            )
+
+        if path == "/mesg/api/send":
+            payload = json.loads(request.content.decode("utf-8"))
+            self.sent_payloads.append(payload)
+            return httpx.Response(200, json={"messageId": "wm-out-42"})
+
+        return httpx.Response(404, json={"error": "not found"})
+
+
+def test_ebay_web_cookie_login_fetch_and_send():
+    async def _run():
+        transport = FakeEbayWebTransport()
+        http = httpx.AsyncClient(transport=transport)
+        ebay = EbayConnector(http_client=http)
+
+        session = await ebay.login_with_input(
+            json.dumps(
+                {
+                    "cookies": "s=valid_cookie; nonsession=abc",
+                    "base_url": "https://www.ebay.it",
+                }
+            )
+        )
+        assert session["cookies"] == "s=valid_cookie; nonsession=abc"
+        assert ebay.csrf_token == "csrf_srt_12345678"
+        assert ebay.username == "seller_lorenzo"
+
+        status = await ebay.status()
+        assert status.connected is True
+        assert "eBay Web Session" in status.detail
+
+        threads, messages = await ebay.fetch_updates()
+        assert len(threads) == 1
+        assert threads[0].id == "web-thread-1"
+        assert "buyer_anna" in threads[0].title
+        assert len(messages) == 2
+        assert messages[0].sender.is_self is False
+        assert messages[1].sender.is_self is True
+
+        out_id = await ebay.send_message("web-thread-1", "Spedisco domani")
+        assert out_id == "wm-out-42"
+        assert transport.sent_payloads[0]["threadId"] == "web-thread-1"
+        assert transport.sent_payloads[0]["srt"] == "csrf_srt_12345678"
+
+    asyncio.run(_run())
+
