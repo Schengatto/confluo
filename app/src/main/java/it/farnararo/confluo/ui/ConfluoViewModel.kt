@@ -422,6 +422,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         manager.loadMediaBytes(source)
     }
 
+    suspend fun loadAvatar(avatarUrl: String?): ByteArray? = withContext(Dispatchers.IO) {
+        manager.loadAvatarBytes(avatarUrl)
+    }
+
     fun searchUsers(query: String) {
         viewModelScope.launch {
             _userSearchResults.value = manager.searchUsers(query)

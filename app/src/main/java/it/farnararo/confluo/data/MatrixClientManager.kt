@@ -612,6 +612,12 @@ class MatrixClientManager(
             isDirect = info.isDirect || info.isDm,
             joinedMembersCount = info.joinedMembersCount.toInt(),
         )
+        val avatarUrl = info.avatarUrl?.takeIf { it.isNotBlank() }
+            ?: if (info.isDirect || info.isDm) {
+                info.heroes.firstOrNull { !it.avatarUrl.isNullOrBlank() }?.avatarUrl
+            } else {
+                null
+            }
         return ChatRoomSummary(
             id = info.id,
             displayName = displayName,
@@ -624,7 +630,7 @@ class MatrixClientManager(
             isPinned = info.isFavourite,
             isLowPriority = info.isLowPriority,
             network = network,
-            avatarUrl = info.avatarUrl,
+            avatarUrl = avatarUrl,
             isBridgeBotRoom = isBotRoom,
             memberUserIds = memberIds,
             joinedMembersCount = info.joinedMembersCount.toInt(),
@@ -928,8 +934,36 @@ class MatrixClientManager(
         }
     }
 
+    private val avatarMemoryCache = android.util.LruCache<String, ByteArray>(200)
+
     suspend fun loadMediaBytes(source: MediaSource): ByteArray? = withContext(Dispatchers.IO) {
         runCatching { client?.getMediaContent(source) }.getOrNull()
+    }
+
+    suspend fun loadAvatarBytes(avatarUrl: String?, sizePx: Int = 128): ByteArray? {
+        val url = avatarUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        avatarMemoryCache.get(url)?.let { return it }
+        if (!url.startsWith("mxc://")) return null
+        return withContext(Dispatchers.IO) {
+            val c = client ?: return@withContext null
+            val source = runCatching { MediaSource.fromUrl(url) }.getOrNull() ?: return@withContext null
+            val bytes = runCatching {
+                c.getCachedMediaThumbnail(source, sizePx.toULong(), sizePx.toULong(), false)
+            }.getOrNull()
+                ?: runCatching {
+                    c.getMediaThumbnail(source, sizePx.toULong(), sizePx.toULong(), false)
+                }.getOrNull()
+                ?: runCatching {
+                    c.getCachedMediaContent(source)
+                }.getOrNull()
+                ?: runCatching {
+                    c.getMediaContent(source)
+                }.getOrNull()
+            if (bytes != null && bytes.isNotEmpty()) {
+                avatarMemoryCache.put(url, bytes)
+            }
+            bytes
+        }
     }
 
     suspend fun openTimeline(
@@ -999,6 +1033,7 @@ class MatrixClientManager(
             is ProfileDetails.Ready -> p.displayName ?: event.sender
             else -> event.sender
         }
+        val senderAvatarUrl = (event.senderProfile as? ProfileDetails.Ready)?.avatarUrl
         val senderName = contactNameResolver.resolveSenderDisplayName(rawSenderName, event.sender)
         val sendStatus = when (event.localSendState) {
             is EventSendState.NotSentYet -> SendStatus.SENDING
@@ -1079,6 +1114,7 @@ class MatrixClientManager(
                     eventId = eventId,
                     senderId = event.sender,
                     senderName = senderName,
+                    senderAvatarUrl = senderAvatarUrl,
                     isOwn = event.isOwn,
                     timestampMs = event.timestamp.toLong(),
                     body = mc.body,

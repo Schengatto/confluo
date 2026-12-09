@@ -396,6 +396,7 @@ data class ChatMessage(
     val eventId: String?,
     val senderId: String,
     val senderName: String,
+    val senderAvatarUrl: String? = null,
     val isOwn: Boolean,
     val timestampMs: Long,
     val body: String,

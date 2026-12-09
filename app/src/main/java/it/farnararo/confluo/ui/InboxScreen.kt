@@ -75,6 +75,7 @@ import it.farnararo.confluo.model.InitialSyncState
 import it.farnararo.confluo.model.SyncStatus
 import it.farnararo.confluo.model.UserSearchHit
 import it.farnararo.confluo.ui.components.AvatarWithNetworkBadge
+import it.farnararo.confluo.ui.components.UserAvatar
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoDivider
 import it.farnararo.confluo.ui.theme.ConfluoError
@@ -116,6 +117,7 @@ fun InboxScreen(
     onCreateGroupChat: (name: String, inviteIds: List<String>) -> Unit,
     onOpenBridges: () -> Unit,
     onOpenSettings: () -> Unit,
+    onLoadAvatar: suspend (String) -> ByteArray? = { null },
 ) {
     var searchExpanded by remember { mutableStateOf(false) }
     var showNewChatDialog by remember { mutableStateOf(false) }
@@ -306,6 +308,7 @@ fun InboxScreen(
                             onToggleUnread = {
                                 onToggleUnread(room.id, room.unreadCount > 0 || room.isMarkedUnread)
                             },
+                            onLoadAvatar = onLoadAvatar,
                         )
                     }
                 }
@@ -317,6 +320,7 @@ fun InboxScreen(
         NewChatDialog(
             userSearchResults = userSearchResults,
             onSearchUsers = onSearchUsers,
+            onLoadAvatar = onLoadAvatar,
             onDismiss = {
                 onClearUserSearch()
                 showNewChatDialog = false
@@ -339,6 +343,7 @@ fun InboxScreen(
 private fun NewChatDialog(
     userSearchResults: List<UserSearchHit>,
     onSearchUsers: (String) -> Unit,
+    onLoadAvatar: suspend (String) -> ByteArray?,
     onDismiss: () -> Unit,
     onStartDirect: (userId: String, title: String?) -> Unit,
     onCreateGroup: (name: String, inviteIds: List<String>) -> Unit,
@@ -384,6 +389,14 @@ private fun NewChatDialog(
                                     .padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                UserAvatar(
+                                    name = hit.displayName ?: hit.userId,
+                                    avatarUrl = hit.avatarUrl,
+                                    accentColor = ConfluoPrimary,
+                                    size = 36.dp,
+                                    onLoadAvatar = onLoadAvatar,
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
                                 Column {
                                     Text(
                                         text = hit.displayName ?: hit.userId,
@@ -676,6 +689,7 @@ private fun RoomRow(
     onTogglePin: () -> Unit,
     onToggleArchive: () -> Unit,
     onToggleUnread: () -> Unit,
+    onLoadAvatar: suspend (String) -> ByteArray?,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val hasUnread = room.unreadCount > 0 || room.isMarkedUnread
@@ -694,7 +708,9 @@ private fun RoomRow(
             AvatarWithNetworkBadge(
                 name = room.displayName,
                 network = room.network,
+                avatarUrl = room.avatarUrl,
                 size = 48.dp,
+                onLoadAvatar = onLoadAvatar,
             )
 
             Spacer(modifier = Modifier.width(12.dp))

@@ -225,6 +225,7 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 },
                 onOpenBridges = { navController.navigate("bridges") },
                 onOpenSettings = { navController.navigate("settings") },
+                onLoadAvatar = vm::loadAvatar,
             )
         }
 
@@ -257,6 +258,7 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 onToggleReaction = vm::toggleReaction,
                 onTypingChanged = vm::onTypingChanged,
                 onLoadMedia = vm::loadMedia,
+                onLoadAvatar = vm::loadAvatar,
             )
         }
 

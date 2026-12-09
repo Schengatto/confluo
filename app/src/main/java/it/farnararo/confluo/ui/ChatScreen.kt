@@ -88,7 +88,9 @@ import it.farnararo.confluo.model.ChatMessage
 import it.farnararo.confluo.model.ChatRoomSummary
 import it.farnararo.confluo.model.MessageKind
 import it.farnararo.confluo.model.SendStatus
+import it.farnararo.confluo.ui.components.AvatarWithNetworkBadge
 import it.farnararo.confluo.ui.components.NetworkPill
+import it.farnararo.confluo.ui.components.UserAvatar
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoDivider
 import it.farnararo.confluo.ui.theme.ConfluoError
@@ -123,6 +125,7 @@ fun ChatScreen(
     onToggleReaction: (eventId: String?, emoji: String) -> Unit,
     onTypingChanged: (Boolean) -> Unit,
     onLoadMedia: suspend (MediaSource) -> ByteArray?,
+    onLoadAvatar: suspend (String) -> ByteArray? = { null },
 ) {
     val context = LocalContext.current
     @Suppress("DEPRECATION")
@@ -233,30 +236,42 @@ fun ChatScreen(
                     }
                 },
                 title = {
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = room?.displayName ?: "Chat",
-                                color = ConfluoTextPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 16.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (room?.isEncrypted == true) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = null,
-                                    tint = ConfluoTextSecondary,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            }
-                        }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         if (room != null) {
-                            Spacer(modifier = Modifier.height(2.dp))
-                            NetworkPill(network = room.network)
+                            AvatarWithNetworkBadge(
+                                name = room.displayName,
+                                network = room.network,
+                                avatarUrl = room.avatarUrl,
+                                size = 36.dp,
+                                onLoadAvatar = onLoadAvatar,
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                        }
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = room?.displayName ?: "Chat",
+                                    color = ConfluoTextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 16.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (room?.isEncrypted == true) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        tint = ConfluoTextSecondary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                            if (room != null) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                NetworkPill(network = room.network)
+                            }
                         }
                     }
                 },
@@ -443,6 +458,7 @@ fun ChatScreen(
                     onDelete = { onRedactMessage(msg.eventId) },
                     onReact = { emoji -> onToggleReaction(msg.eventId, emoji) },
                     onLoadMedia = onLoadMedia,
+                    onLoadAvatar = onLoadAvatar,
                 )
             }
         }
@@ -460,6 +476,7 @@ private fun MessageBubble(
     onDelete: () -> Unit,
     onReact: (String) -> Unit,
     onLoadMedia: suspend (MediaSource) -> ByteArray?,
+    onLoadAvatar: suspend (String) -> ByteArray?,
 ) {
     if (message.kind == MessageKind.NOTICE) {
         Box(
@@ -485,10 +502,21 @@ private fun MessageBubble(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = alignment,
     ) {
-        Column(
-            horizontalAlignment = if (message.isOwn) Alignment.End else Alignment.Start,
-            modifier = Modifier.widthIn(max = 300.dp),
-        ) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            if (!message.isOwn && !isDirectRoom) {
+                UserAvatar(
+                    name = message.senderName,
+                    avatarUrl = message.senderAvatarUrl,
+                    accentColor = ConfluoPrimary,
+                    size = 28.dp,
+                    onLoadAvatar = onLoadAvatar,
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            Column(
+                horizontalAlignment = if (message.isOwn) Alignment.End else Alignment.Start,
+                modifier = Modifier.widthIn(max = 300.dp),
+            ) {
             Surface(
                 color = bubbleColor,
                 shape = RoundedCornerShape(
@@ -681,6 +709,7 @@ private fun MessageBubble(
                     )
                 }
             }
+        }
         }
     }
 }
