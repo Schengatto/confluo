@@ -1,0 +1,156 @@
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import confluo_setup as setup  # noqa: E402
+
+
+SAMPLE_HOMESERVER_YAML = """
+server_name: "pc.tail.ts.net"
+pid_file: /data/homeserver.pid
+listeners:
+  - port: 8008
+    tls: false
+    type: http
+database:
+  name: sqlite3
+  args:
+    database: /data/homeserver.db
+enable_registration: true
+# app_service_config_files: []
+""".lstrip()
+
+
+class TestConfluoSetup(unittest.TestCase):
+    def test_write_env_file_preserves_custom_password_and_sets_permissions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            template = tmp_dir / ".env.example"
+            template.write_text(
+                "MATRIX_DOMAIN=example.com\nPOSTGRES_PASSWORD=change_me_strong_password\n",
+                encoding="utf-8",
+            )
+            env_file = tmp_dir / ".env"
+
+            setup.write_env_file(
+                env_file,
+                updates={"MATRIX_DOMAIN": "pc.tail1.ts.net", "POSTGRES_PASSWORD": "secret-123"},
+                template_path=template,
+            )
+            parsed = setup.parse_env_file(env_file)
+            self.assertEqual(parsed["MATRIX_DOMAIN"], "pc.tail1.ts.net")
+            self.assertEqual(parsed["POSTGRES_PASSWORD"], "secret-123")
+
+            # Rilancio: non deve sovrascrivere la password già impostata.
+            setup.write_env_file(
+                env_file,
+                updates={"POSTGRES_PASSWORD": "new-should-not-overwrite"},
+                template_path=template,
+            )
+            self.assertEqual(setup.parse_env_file(env_file)["POSTGRES_PASSWORD"], "secret-123")
+
+            if os.name == "posix":
+                mode = stat.S_IMODE(env_file.stat().st_mode)
+                self.assertEqual(mode, 0o600)
+
+    def test_patch_homeserver_yaml_is_idempotent(self) -> None:
+        first = setup.patch_homeserver_yaml(
+            SAMPLE_HOMESERVER_YAML,
+            postgres_user="synapse",
+            postgres_password="pw",
+            postgres_db="synapse",
+            appservice_files=["/data/appservices/whatsapp-registration.yaml"],
+        )
+        self.assertIn("name: psycopg2", first)
+        self.assertNotIn("sqlite3", first)
+        self.assertIn("enable_registration: false", first)
+        self.assertIn("federation_domain_whitelist: []", first)
+        self.assertIn("msc4186_enabled: true", first)
+        self.assertIn("  - /data/appservices/whatsapp-registration.yaml", first)
+
+        second = setup.patch_homeserver_yaml(
+            first,
+            postgres_user="synapse",
+            postgres_password="pw",
+            postgres_db="synapse",
+            appservice_files=[
+                "/data/appservices/whatsapp-registration.yaml",
+                "/data/appservices/custom-bridge-registration.yaml",
+            ],
+        )
+        self.assertEqual(second.count("/data/appservices/whatsapp-registration.yaml"), 1)
+        self.assertEqual(second.count("/data/appservices/custom-bridge-registration.yaml"), 1)
+        self.assertEqual(second.count("msc4186_enabled: true"), 1)
+        self.assertEqual(second.count("max_upload_size: 100M"), 1)
+
+    def test_render_custom_bridge_registration(self) -> None:
+        tpl = "as_token: REPLACE_WITH_RANDOM_AS_TOKEN\nhs_token: REPLACE_WITH_RANDOM_HS_TOKEN\n"
+        out = setup.render_custom_bridge_registration(tpl)
+        self.assertNotIn("REPLACE_WITH_RANDOM", out)
+        lines = dict(line.split(": ", 1) for line in out.strip().splitlines())
+        self.assertEqual(len(lines["as_token"]), 64)
+        self.assertEqual(len(lines["hs_token"]), 64)
+        self.assertNotEqual(lines["as_token"], lines["hs_token"])
+
+    def test_patch_mautrix_config_restricts_permissions(self) -> None:
+        sample = (
+            "homeserver:\n"
+            "  address: https://example.com\n"
+            "  domain: example.com\n"
+            "network:\n"
+            "  thread_backfill:\n"
+            "    batch_count: 0\n"
+            "bridge:\n"
+            "  permissions:\n"
+            "    \"*\": admin\n"
+            "double_puppet:\n"
+            "  secrets:\n"
+            "telegram:\n"
+            "  api_id: 12345\n"
+            "  api_hash: placeholder\n"
+        )
+        patched = setup.patch_mautrix_config(
+            sample,
+            domain="pc.tail1.ts.net",
+            admin_mxid="@lorenzo:pc.tail1.ts.net",
+            telegram_api_id="998877",
+            telegram_api_hash="hashabc",
+            double_puppet_token="dp_secret_123",
+        )
+        self.assertIn("address: http://synapse:8008", patched)
+        self.assertIn("domain: pc.tail1.ts.net", patched)
+        self.assertIn("batch_count: -1", patched)
+        self.assertIn('"@lorenzo:pc.tail1.ts.net": admin', patched)
+        self.assertNotIn('"*"', patched)
+        self.assertIn("pc.tail1.ts.net: as_token:dp_secret_123", patched)
+        self.assertIn("api_id: 998877", patched)
+        self.assertIn("api_hash: hashabc", patched)
+
+    def test_ensure_double_puppet_appservice_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            appservices = Path(tmp)
+            reg_path, tok1 = setup.ensure_double_puppet_appservice(appservices, "pc.tail1.ts.net")
+            self.assertEqual(reg_path, "/data/appservices/doublepuppet.yaml")
+            self.assertEqual(len(tok1), 64)
+            dp_text = (appservices / "doublepuppet.yaml").read_text(encoding="utf-8")
+            self.assertIn("regex: '@.*:pc\\.tail1\\.ts\\.net'", dp_text)
+
+            reg_path2, tok2 = setup.ensure_double_puppet_appservice(appservices, "pc.tail1.ts.net")
+            self.assertEqual(reg_path2, reg_path)
+            self.assertEqual(tok2, tok1)
+
+    def test_verify_sliding_sync_payload(self) -> None:
+        self.assertTrue(
+            setup.verify_sliding_sync_payload('{"unstable_features":{"org.matrix.simplified_msc3575":true}}')
+        )
+        self.assertFalse(setup.verify_sliding_sync_payload('{"unstable_features":{}}'))
+        self.assertFalse(setup.verify_sliding_sync_payload("not-json"))
+
+
+if __name__ == "__main__":
+    unittest.main()

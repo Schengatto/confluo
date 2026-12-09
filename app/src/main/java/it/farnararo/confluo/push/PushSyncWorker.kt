@@ -32,30 +32,7 @@ class PushSyncWorker(
             delay(2000)
         }
 
-        val unreadRooms = manager.rooms.value.filter {
-            !it.isBridgeBotRoom && !it.isLowPriority && (it.unreadCount > 0 || it.isMarkedUnread)
-        }
-        if (unreadRooms.isNotEmpty()) {
-            val top = latestActiveRoom(unreadRooms)
-            val fingerprint = unreadFingerprint(unreadRooms)
-            val lastSeen = app.sessionStore.getLastNotifiedEventId()
-            if (lastSeen != fingerprint) {
-                val totalUnread = unreadRooms.sumOf { maxOf(it.unreadCount, if (it.isMarkedUnread) 1 else 0) }
-                val title = if (unreadRooms.size == 1) {
-                    "${top.network.displayName} • ${top.displayName}"
-                } else {
-                    "$totalUnread nuovi messaggi in ${unreadRooms.size} chat"
-                }
-                val body = top.lastMessage.ifBlank { "Nuovo messaggio" }
-                NotificationHelper.showMessageNotification(
-                    context = applicationContext,
-                    notificationId = 1001,
-                    title = title,
-                    body = body,
-                )
-                app.sessionStore.setLastNotifiedEventId(fingerprint)
-            }
-        }
+        NotificationHelper.notifyIfNewUnread(app)
         return Result.success()
     }
 

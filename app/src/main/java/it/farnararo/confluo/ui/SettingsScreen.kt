@@ -67,6 +67,7 @@ fun SettingsScreen(
     onToggleAutoMerge: (Boolean) -> Unit = {},
     onRecoverEncryption: (String, (Result<Unit>) -> Unit) -> Unit,
     onSavePushSettings: (enabled: Boolean, gatewayUrl: String) -> Unit,
+    onToggleAlwaysConnected: (Boolean) -> Unit = {},
     onClearCacheAndResync: ((Result<Unit>) -> Unit) -> Unit = {},
     onOpenOnboarding: () -> Unit = {},
     onLogout: () -> Unit,
@@ -167,6 +168,32 @@ fun SettingsScreen(
                             pushEnabled = it
                             onSavePushSettings(pushEnabled, gatewayUrl)
                         },
+                    )
+                }
+            }
+
+            Surface(
+                color = ConfluoSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Modalità sempre connessa", color = ConfluoTextPrimary, fontSize = 15.sp)
+                        Text(
+                            "Notifiche istantanee senza server esterni (mostra una notifica discreta di stato)",
+                            color = ConfluoTextSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Switch(
+                        checked = pushSettings.alwaysConnected,
+                        onCheckedChange = onToggleAlwaysConnected,
                     )
                 }
             }

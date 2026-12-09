@@ -1,0 +1,723 @@
+#!/usr/bin/env python3
+"""
+Confluo White-Glove Backend Setup (Linux, macOS, Windows).
+
+Configura in modo guidato e idempotente lo stack Docker di Confluo
+(Synapse + PostgreSQL + Sliding Sync nativo + bridge + ntfy + Tailscale).
+Usa solo la standard library di Python 3.
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parent
+
+MAUTRIX_BRIDGES = {
+    "whatsapp": "mautrix-whatsapp",
+    "telegram": "mautrix-telegram",
+    "signal": "mautrix-signal",
+    "meta": "mautrix-meta",
+    "instagram": "mautrix-instagram",
+    "discord": "mautrix-discord",
+}
+
+ALL_PROFILES = [
+    "whatsapp",
+    "telegram",
+    "signal",
+    "meta",
+    "instagram",
+    "discord",
+    "push",
+    "ai",
+    "custom",
+]
+
+AI_BOTS = [
+    ("claudebot", "CLAUDE_BOT_PASSWORD", "ANTHROPIC_API_KEY"),
+    ("chatgptbot", "CHATGPT_BOT_PASSWORD", "OPENAI_API_KEY"),
+    ("grokbot", "GROK_BOT_PASSWORD", "XAI_API_KEY"),
+    ("musebot", "MUSE_BOT_PASSWORD", "MUSE_BASE_URL"),
+]
+
+
+@dataclass
+class SetupConfig:
+    domain: str
+    admin_user: str
+    admin_password: str
+    profiles: list[str] = field(default_factory=list)
+    telegram_api_id: str = ""
+    telegram_api_hash: str = ""
+    configure_tailscale: bool = True
+    ntfy_port: int = 8443
+
+
+def parse_env_file(path: Path) -> dict[str, str]:
+    """Legge un file .env preservando solo le coppie chiave=valore attive."""
+    values: dict[str, str] = {}
+    if not path.exists():
+        return values
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        values[key.strip()] = val.strip().strip('"').strip("'")
+    return values
+
+
+def write_env_file(path: Path, updates: dict[str, str], template_path: Path | None = None) -> None:
+    """Aggiorna o crea .env preservando eventuali chiavi già personalizzate."""
+    existing = parse_env_file(path)
+    merged = dict(existing)
+    for k, v in updates.items():
+        if k not in merged or not merged[k] or merged[k].startswith("change_me"):
+            merged[k] = v
+
+    lines: list[str] = []
+    written_keys: set[str] = set()
+    source_lines = (
+        template_path.read_text(encoding="utf-8").splitlines()
+        if template_path and template_path.exists()
+        else []
+    )
+    for raw_line in source_lines:
+        stripped = raw_line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key = stripped.split("=", 1)[0].strip()
+            if key in merged:
+                lines.append(f"{key}={merged[key]}")
+                written_keys.add(key)
+                continue
+        lines.append(raw_line)
+
+    for key, val in merged.items():
+        if key not in written_keys:
+            lines.append(f"{key}={val}")
+
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if os.name == "posix":
+        os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+
+
+def patch_homeserver_yaml(
+    content: str,
+    postgres_user: str,
+    postgres_password: str,
+    postgres_db: str,
+    appservice_files: list[str],
+) -> str:
+    """Applica in modo idempotente DB Postgres, Sliding Sync MSC4186, sicurezza e appservices."""
+    text = content
+
+    # 1. Sostituisce il blocco database SQLite generato di default con PostgreSQL.
+    pg_block = (
+        "database:\n"
+        "  name: psycopg2\n"
+        "  args:\n"
+        f"    user: {postgres_user}\n"
+        f"    password: \"{postgres_password}\"\n"
+        f"    dbname: {postgres_db}\n"
+        "    host: postgres\n"
+        "    cp_min: 5\n"
+        "    cp_max: 10"
+    )
+    db_pattern = re.compile(
+        r"^database:\s*\n(?:[ \t]+.*\n)*",
+        re.MULTILINE,
+    )
+    if db_pattern.search(text):
+        text = db_pattern.sub(pg_block + "\n", text, count=1)
+    else:
+        text += f"\n{pg_block}\n"
+
+    # 2. Chiude registrazioni pubbliche e federazione (istanza privata di casa/ufficio).
+    if re.search(r"^enable_registration:\s*.*$", text, re.MULTILINE):
+        text = re.sub(r"^enable_registration:\s*.*$", "enable_registration: false", text, flags=re.MULTILINE)
+    else:
+        text += "\nenable_registration: false\n"
+
+    if re.search(r"^federation_domain_whitelist:\s*.*$", text, re.MULTILINE):
+        text = re.sub(
+            r"^federation_domain_whitelist:\s*.*$",
+            "federation_domain_whitelist: []",
+            text,
+            flags=re.MULTILINE,
+        )
+    else:
+        text += "federation_domain_whitelist: []\n"
+
+    if re.search(r"^#?\s*max_upload_size:\s*.*$", text, re.MULTILINE):
+        text = re.sub(
+            r"^#?\s*max_upload_size:\s*.*$",
+            "max_upload_size: 100M",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+    else:
+        text += "max_upload_size: 100M\n"
+
+    # 3. Abilita Sliding Sync nativo (MSC4186).
+    if "msc4186_enabled" not in text:
+        if re.search(r"^experimental_features:\s*$", text, re.MULTILINE):
+            text = re.sub(
+                r"^experimental_features:\s*$",
+                "experimental_features:\n  msc4186_enabled: true",
+                text,
+                count=1,
+                flags=re.MULTILINE,
+            )
+        else:
+            text += "\nexperimental_features:\n  msc4186_enabled: true\n"
+
+    # 4. Registra gli appservice senza duplicati.
+    if appservice_files:
+        existing_paths: list[str] = []
+        as_block_pattern = re.compile(r"^app_service_config_files:\s*\n((?:[ \t]+-\s*.*\n)*)", re.MULTILINE)
+        match = as_block_pattern.search(text)
+        if match:
+            for item in match.group(1).splitlines():
+                cleaned = item.strip().lstrip("-").strip().strip('"').strip("'")
+                if cleaned:
+                    existing_paths.append(cleaned)
+        combined = list(dict.fromkeys([*existing_paths, *appservice_files]))
+        rendered_block = "app_service_config_files:\n" + "".join(f"  - {p}\n" for p in combined)
+        if match:
+            text = as_block_pattern.sub(rendered_block, text, count=1)
+        elif re.search(r"^#?\s*app_service_config_files:\s*\[\s*\]\s*$", text, re.MULTILINE):
+            text = re.sub(
+                r"^#?\s*app_service_config_files:\s*\[\s*\]\s*$",
+                rendered_block.rstrip(),
+                text,
+                count=1,
+                flags=re.MULTILINE,
+            )
+        else:
+            text += "\n" + rendered_block
+
+    return text
+
+
+def render_custom_bridge_registration(
+    template_text: str,
+    as_token: str | None = None,
+    hs_token: str | None = None,
+) -> str:
+    """Genera registration.yaml per custom-bridge con token casuali."""
+    as_tok = as_token or secrets.token_hex(32)
+    hs_tok = hs_token or secrets.token_hex(32)
+    out = template_text.replace("REPLACE_WITH_RANDOM_AS_TOKEN", as_tok)
+    out = out.replace("REPLACE_WITH_RANDOM_HS_TOKEN", hs_tok)
+    return out
+
+
+def ensure_double_puppet_appservice(appservices_dir: Path, domain: str) -> tuple[str, str]:
+    """Crea (se mancante) doublepuppet.yaml in appservices_dir e restituisce (path_in_container, as_token)."""
+    dp_path = appservices_dir / "doublepuppet.yaml"
+    if dp_path.exists():
+        content = dp_path.read_text(encoding="utf-8")
+        match = re.search(r"^as_token:\s*(\S+)", content, re.MULTILINE)
+        if match:
+            return "/data/appservices/doublepuppet.yaml", match.group(1)
+
+    as_tok = secrets.token_hex(32)
+    hs_tok = secrets.token_hex(32)
+    escaped_domain = re.escape(domain)
+    dp_content = (
+        "id: doublepuppet\n"
+        "url: null\n"
+        f"as_token: {as_tok}\n"
+        f"hs_token: {hs_tok}\n"
+        "sender_localpart: doublepuppet\n"
+        "rate_limited: false\n"
+        "namespaces:\n"
+        "  users:\n"
+        f"    - regex: '@.*:{escaped_domain}'\n"
+        "      exclusive: false\n"
+    )
+    dp_path.write_text(dp_content, encoding="utf-8")
+    return "/data/appservices/doublepuppet.yaml", as_tok
+
+
+def patch_mautrix_config(
+    content: str,
+    domain: str,
+    admin_mxid: str,
+    telegram_api_id: str = "",
+    telegram_api_hash: str = "",
+    double_puppet_token: str = "",
+) -> str:
+    """Configura homeserver interno Docker, permessi, backfill Meta/IG e double puppeting."""
+    text = content
+    text = re.sub(
+        r"(address:\s*)https?://[^\s]+",
+        r"\1http://synapse:8008",
+        text,
+        count=1,
+    )
+    text = re.sub(
+        r"(domain:\s*)[^\s#]+",
+        lambda m: f"{m.group(1)}{domain}",
+        text,
+        count=1,
+    )
+    # Rimuove eventuali wildcard "*" nei permessi sostituendoli con l'utente admin.
+    text = re.sub(
+        r'(["\']?\*["\']?\s*:\s*admin)',
+        f'"{admin_mxid}": admin',
+        text,
+    )
+    # Su mautrix-meta e mautrix-instagram il default batch_count=0 scarica solo la prima pagina di chat.
+    text = re.sub(
+        r"^([ \t]*batch_count:\s*)0\b",
+        r"\1-1",
+        text,
+        flags=re.MULTILINE,
+    )
+    if double_puppet_token and "double_puppet:" in text:
+        dp_entry = f"        {domain}: as_token:{double_puppet_token}"
+        if re.search(rf"^[ \t]*{re.escape(domain)}:\s*as_token:.*$", text, re.MULTILINE):
+            text = re.sub(
+                rf"^([ \t]*{re.escape(domain)}:\s*as_token:).*$",
+                rf"\g<1>{double_puppet_token}",
+                text,
+                count=1,
+                flags=re.MULTILINE,
+            )
+        elif re.search(r"^[ \t]*secrets:\s*\{\s*\}\s*$", text, re.MULTILINE):
+            text = re.sub(
+                r"^([ \t]*secrets:\s*)\{\s*\}\s*$",
+                rf"\1\n{dp_entry}",
+                text,
+                count=1,
+                flags=re.MULTILINE,
+            )
+        elif re.search(r"^[ \t]*secrets:\s*$", text, re.MULTILINE):
+            text = re.sub(
+                r"^([ \t]*secrets:\s*)$",
+                rf"\1\n{dp_entry}",
+                text,
+                count=1,
+                flags=re.MULTILINE,
+            )
+    if telegram_api_id and "api_id:" in text:
+        text = re.sub(r"(api_id:\s*)[^\s#]+", lambda m: f"{m.group(1)}{telegram_api_id}", text, count=1)
+    if telegram_api_hash and "api_hash:" in text:
+        text = re.sub(r"(api_hash:\s*)[^\s#]+", lambda m: f"{m.group(1)}{telegram_api_hash}", text, count=1)
+    return text
+
+
+def detect_tailscale_domain() -> str | None:
+    """Rileva l'hostname MagicDNS del nodo Tailscale locale, se connesso."""
+    ts_bin = shutil.which("tailscale")
+    if not ts_bin:
+        return None
+    try:
+        proc = subprocess.run(
+            [ts_bin, "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        data = json.loads(proc.stdout)
+        dns_name = (data.get("Self") or {}).get("DNSName", "").strip().rstrip(".")
+        return dns_name or None
+    except (OSError, json.JSONDecodeError, subprocess.TimeoutExpired):
+        return None
+
+
+def verify_sliding_sync_payload(raw_json: str) -> bool:
+    """Verifica che /_matrix/client/versions annunci Sliding Sync nativo."""
+    try:
+        payload = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return False
+    unstable = payload.get("unstable_features") or {}
+    return bool(unstable.get("org.matrix.simplified_msc3575"))
+
+
+def run_cmd(
+    args: list[str],
+    cwd: Path = BACKEND_DIR,
+    check: bool = True,
+    capture: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    """Esegue un comando stampando errori chiari in caso di fallimento."""
+    return subprocess.run(
+        args,
+        cwd=str(cwd),
+        text=True,
+        capture_output=capture,
+        check=check,
+    )
+
+
+def compose_base_cmd(profiles: list[str]) -> list[str]:
+    cmd = ["docker", "compose"]
+    for p in profiles:
+        cmd.extend(["--profile", p])
+    return cmd
+
+
+def check_prerequisites() -> None:
+    """Verifica che Docker e Docker Compose v2 siano installati e attivi."""
+    if not shutil.which("docker"):
+        raise SystemExit(
+            "Docker non trovato. Installa Docker Desktop (Windows/Mac) o Docker Engine (Linux) e riprova."
+        )
+    res = run_cmd(["docker", "compose", "version"], check=False, capture=True)
+    if res.returncode != 0:
+        raise SystemExit("Docker Compose v2 non disponibile. Aggiorna Docker e riprova.")
+    info = run_cmd(["docker", "info"], check=False, capture=True)
+    if info.returncode != 0:
+        raise SystemExit(
+            "Il demone Docker non è avviato. Apri Docker Desktop (o avvia il servizio docker) e riprova."
+        )
+
+
+def prompt_interactive(detected_ts_domain: str | None) -> SetupConfig:
+    """Raccolta interattiva essenziale per setup PC di casa/ufficio."""
+    print("\n=== Confluo — Setup Guidato Backend (Docker + Tailscale) ===\n")
+
+    default_domain = detected_ts_domain or ""
+    prompt_label = (
+        f"Hostname Tailscale (es. pc-casa.tail1234.ts.net) [{default_domain}]: "
+        if default_domain
+        else "Hostname Tailscale o dominio del server (es. pc-casa.tail1234.ts.net): "
+    )
+    domain = ""
+    while not domain:
+        entered = input(prompt_label).strip().rstrip(".")
+        domain = entered or default_domain
+        if not domain:
+            print("  Inserisci un hostname valido.")
+
+    admin_user = input("Username admin Matrix [lorenzo]: ").strip() or "lorenzo"
+    admin_password = getpass.getpass("Password admin (lascia vuoto per generarne una sicura): ").strip()
+    if not admin_password:
+        admin_password = secrets.token_urlsafe(16)
+        print("  -> Password admin generata automaticamente.")
+
+    print("\nProfili disponibili:")
+    print("  Messaggistica: whatsapp, telegram, signal, meta, instagram, discord")
+    print("  Extra:         push (notifiche ntfy), ai (bot AI), custom (Subito/Vinted/eBay)")
+    raw_profiles = input("Quali profili vuoi attivare? [whatsapp,telegram,push,custom]: ").strip()
+    if not raw_profiles:
+        profiles = ["whatsapp", "telegram", "push", "custom"]
+    else:
+        profiles = [p.strip().lower() for p in raw_profiles.split(",") if p.strip().lower() in ALL_PROFILES]
+
+    tg_id = ""
+    tg_hash = ""
+    if "telegram" in profiles:
+        print("\nPer Telegram servono api_id e api_hash da https://my.telegram.org (opzionale ora):")
+        tg_id = input("  Telegram api_id (invio per saltare): ").strip()
+        if tg_id:
+            tg_hash = input("  Telegram api_hash: ").strip()
+
+    configure_ts = False
+    if detected_ts_domain:
+        ans = input("\nConfigurare automaticamente `tailscale serve` in HTTPS (porte 443 e 8443)? [S/n]: ").strip().lower()
+        configure_ts = ans in ("", "s", "si", "sì", "y", "yes")
+
+    return SetupConfig(
+        domain=domain,
+        admin_user=admin_user,
+        admin_password=admin_password,
+        profiles=profiles,
+        telegram_api_id=tg_id,
+        telegram_api_hash=tg_hash,
+        configure_tailscale=configure_ts,
+    )
+
+
+def wait_for_synapse(timeout_sec: int = 90) -> bool:
+    """Attende che Synapse risponda su http://127.0.0.1:8008/_matrix/client/versions."""
+    deadline = time.time() + timeout_sec
+    url = "http://127.0.0.1:8008/_matrix/client/versions"
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=3) as resp:
+                if resp.status == 200:
+                    return verify_sliding_sync_payload(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, OSError):
+            time.sleep(2)
+    return False
+
+
+def ensure_matrix_user(username: str, password: str, admin: bool = True) -> None:
+    """Crea un utente Matrix su Synapse (ignora se esiste già)."""
+    cmd = [
+        "docker", "compose", "exec", "-T", "synapse",
+        "register_new_matrix_user", "-c", "/data/homeserver.yaml",
+        "-u", username, "-p", password,
+        "--admin" if admin else "--no-admin",
+        "http://localhost:8008",
+    ]
+    res = run_cmd(cmd, check=False, capture=True)
+    if res.returncode != 0 and "User ID already taken" not in (res.stderr + res.stdout):
+        print(f"  Avviso creazione utente {username}: {(res.stderr or res.stdout).strip()}")
+
+
+def setup_custom_bridge(appservices_dir: Path) -> str | None:
+    """Prepara registration.yaml per custom-bridge e restituisce il path interno a Synapse."""
+    example = BACKEND_DIR / "custom-bridge" / "registration.yaml.example"
+    if not example.exists():
+        return None
+    bridge_dir = BACKEND_DIR / "data" / "bridges" / "custom"
+    bridge_dir.mkdir(parents=True, exist_ok=True)
+    bridge_reg = bridge_dir / "registration.yaml"
+    synapse_reg = appservices_dir / "custom-bridge-registration.yaml"
+
+    if not bridge_reg.exists():
+        rendered = render_custom_bridge_registration(example.read_text(encoding="utf-8"))
+        bridge_reg.write_text(rendered, encoding="utf-8")
+    shutil.copyfile(bridge_reg, synapse_reg)
+    return "/data/appservices/custom-bridge-registration.yaml"
+
+
+def setup_mautrix_bridge(
+    profile: str,
+    domain: str,
+    admin_mxid: str,
+    appservices_dir: Path,
+    telegram_api_id: str = "",
+    telegram_api_hash: str = "",
+    double_puppet_token: str = "",
+) -> str | None:
+    """Inizializza config.yaml e registration.yaml di un bridge Mautrix."""
+    service = MAUTRIX_BRIDGES.get(profile)
+    if not service:
+        return None
+    bridge_dir = BACKEND_DIR / "data" / "bridges" / profile
+    bridge_dir.mkdir(parents=True, exist_ok=True)
+    config_path = bridge_dir / "config.yaml"
+    reg_path = bridge_dir / "registration.yaml"
+
+    if not config_path.exists():
+        run_cmd(["docker", "compose", "--profile", profile, "run", "--rm", service], check=False)
+
+    if config_path.exists():
+        patched = patch_mautrix_config(
+            config_path.read_text(encoding="utf-8"),
+            domain=domain,
+            admin_mxid=admin_mxid,
+            telegram_api_id=telegram_api_id,
+            telegram_api_hash=telegram_api_hash,
+            double_puppet_token=double_puppet_token,
+        )
+        config_path.write_text(patched, encoding="utf-8")
+        if not reg_path.exists():
+            run_cmd(["docker", "compose", "--profile", profile, "run", "--rm", service], check=False)
+
+    if reg_path.exists():
+        target_reg = appservices_dir / f"{profile}-registration.yaml"
+        shutil.copyfile(reg_path, target_reg)
+        return f"/data/appservices/{profile}-registration.yaml"
+    return None
+
+
+def configure_tailscale_serve(has_push: bool, ntfy_port: int) -> bool:
+    """Espone Synapse (443) e ntfy (8443) in HTTPS via Tailscale Serve."""
+    ts_bin = shutil.which("tailscale")
+    if not ts_bin:
+        return False
+    res1 = run_cmd([ts_bin, "serve", "--bg", "8008"], check=False, capture=True)
+    ok = res1.returncode == 0
+    if ok and has_push:
+        res2 = run_cmd([ts_bin, "serve", "--bg", f"--https={ntfy_port}", "8090"], check=False, capture=True)
+        ok = ok and (res2.returncode == 0)
+    return ok
+
+
+def execute_setup(cfg: SetupConfig) -> None:
+    """Esegue l'intero provisioning idempotente dello stack backend."""
+    env_path = BACKEND_DIR / ".env"
+    env_example = BACKEND_DIR / ".env.example"
+    existing_env = parse_env_file(env_path)
+
+    pg_user = existing_env.get("POSTGRES_USER") or "synapse"
+    pg_db = existing_env.get("POSTGRES_DB") or "synapse"
+    pg_pass = existing_env.get("POSTGRES_PASSWORD")
+    if not pg_pass or pg_pass.startswith("change_me"):
+        pg_pass = secrets.token_hex(24)
+
+    admin_mxid = f"@{cfg.admin_user}:{cfg.domain}"
+    ntfy_url = f"https://{cfg.domain}:{cfg.ntfy_port}"
+
+    print("\n[1/5] Scrittura configurazione .env...")
+    write_env_file(
+        env_path,
+        updates={
+            "MATRIX_DOMAIN": cfg.domain,
+            "POSTGRES_USER": pg_user,
+            "POSTGRES_PASSWORD": pg_pass,
+            "POSTGRES_DB": pg_db,
+            "NTFY_BASE_URL": ntfy_url,
+            "ALLOWED_USERS": admin_mxid,
+        },
+        template_path=env_example,
+    )
+
+    synapse_dir = BACKEND_DIR / "data" / "synapse"
+    appservices_dir = synapse_dir / "appservices"
+    appservices_dir.mkdir(parents=True, exist_ok=True)
+    homeserver_yaml = synapse_dir / "homeserver.yaml"
+
+    print("[2/5] Generazione e configurazione Synapse (PostgreSQL + Sliding Sync)...")
+    if not homeserver_yaml.exists():
+        run_cmd(["docker", "compose", "run", "--rm", "synapse", "generate"])
+
+    appservice_paths: list[str] = []
+    if "custom" in cfg.profiles or "subito" in cfg.profiles:
+        custom_reg = setup_custom_bridge(appservices_dir)
+        if custom_reg:
+            appservice_paths.append(custom_reg)
+
+    dp_token = ""
+    if any(p in MAUTRIX_BRIDGES for p in cfg.profiles):
+        dp_reg, dp_token = ensure_double_puppet_appservice(appservices_dir, cfg.domain)
+        appservice_paths.append(dp_reg)
+
+    for prof in cfg.profiles:
+        if prof in MAUTRIX_BRIDGES:
+            reg = setup_mautrix_bridge(
+                profile=prof,
+                domain=cfg.domain,
+                admin_mxid=admin_mxid,
+                appservices_dir=appservices_dir,
+                telegram_api_id=cfg.telegram_api_id,
+                telegram_api_hash=cfg.telegram_api_hash,
+                double_puppet_token=dp_token,
+            )
+            if reg:
+                appservice_paths.append(reg)
+
+    patched_hs = patch_homeserver_yaml(
+        homeserver_yaml.read_text(encoding="utf-8"),
+        postgres_user=pg_user,
+        postgres_password=pg_pass,
+        postgres_db=pg_db,
+        appservice_files=appservice_paths,
+    )
+    homeserver_yaml.write_text(patched_hs, encoding="utf-8")
+
+    print("[3/5] Avvio stack Docker...")
+    up_cmd = compose_base_cmd(cfg.profiles) + ["up", "-d"]
+    if any(p in cfg.profiles for p in ("ai", "custom", "subito")):
+        up_cmd.append("--build")
+    run_cmd(up_cmd)
+
+    print("[4/5] Attesa Synapse e creazione utente...")
+    sliding_ok = wait_for_synapse(timeout_sec=90)
+    ensure_matrix_user(cfg.admin_user, cfg.admin_password, admin=True)
+
+    if "ai" in cfg.profiles:
+        env_now = parse_env_file(env_path)
+        for bot_user, pass_key, _ in AI_BOTS:
+            bot_pass = env_now.get(pass_key, "")
+            if bot_pass:
+                ensure_matrix_user(bot_user, bot_pass, admin=False)
+
+    ts_ok = False
+    if cfg.configure_tailscale:
+        print("[5/5] Configurazione Tailscale Serve (HTTPS)...")
+        ts_ok = configure_tailscale_serve("push" in cfg.profiles, cfg.ntfy_port)
+
+    print("\n=== Setup completato ===")
+    print(f"Sliding Sync nativo (MSC4186): {'OK' if sliding_ok else 'IN ATTESA (verifica log Synapse)'}")
+    print(f"\nDati per accedere dall'app Confluo:")
+    print(f"  Server:   https://{cfg.domain}")
+    print(f"  Username: {cfg.admin_user}")
+    print(f"  Password: {cfg.admin_password}")
+    if "push" in cfg.profiles:
+        print(f"  ntfy URL: {ntfy_url}")
+    if not ts_ok:
+        print("\nPer esporre in HTTPS sulla tua rete Tailscale esegui:")
+        print("  tailscale serve --bg 8008")
+        if "push" in cfg.profiles:
+            print(f"  tailscale serve --bg --https={cfg.ntfy_port} 8090")
+
+
+def run_healthcheck() -> int:
+    """Verifica lo stato locale di Synapse e Sliding Sync."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8008/_matrix/client/versions", timeout=5) as resp:
+            ok = verify_sliding_sync_payload(resp.read().decode("utf-8"))
+            print(f"Synapse: OK | Sliding Sync MSC4186: {'OK' if ok else 'MANCANTE'}")
+            return 0 if ok else 1
+    except (urllib.error.URLError, TimeoutError, OSError) as err:
+        print(f"Synapse non raggiungibile su 127.0.0.1:8008 ({err})")
+        return 1
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Confluo Backend Setup (Linux, Windows, macOS)")
+    parser.add_argument("--domain", help="Hostname Tailscale o dominio (es. pc-casa.tail1234.ts.net)")
+    parser.add_argument("--admin-user", default="lorenzo", help="Username admin Matrix")
+    parser.add_argument("--admin-password", default="", help="Password admin Matrix (vuoto = generata)")
+    parser.add_argument("--profiles", default="", help="Profili separati da virgola (es. whatsapp,push,custom)")
+    parser.add_argument("--telegram-api-id", default="", help="Telegram api_id")
+    parser.add_argument("--telegram-api-hash", default="", help="Telegram api_hash")
+    parser.add_argument("--no-tailscale", action="store_true", help="Non eseguire tailscale serve automaticamente")
+    parser.add_argument("--non-interactive", action="store_true", help="Modalità senza prompt interattivi")
+    parser.add_argument("--check", action="store_true", help="Esegue solo l'healthcheck locale")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+    if args.check:
+        return run_healthcheck()
+
+    check_prerequisites()
+    detected_ts = detect_tailscale_domain()
+
+    if args.non_interactive or args.domain:
+        domain = (args.domain or detected_ts or "").strip().rstrip(".")
+        if not domain:
+            raise SystemExit("Specifica --domain oppure collega Tailscale prima di avviare in modalità non-interattiva.")
+        profiles = (
+            [p.strip().lower() for p in args.profiles.split(",") if p.strip().lower() in ALL_PROFILES]
+            if args.profiles
+            else ["whatsapp", "telegram", "push", "custom"]
+        )
+        password = args.admin_password or secrets.token_urlsafe(16)
+        cfg = SetupConfig(
+            domain=domain,
+            admin_user=args.admin_user,
+            admin_password=password,
+            profiles=profiles,
+            telegram_api_id=args.telegram_api_id,
+            telegram_api_hash=args.telegram_api_hash,
+            configure_tailscale=not args.no_tailscale,
+        )
+    else:
+        cfg = prompt_interactive(detected_ts)
+
+    execute_setup(cfg)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

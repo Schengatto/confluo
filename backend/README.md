@@ -1,8 +1,27 @@
 # Confluo — Guida Self-Hosting Backend
 
-Confluo non usa server centralizzati: ogni utente gestisce il proprio homeserver Matrix e i bridge desiderati.
+Confluo non usa server centralizzati: ogni utente gestisce il proprio homeserver Matrix e i bridge desiderati sul proprio PC di casa o ufficio (Linux, Windows o macOS) tramite **Docker** e **Tailscale**.
 
-## Prerequisiti
+## Setup rapido guidato (consigliato)
+
+Prerequisiti: **Docker** (Docker Desktop su Windows/macOS, Docker Engine su Linux) e **Tailscale** connesso sul PC e sul telefono.
+
+- **Linux / macOS**:
+  ```bash
+  cd backend
+  ./setup.sh
+  ```
+- **Windows**: doppio click su `backend\setup.bat` oppure da terminale:
+  ```cmd
+  cd backend
+  setup.bat
+  ```
+
+Lo script genera `.env` con password e token casuali, configura **Synapse + PostgreSQL + Sliding Sync nativo**, registra i bridge scelti (`whatsapp`, `telegram`, `signal`, `meta`, `instagram`, `discord`, `push`, `ai`, `custom`), crea l'utente admin e ti mostra i comandi/configurazione **Tailscale Serve** per accedere in HTTPS dall'app senza aprire porte sul router.
+
+---
+
+## Setup manuale (avanzato)
 - Un server Linux / VPS con Docker e Docker Compose v2
 - Un dominio con i record DNS verso il server: `example.com` (server name), `matrix.example.com` (Synapse) e, se vuoi le notifiche istantanee, `ntfy.example.com`
 - Un reverse proxy HTTPS (es. Caddy o Nginx)

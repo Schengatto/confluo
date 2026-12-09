@@ -1,0 +1,10 @@
+services:
+  sygnal:
+    image: matrixdotorg/sygnal:latest
+    restart: unless-stopped
+    volumes:
+      - ./config:/config:ro
+    ports:
+      - "127.0.0.1:5000:5000"
+    environment:
+      SYGNAL_CONF: /config/sygnal.yaml

@@ -25,6 +25,7 @@ data class PushSettings(
     /** Gateway con cui il pusher è registrato sul homeserver. */
     val registeredGateway: String = "",
     val pollingIntervalMinutes: Int = 15,
+    val alwaysConnected: Boolean = false,
 )
 
 class SessionStore(private val context: Context) {
@@ -46,6 +47,7 @@ class SessionStore(private val context: Context) {
         private val KEY_DISCONNECTED_BRIDGES = stringSetPreferencesKey("disconnected_bridges")
         private val KEY_MERGED_CHATS_JSON = stringPreferencesKey("merged_chats_json")
         private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        private val KEY_ALWAYS_CONNECTED = booleanPreferencesKey("always_connected")
     }
 
     val pushSettingsFlow: Flow<PushSettings> = context.dataStore.data.map { prefs ->
@@ -54,6 +56,7 @@ class SessionStore(private val context: Context) {
             gatewayUrl = prefs[KEY_GATEWAY_URL] ?: "",
             endpoint = prefs[KEY_UP_ENDPOINT] ?: "",
             registeredGateway = prefs[KEY_REGISTERED_GATEWAY] ?: "",
+            alwaysConnected = prefs[KEY_ALWAYS_CONNECTED] ?: false,
         )
     }
 
@@ -110,6 +113,7 @@ class SessionStore(private val context: Context) {
             prefs.remove(KEY_DISCONNECTED_BRIDGES)
             prefs.remove(KEY_MERGED_CHATS_JSON)
             prefs.remove(KEY_ONBOARDING_COMPLETED)
+            prefs.remove(KEY_ALWAYS_CONNECTED)
         }
     }
 
@@ -181,6 +185,12 @@ class SessionStore(private val context: Context) {
     suspend fun setOnboardingCompleted(completed: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[KEY_ONBOARDING_COMPLETED] = completed
+        }
+    }
+
+    suspend fun setAlwaysConnected(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_ALWAYS_CONNECTED] = enabled
         }
     }
 }

@@ -17,3 +17,5 @@ __pycache__/
 *.pyc
 backend/data/
 backend/.env
+app/google-services.json
+backend/sygnal/config/

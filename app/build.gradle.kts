@@ -7,6 +7,10 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+if (file("google-services.json").exists()) {
+    apply(plugin = libs.plugins.google.services.get().pluginId)
+}
+
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {
@@ -24,6 +28,10 @@ android {
         targetSdk = 36
         versionCode = 3
         versionName = "1.0.2"
+
+        val sygnalUrl = (System.getenv("CONFLUO_SYGNAL_URL") ?: "https://push.farnararo.it/_matrix/push/v1/notify")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "SYGNAL_GATEWAY_URL", "\"$sygnalUrl\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -105,6 +113,7 @@ dependencies {
     implementation("org.rustls:rustls-platform-verifier:0.2.0")
     implementation(libs.coil.compose)
     implementation(libs.unifiedpush.connector)
+    implementation(libs.firebase.messaging)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

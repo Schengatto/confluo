@@ -1,0 +1,26 @@
+http:
+  bind_addresses: ["0.0.0.0"]
+  port: 5000
+  x_forwarded: true
+
+log:
+  setup:
+    version: 1
+    formatters:
+      normal:
+        format: "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+    handlers:
+      console:
+        class: logging.StreamHandler
+        formatter: normal
+    root:
+      handlers: [console]
+      level: INFO
+
+apps:
+  it.farnararo.confluo:
+    type: gcm
+    # Credenziali Firebase Cloud Messaging (HTTP v1) scaricate da Firebase Console ->
+    # Project Settings -> Service accounts -> Generate new private key
+    service_account_file: /config/firebase-service-account.json
+    api_version: v1

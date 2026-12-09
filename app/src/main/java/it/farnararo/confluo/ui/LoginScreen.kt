@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -29,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +63,7 @@ fun LoginScreen(
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
+    var showHelpDialog by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -143,7 +146,9 @@ fun LoginScreen(
                         imeAction = ImeAction.Done,
                     ),
                     keyboardActions = KeyboardActions(
-                        onDone = { if (!isLoggingIn) onLogin(homeserver, username, password) },
+                        onDone = {
+                            if (!isLoggingIn) onLogin(homeserver.trim(), username.trim(), password)
+                        },
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -157,7 +162,7 @@ fun LoginScreen(
                 }
 
                 Button(
-                    onClick = { onLogin(homeserver, username, password) },
+                    onClick = { onLogin(homeserver.trim(), username.trim(), password) },
                     enabled = !isLoggingIn,
                     colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
                     shape = RoundedCornerShape(12.dp),
@@ -175,7 +180,51 @@ fun LoginScreen(
                         Text("Accedi", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                     }
                 }
+
+                TextButton(
+                    onClick = { showHelpDialog = true },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) {
+                    Text(
+                        text = "Serve aiuto per accedere?",
+                        color = ConfluoTextSecondary,
+                        fontSize = 13.sp,
+                    )
+                }
             }
         }
+    }
+
+    if (showHelpDialog) {
+        AlertDialog(
+            onDismissRequest = { showHelpDialog = false },
+            containerColor = ConfluoSurface,
+            title = {
+                Text(
+                    text = "Come accedere a Confluo",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "• Server: inserisci il dominio o l'indirizzo del tuo server (es. chat.tuodominio.it).",
+                        color = ConfluoTextSecondary,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        text = "• Username e Password: usa le credenziali create sul tuo server. Dopo l'accesso potrai collegare WhatsApp, Telegram, social e assistenti AI direttamente dall'app.",
+                        color = ConfluoTextSecondary,
+                        fontSize = 13.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showHelpDialog = false }) {
+                    Text("Ho capito", color = ConfluoPrimary, fontWeight = FontWeight.SemiBold)
+                }
+            },
+        )
     }
 }

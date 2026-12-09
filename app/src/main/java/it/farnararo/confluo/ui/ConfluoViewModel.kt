@@ -27,6 +27,7 @@ import it.farnararo.confluo.model.isMergedRoomId
 import it.farnararo.confluo.model.mergeTimelines
 import it.farnararo.confluo.model.mergedRoomIdFor
 import it.farnararo.confluo.model.resolveOutgoingRoomId
+import it.farnararo.confluo.push.ConfluoSyncService
 import it.farnararo.confluo.push.PushRegistrar
 import it.farnararo.confluo.push.PushSyncWorker
 import kotlinx.coroutines.Dispatchers
@@ -252,6 +253,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             // Notifiche attive ma senza endpoint (es. dopo l'aggiornamento dall'app senza UnifiedPush).
             val push = sessionStore.pushSettings()
             if (restored && push.enabled && push.endpoint.isBlank()) PushRegistrar.register(app)
+            if (restored && push.alwaysConnected) ConfluoSyncService.start(app)
         }
     }
 
@@ -293,6 +295,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             closeRoom()
             PushSyncWorker.cancel(app)
             PushRegistrar.unregister(app)
+            ConfluoSyncService.stop(app)
             _showOnboarding.value = false
             manager.logout()
         }
@@ -702,6 +705,17 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 PushSyncWorker.cancel(app)
                 PushRegistrar.unregister(app)
+            }
+        }
+    }
+
+    fun setAlwaysConnected(enabled: Boolean) {
+        viewModelScope.launch {
+            sessionStore.setAlwaysConnected(enabled)
+            if (enabled) {
+                ConfluoSyncService.start(app)
+            } else {
+                ConfluoSyncService.stop(app)
             }
         }
     }
