@@ -63,6 +63,8 @@ class AppserviceBridge:
         self.allowed_users = allowed_users
         self.hs_token = hs_token
         self.domain = domain
+        self._session_generation: dict[str, int] = {}
+        self._sync_tasks: dict[str, asyncio.Task[int]] = {}
 
     def is_managed_user(self, mxid: str) -> bool:
         lower = mxid.lower()
@@ -228,10 +230,18 @@ class AppserviceBridge:
             return
 
         if lower == "logout":
+            self._session_generation[connector.name] = (
+                self._session_generation.get(connector.name, 0) + 1
+            )
+            active_sync = self._sync_tasks.pop(connector.name, None)
+            if active_sync is not None and not active_sync.done():
+                active_sync.cancel()
             await connector.logout()
             self.store.clear_session(connector.name)
             await self.matrix.send_text(
-                bot_mxid, room_id, f"Sessione {connector.display_name} scollegata."
+                bot_mxid,
+                room_id,
+                f"Successfully logged out ({connector.display_name}).",
             )
             return
 
@@ -262,12 +272,30 @@ class AppserviceBridge:
             "Comando non riconosciuto. Usa `help` per la lista dei comandi.",
         )
 
+    async def _run_sync_task(self, connector: BaseConnector) -> int:
+        prev = self._sync_tasks.get(connector.name)
+        if prev is not None and not prev.done():
+            return await prev
+        task = asyncio.create_task(self.sync_connector(connector))
+        self._sync_tasks[connector.name] = task
+        try:
+            return await task
+        except asyncio.CancelledError:
+            return 0
+        finally:
+            if self._sync_tasks.get(connector.name) is task:
+                self._sync_tasks.pop(connector.name, None)
+
     async def _perform_login(
         self, connector: BaseConnector, room_id: str, credential_input: str
     ) -> None:
         bot_mxid = f"@{connector.bot_localpart}:{self.domain}"
+        login_gen = self._session_generation.get(connector.name, 0)
         try:
             session = await connector.login_with_input(credential_input)
+            if self._session_generation.get(connector.name, 0) != login_gen:
+                await connector.logout()
+                return
             self.store.save_session(connector.name, session)
             st = await connector.status()
             await self.matrix.send_text(
@@ -284,7 +312,7 @@ class AppserviceBridge:
             return
 
         try:
-            await self.sync_connector(connector)
+            await self._run_sync_task(connector)
         except Exception as exc:
             log.exception("Initial sync failed after %s login", connector.name)
             await self.matrix.send_text(
@@ -368,17 +396,24 @@ class AppserviceBridge:
         return room_id
 
     async def sync_connector(self, connector: BaseConnector) -> int:
+        gen = self._session_generation.get(connector.name, 0)
         st = await connector.status()
         if not st.connected:
             return 0
 
         threads, messages = await connector.fetch_updates()
+        if self._session_generation.get(connector.name, 0) != gen:
+            return 0
         thread_map: dict[str, ExternalThread] = {t.id: t for t in threads}
         for thread in threads:
+            if self._session_generation.get(connector.name, 0) != gen:
+                return 0
             await self._ensure_bridged_room(connector, thread)
 
         bridged_count = 0
         for msg in messages:
+            if self._session_generation.get(connector.name, 0) != gen:
+                return bridged_count
             if self.store.is_message_seen(connector.name, msg.id):
                 continue
             if msg.sender.is_self and not connector.bridge_self_messages:
@@ -510,7 +545,7 @@ async def _poll_loop(bridge: AppserviceBridge, interval_s: int) -> None:
     while True:
         for connector in bridge.connectors.values():
             try:
-                await bridge.sync_connector(connector)
+                await bridge._run_sync_task(connector)
             except Exception:
                 log.exception("Polling failed for connector %s", connector.name)
         await asyncio.sleep(interval_s)

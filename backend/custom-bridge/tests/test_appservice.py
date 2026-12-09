@@ -244,3 +244,71 @@ def test_sync_recreates_room_on_403(bridge_env) -> None:
         store.close()
 
     asyncio.run(_run())
+
+
+def test_logout_cancels_in_progress_sync_and_replies_successfully_logged_out(bridge_env) -> None:
+    async def _run() -> None:
+        bridge, store, matrix_transport, _, subito = bridge_env
+        await bridge.initialize()
+
+        await bridge.handle_transaction(
+            [
+                {
+                    "type": "m.room.member",
+                    "room_id": "!mgmt:example.com",
+                    "sender": "@alice:example.com",
+                    "state_key": "@subitobot:example.com",
+                    "content": {"membership": "invite"},
+                }
+            ]
+        )
+
+        sync_started = asyncio.Event()
+        allow_sync_finish = asyncio.Event()
+
+        async def slow_fetch_updates():
+            sync_started.set()
+            await allow_sync_finish.wait()
+            return [], []
+
+        subito.fetch_updates = slow_fetch_updates  # type: ignore[method-assign]
+
+        creds = json.dumps({"api_key": "k1", "token": "jwt1", "user_id": "me_1"})
+        login_task = asyncio.create_task(
+            bridge.handle_transaction(
+                [
+                    {
+                        "type": "m.room.message",
+                        "room_id": "!mgmt:example.com",
+                        "sender": "@alice:example.com",
+                        "content": {"msgtype": "m.text", "body": f"login {creds}"},
+                    }
+                ]
+            )
+        )
+        await sync_started.wait()
+
+        await bridge.handle_transaction(
+            [
+                {
+                    "type": "m.room.message",
+                    "room_id": "!mgmt:example.com",
+                    "sender": "@alice:example.com",
+                    "content": {"msgtype": "m.text", "body": "logout"},
+                }
+            ]
+        )
+        allow_sync_finish.set()
+        await login_task
+
+        assert not store.get_session("subito")
+        sent_texts = [
+            body.get("body", "")
+            for _, path, _, body in matrix_transport.calls
+            if "/send/m.room.message/" in path
+        ]
+        assert any("successfully logged out" in text.lower() for text in sent_texts)
+
+        store.close()
+
+    asyncio.run(_run())

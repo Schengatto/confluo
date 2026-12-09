@@ -274,8 +274,14 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                 _loginError.value = WhiteGloveCopy.humanizeLoginError(err.localizedMessage ?: err.message)
             }
             res.onSuccess {
-                // Nuovo dispositivo: se le notifiche erano attive, registra di nuovo il pusher.
-                if (sessionStore.pushSettings().enabled) PushRegistrar.register(app)
+                val push = sessionStore.pushSettings()
+                if (push.enabled) {
+                    PushRegistrar.register(app)
+                } else if (PushRegistrar.hasInstantPushProvider(app)) {
+                    sessionStore.updatePushSettings(enabled = true, gatewayUrl = push.gatewayUrl)
+                    PushRegistrar.register(app)
+                    PushSyncWorker.schedule(app)
+                }
                 _showOnboarding.value = !sessionStore.isOnboardingCompleted()
             }
             _isLoggingIn.value = false
@@ -679,7 +685,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun hasPushDistributor(): Boolean = PushRegistrar.distributors(app).isNotEmpty()
+    fun hasPushDistributor(): Boolean = PushRegistrar.hasInstantPushProvider(app)
 
     fun savePushSettings(enabled: Boolean, gatewayUrl: String) {
         viewModelScope.launch {

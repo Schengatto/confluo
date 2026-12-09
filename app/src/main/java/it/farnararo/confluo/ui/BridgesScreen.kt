@@ -76,6 +76,7 @@ import it.farnararo.confluo.model.CountryDialCode
 import it.farnararo.confluo.model.PhoneCountryCodes
 import it.farnararo.confluo.ui.components.BridgeCookieWebViewDialog
 import it.farnararo.confluo.ui.components.BridgeCookieWebViewMode
+import it.farnararo.confluo.ui.components.EbayWebViewDialog
 import it.farnararo.confluo.ui.components.SubitoWebViewDialog
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoError
@@ -610,24 +611,6 @@ private fun BridgeWizardDialog(
                                     fontSize = 12.sp,
                                 )
                             }
-                        } else if (network == BridgeNetwork.LINKEDIN) {
-                            Button(
-                                onClick = { onSendCommand("login cookies") },
-                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Accedi con LinkedIn (browser integrato)")
-                            }
-                        } else if (network == BridgeNetwork.MESSENGER) {
-                            Button(
-                                onClick = { onSendCommand("login") },
-                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Accedi con Messenger (browser integrato)")
-                            }
                         } else {
                             Surface(
                                 color = ConfluoError.copy(alpha = 0.12f),
@@ -905,20 +888,33 @@ private fun BridgeWizardDialog(
                                     botLower.contains("json")
                                 )
                         }
-                        val isEmailPrompt = remember(botLower) {
-                            !isCookiePrompt && (
+                        val ebayAuthUrl = remember(network, botText) {
+                            if (network != BridgeNetwork.EBAY) {
+                                null
+                            } else {
+                                Regex("""https://auth(?:\.sandbox)?\.ebay\.com/oauth2/authorize\?\S+""")
+                                    .find(botText)
+                                    ?.value
+                                    ?.trimEnd('.', ',', ';', ')', ']')
+                            }
+                        }
+                        val isEmailPrompt = remember(botLower, ebayAuthUrl) {
+                            !isCookiePrompt && ebayAuthUrl == null && (
                                 botLower.contains("email") ||
                                     botLower.contains("username")
                                 )
                         }
-                        val isPhonePrompt = remember(botText, isCookiePrompt, isEmailPrompt) {
-                            !isCookiePrompt && !isEmailPrompt && PhoneCountryCodes.isPhoneNumberPrompt(botText)
+                        val isPhonePrompt = remember(botText, isCookiePrompt, isEmailPrompt, ebayAuthUrl) {
+                            !isCookiePrompt && !isEmailPrompt && ebayAuthUrl == null &&
+                                PhoneCountryCodes.isPhoneNumberPrompt(botText)
                         }
-                        val isCodePrompt = remember(botText, isCookiePrompt) {
-                            !isCookiePrompt && PhoneCountryCodes.isVerificationCodePrompt(botText)
+                        val isCodePrompt = remember(botText, isCookiePrompt, ebayAuthUrl) {
+                            !isCookiePrompt && ebayAuthUrl == null &&
+                                PhoneCountryCodes.isVerificationCodePrompt(botText)
                         }
-                        val isPasswordPrompt = remember(botText, isCookiePrompt) {
-                            !isCookiePrompt && PhoneCountryCodes.isPasswordPrompt(botText)
+                        val isPasswordPrompt = remember(botText, isCookiePrompt, ebayAuthUrl) {
+                            !isCookiePrompt && ebayAuthUrl == null &&
+                                PhoneCountryCodes.isPasswordPrompt(botText)
                         }
                         val context = LocalContext.current
                         var selectedCountry by remember { mutableStateOf(PhoneCountryCodes.inferDefaultCountry(context)) }
@@ -1015,6 +1011,26 @@ private fun BridgeWizardDialog(
                                         onSendCommand(json)
                                     },
                                     onDismiss = { showCookieWebView = false },
+                                )
+                            }
+                        } else if (network == BridgeNetwork.EBAY && ebayAuthUrl != null) {
+                            var showEbayWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
+                            Button(
+                                onClick = { showEbayWebView = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Apri browser eBay")
+                            }
+                            if (showEbayWebView) {
+                                EbayWebViewDialog(
+                                    authorizeUrl = ebayAuthUrl,
+                                    onCapturedJson = { json ->
+                                        showEbayWebView = false
+                                        onSendCommand("login $json")
+                                    },
+                                    onDismiss = { showEbayWebView = false },
                                 )
                             }
                         } else if (isCookiePrompt && network == BridgeNetwork.SUBITO) {
@@ -1128,7 +1144,8 @@ private fun BridgeWizardDialog(
                         if (
                             !isBrowserFallbackChoice &&
                             messengerFlowOptions.isEmpty() &&
-                            !(isCookiePrompt && (network == BridgeNetwork.LINKEDIN || network == BridgeNetwork.MESSENGER))
+                            !(isCookiePrompt && (network == BridgeNetwork.LINKEDIN || network == BridgeNetwork.MESSENGER)) &&
+                            !(network == BridgeNetwork.EBAY && ebayAuthUrl != null)
                         ) {
                             Button(
                                 onClick = {

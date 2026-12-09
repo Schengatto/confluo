@@ -175,4 +175,65 @@ class BridgeStatusBuilderTest {
         assertTrue(tgAutoJoining.isSyncing)
         assertTrue(tgAutoJoining.summary.contains("Sincronizzazione"))
     }
+
+    @Test
+    fun disconnectedNetworkOverridesOldLoginMessageDuringSync() {
+        val subitoBotRoom = ChatRoomSummary(
+            id = "!subito-room:example.org",
+            displayName = "Subito.it bridge bot",
+            lastMessage = "Successfully logged in as `me_1`.",
+            lastTimestampMs = 4000L,
+            unreadCount = 0,
+            isEncrypted = false,
+            isDirect = true,
+            isPinned = false,
+            isLowPriority = false,
+            network = BridgeNetwork.SUBITO,
+            avatarUrl = null,
+            isBridgeBotRoom = true,
+            memberUserIds = listOf("@alice:example.org", "@subitobot:example.org"),
+            joinedMembersCount = 2,
+        )
+
+        val statuses = buildBridgeStatuses(
+            summaries = listOf(subitoBotRoom),
+            domain = "example.org",
+            readyNetworks = readyNetworks + BridgeNetwork.SUBITO,
+            disconnectedNetworks = setOf(BridgeNetwork.SUBITO),
+        )
+        val subito = statuses.first { it.network == BridgeNetwork.SUBITO }
+        assertFalse(subito.isConnected)
+        assertFalse(subito.isSyncing)
+        assertTrue(subito.summary.contains("Scollegato"))
+    }
+
+    @Test
+    fun italianLogoutMessageMarksBridgeDisconnected() {
+        val subitoBotRoom = ChatRoomSummary(
+            id = "!subito-room:example.org",
+            displayName = "Subito.it bridge bot",
+            lastMessage = "Sessione Subito.it scollegata.",
+            lastTimestampMs = 5000L,
+            unreadCount = 0,
+            isEncrypted = false,
+            isDirect = true,
+            isPinned = false,
+            isLowPriority = false,
+            network = BridgeNetwork.SUBITO,
+            avatarUrl = null,
+            isBridgeBotRoom = true,
+            memberUserIds = listOf("@alice:example.org", "@subitobot:example.org"),
+            joinedMembersCount = 2,
+        )
+
+        val statuses = buildBridgeStatuses(
+            summaries = listOf(subitoBotRoom),
+            domain = "example.org",
+            readyNetworks = readyNetworks + BridgeNetwork.SUBITO,
+        )
+        val subito = statuses.first { it.network == BridgeNetwork.SUBITO }
+        assertFalse(subito.isConnected)
+        assertFalse(subito.isSyncing)
+        assertTrue(subito.summary.contains("Scollegato"))
+    }
 }

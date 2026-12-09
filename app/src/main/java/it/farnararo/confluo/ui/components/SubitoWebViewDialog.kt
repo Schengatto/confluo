@@ -199,6 +199,7 @@ fun SubitoWebViewDialog(
                             val submitted = AtomicBoolean(false)
                             var sawLoginPage = false
                             var homeAutoNavCount = 0
+                            var chatRedirectCount = 0
                             var pendingAutoNav: Runnable? = null
                             val cookieManager = CookieManager.getInstance()
                             cookieManager.setAcceptCookie(true)
@@ -258,6 +259,78 @@ fun SubitoWebViewDialog(
                                 }
                             }
 
+                            fun scheduleAutoNav(delayMs: Long, action: () -> Unit) {
+                                pendingAutoNav?.let { wv.removeCallbacks(it) }
+                                val task = Runnable {
+                                    if (!submitted.get()) action()
+                                }
+                                pendingAutoNav = task
+                                wv.postDelayed(task, delayMs)
+                            }
+
+                            fun handleNavigationUrl(view: WebView, url: String?) {
+                                val lowerUrl = url.orEmpty().lowercase()
+                                val isChatPage = lowerUrl.contains("areariservata.subito.it/chat") ||
+                                    lowerUrl.contains("subito.it/messaggi")
+                                val isAuthOrLoginPage = lowerUrl.contains("areariservata.subito.it/login") ||
+                                    lowerUrl.contains("/login") ||
+                                    lowerUrl.contains("auth.subito.it") ||
+                                    lowerUrl.contains("sso.subito.it") ||
+                                    lowerUrl.contains("signin") ||
+                                    lowerUrl.contains("oauth") ||
+                                    lowerUrl.contains("callback") ||
+                                    lowerUrl.contains("accounts.google") ||
+                                    lowerUrl.contains("appleid.apple")
+                                val isHomePage = lowerUrl == "https://www.subito.it/" ||
+                                    lowerUrl == "https://www.subito.it" ||
+                                    lowerUrl.startsWith("https://www.subito.it/?")
+                                val isSubitoLandingAfterLogin = sawLoginPage &&
+                                    lowerUrl.contains("subito.it") &&
+                                    !isChatPage &&
+                                    !isAuthOrLoginPage
+
+                                when {
+                                    isChatPage -> {
+                                        statusHint = "Lettura sessione chat Subito.it..."
+                                    }
+                                    isAuthOrLoginPage -> {
+                                        sawLoginPage = true
+                                        statusHint = "Accedi al tuo account Subito.it"
+                                    }
+                                    isSubitoLandingAfterLogin && !submitted.get() && chatRedirectCount < 3 -> {
+                                        chatRedirectCount += 1
+                                        statusHint = "Apertura chat Subito.it..."
+                                        scheduleAutoNav(500L) {
+                                            view.loadUrl(SUBITO_CHAT_URL)
+                                        }
+                                    }
+                                    isHomePage && !submitted.get() && homeAutoNavCount < 3 -> {
+                                        homeAutoNavCount += 1
+                                        statusHint = "Apertura accesso Subito.it..."
+                                        scheduleAutoNav(1000L) {
+                                            view.evaluateJavascript(
+                                                """
+                                                (function() {
+                                                  var loginLink = document.querySelector('a[href*="areariservata.subito.it/login"], a[href*="/login"]');
+                                                  if (loginLink) { loginLink.click(); return; }
+                                                  var candidates = document.querySelectorAll('a, button');
+                                                  for (var i = 0; i < candidates.length; i++) {
+                                                    var t = (candidates[i].innerText || '').trim().toLowerCase();
+                                                    if (t === 'accedi' || t === 'accedi o registrati') {
+                                                      candidates[i].click();
+                                                      return;
+                                                    }
+                                                  }
+                                                  window.location.href = '$SUBITO_CHAT_URL';
+                                                })();
+                                                """.trimIndent(),
+                                                null,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             wv = WebView(ctx).apply {
                                 layoutParams = ViewGroup.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -288,62 +361,16 @@ fun SubitoWebViewDialog(
                                         super.onPageFinished(view, url)
                                         isLoading = false
                                         view.evaluateJavascript(SUBITO_CAPTURE_JS, null)
-                                        val lowerUrl = url.orEmpty().lowercase()
-                                        val isChatPage = lowerUrl.contains("areariservata.subito.it/chat") ||
-                                            lowerUrl.contains("subito.it/messaggi")
-                                        val isLoginPage = lowerUrl.contains("areariservata.subito.it/login") ||
-                                            lowerUrl.contains("/login") ||
-                                            lowerUrl.contains("auth.subito.it") ||
-                                            lowerUrl.contains("signin")
-                                        val isHomePage = lowerUrl == "https://www.subito.it/" ||
-                                            lowerUrl == "https://www.subito.it" ||
-                                            lowerUrl.startsWith("https://www.subito.it/?")
+                                        handleNavigationUrl(view, url)
+                                    }
 
-                                        when {
-                                            isChatPage -> {
-                                                statusHint = "Lettura sessione chat Subito.it..."
-                                            }
-                                            isLoginPage -> {
-                                                sawLoginPage = true
-                                                statusHint = "Accedi al tuo account Subito.it"
-                                            }
-                                            isHomePage && !submitted.get() && homeAutoNavCount < 3 -> {
-                                                homeAutoNavCount += 1
-                                                val shouldGoToChat = sawLoginPage
-                                                statusHint = if (shouldGoToChat) {
-                                                    "Apertura chat Subito.it..."
-                                                } else {
-                                                    "Apertura accesso Subito.it..."
-                                                }
-                                                val task = Runnable {
-                                                    if (submitted.get()) return@Runnable
-                                                    if (shouldGoToChat) {
-                                                        view.loadUrl(SUBITO_CHAT_URL)
-                                                    } else {
-                                                        view.evaluateJavascript(
-                                                            """
-                                                            (function() {
-                                                              var loginLink = document.querySelector('a[href*="areariservata.subito.it/login"], a[href*="/login"]');
-                                                              if (loginLink) { loginLink.click(); return; }
-                                                              var candidates = document.querySelectorAll('a, button');
-                                                              for (var i = 0; i < candidates.length; i++) {
-                                                                var t = (candidates[i].innerText || '').trim().toLowerCase();
-                                                                if (t === 'accedi' || t === 'accedi o registrati') {
-                                                                  candidates[i].click();
-                                                                  return;
-                                                                }
-                                                              }
-                                                              window.location.href = '$SUBITO_CHAT_URL';
-                                                            })();
-                                                            """.trimIndent(),
-                                                            null,
-                                                        )
-                                                    }
-                                                }
-                                                pendingAutoNav = task
-                                                view.postDelayed(task, 1000L)
-                                            }
-                                        }
+                                    override fun doUpdateVisitedHistory(
+                                        view: WebView,
+                                        url: String?,
+                                        isReload: Boolean,
+                                    ) {
+                                        super.doUpdateVisitedHistory(view, url, isReload)
+                                        handleNavigationUrl(view, url)
                                     }
 
                                     override fun shouldInterceptRequest(
