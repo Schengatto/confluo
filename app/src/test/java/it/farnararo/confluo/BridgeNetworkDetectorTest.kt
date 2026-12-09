@@ -70,6 +70,10 @@ class BridgeNetworkDetectorTest {
             BridgeNetworkDetector.detectNetwork("Reddit", null, null, listOf("@reddit_abc:example.org")),
         )
         assertEquals(
+            BridgeNetwork.SUBITO,
+            BridgeNetworkDetector.detectNetwork("Marco — Bicicletta", null, null, listOf("@subito_buyer_42:example.org")),
+        )
+        assertEquals(
             BridgeNetwork.CLAUDE,
             BridgeNetworkDetector.detectNetwork("Claude", null, null, listOf("@claudebot:example.org")),
         )
@@ -112,6 +116,18 @@ class BridgeNetworkDetectorTest {
             BridgeNetworkDetector.isBridgeBotRoom(
                 displayName = "Claude Duet",
                 memberUserIds = listOf("@alice:example.org", "@claudebot:example.org"),
+            ),
+        )
+        assertTrue(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "Subito.it",
+                memberUserIds = listOf("@alice:example.org", "@subitobot:example.org"),
+            ),
+        )
+        assertFalse(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "Marco — Bicicletta",
+                memberUserIds = listOf("@alice:example.org", "@subito_buyer_42:example.org"),
             ),
         )
         assertTrue(

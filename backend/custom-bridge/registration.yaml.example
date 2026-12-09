@@ -1,0 +1,19 @@
+# Synapse Application Service registration for custom-bridge (e.g., Subito.it)
+# Copy to ./data/bridges/custom/registration.yaml, replace tokens, and add to
+# ./data/synapse/homeserver.yaml under `app_service_config_files`.
+
+id: confluo-custom-bridge
+url: http://custom-bridge:29340
+as_token: REPLACE_WITH_RANDOM_AS_TOKEN
+hs_token: REPLACE_WITH_RANDOM_HS_TOKEN
+sender_localpart: custombridgebot
+rate_limited: false
+
+namespaces:
+  users:
+    - exclusive: true
+      regex: "@subitobot:.*"
+    - exclusive: true
+      regex: "@subito_.*:.*"
+  aliases: []
+  rooms: []

@@ -67,7 +67,7 @@ Avvia solo i bridge che ti servono usando i profili Docker Compose:
 ```bash
 docker compose --profile whatsapp --profile telegram up -d
 ```
-Profili disponibili: `whatsapp`, `telegram`, `signal`, `meta`, `discord`, `push` (ntfy), `ai` (bot AI).
+Profili disponibili: `whatsapp`, `telegram`, `signal`, `meta`, `discord`, `push` (ntfy), `ai` (bot AI), `subito` / `custom` (bridge custom es. Subito.it).
 
 Per ogni bridge:
 1. Avvialo una prima volta per generare `./data/bridges/<rete>/config.yaml`.
@@ -110,3 +110,15 @@ docker compose --profile ai up -d --build
 ```
 
 Da Confluo apri **Aggiungi Account & Bridge → Assistenti AI → Connetti**: il bot accetta l'invito e risponde. `!reset` azzera la conversazione. La cronologia sta in memoria e si perde al riavvio del servizio. Le stanze cifrate non sono supportate: Confluo crea le DM con i bot senza cifratura.
+
+## 7. Bridge custom (es. Subito.it, profilo `subito` / `custom`)
+Il servizio [`custom-bridge`](custom-bridge/) implementa un Application Service Matrix per portali senza bridge Mautrix ufficiale (a partire da `@subitobot` e `@subito_<id>`).
+
+1. Copia [`custom-bridge/registration.yaml.example`](custom-bridge/registration.yaml.example) in `./data/bridges/custom/registration.yaml` e in `./data/synapse/custom-bridge-registration.yaml`, sostituendo `as_token` e `hs_token` con token casuali.
+2. Aggiungi `- /data/custom-bridge-registration.yaml` sotto `app_service_config_files` in `./data/synapse/homeserver.yaml`.
+3. Imposta `ALLOWED_USERS` in `.env` e avvia:
+   ```bash
+   docker compose --profile subito up -d --build
+   docker compose restart synapse
+   ```
+4. Vedi [`custom-bridge/README.md`](custom-bridge/README.md) per i dettagli su login Stream Chat / cookie e su come aggiungere nuovi portali.

@@ -671,6 +671,7 @@ class MatrixClientManager(
         BridgeNetwork.DISCORD,
         BridgeNetwork.SLACK,
         BridgeNetwork.LINKEDIN,
+        BridgeNetwork.SUBITO,
         BridgeNetwork.MUSE,
     )
 

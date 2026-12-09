@@ -6,6 +6,7 @@ import org.matrix.rustcomponents.sdk.MediaSource
 enum class BridgeCategory(val label: String) {
     MESSAGING("Messaggistica"),
     SOCIAL("Social"),
+    MARKETPLACE("Marketplace"),
     AI("Assistenti AI"),
     MATRIX("Matrix"),
 }
@@ -172,6 +173,14 @@ enum class BridgeNetwork(
         category = BridgeCategory.MESSAGING,
         botLocalpartPrefixes = listOf("groupmebot"),
         userIdMarkers = listOf("@groupme_", "groupmebot", "groupme"),
+    ),
+    SUBITO(
+        displayName = "Subito.it",
+        shortLabel = "SB",
+        badgeColor = Color(0xFFF9423A),
+        category = BridgeCategory.MARKETPLACE,
+        botLocalpartPrefixes = listOf("subitobot"),
+        userIdMarkers = listOf("@subito_", "subitobot", "subito"),
     ),
     CLAUDE(
         displayName = "Claude Duet",

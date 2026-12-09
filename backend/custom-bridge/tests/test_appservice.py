@@ -1,0 +1,210 @@
+"""Tests for custom-bridge Matrix Appservice and Subito.it connector."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import httpx
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+from appservice import AppserviceBridge, create_web_app
+from connectors.subito import SubitoConnector
+from matrix_api import MatrixAppserviceClient
+from store import BridgeStore
+
+
+class FakeMatrixTransport(httpx.AsyncBaseTransport):
+    """Records Matrix Client-Server API calls made by the appservice."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict[str, str], Any]] = []
+        self._room_seq = 0
+        self._event_seq = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else {}
+        params = dict(request.url.params)
+        self.calls.append((request.method, request.url.path, params, body))
+
+        if request.url.path == "/_matrix/client/v3/createRoom":
+            self._room_seq += 1
+            return httpx.Response(200, json={"room_id": f"!room{self._room_seq}:example.com"})
+        if "/send/m.room.message/" in request.url.path:
+            self._event_seq += 1
+            return httpx.Response(200, json={"event_id": f"$evt{self._event_seq}"})
+        return httpx.Response(200, json={})
+
+
+class FakeStreamTransport(httpx.AsyncBaseTransport):
+    """Simulates Stream Chat REST responses for Subito.it."""
+
+    def __init__(self) -> None:
+        self.sent_messages: list[tuple[str, dict[str, Any]]] = []
+        self.channels_payload: dict[str, Any] = {
+            "channels": [
+                {
+                    "channel": {
+                        "cid": "messaging:subito-thread-1",
+                        "ad": {
+                            "subject": "Bicicletta gravel",
+                            "url": "https://www.subito.it/biciclette/gravel-123.htm",
+                        },
+                    },
+                    "members": [
+                        {"user": {"id": "me_1", "name": "Lorenzo"}},
+                        {"user": {"id": "buyer_42", "name": "Marco"}},
+                    ],
+                    "messages": [
+                        {
+                            "id": "ext-msg-1",
+                            "text": "Ciao, e' ancora disponibile?",
+                            "created_at": "2026-12-09T10:00:00Z",
+                            "user": {"id": "buyer_42", "name": "Marco"},
+                        }
+                    ],
+                }
+            ]
+        }
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/channels":
+            return httpx.Response(200, json=self.channels_payload)
+        if request.url.path.endswith("/message"):
+            body = json.loads(request.content.decode("utf-8"))
+            self.sent_messages.append((request.url.path, body))
+            return httpx.Response(200, json={"message": {"id": "ext-out-1"}})
+        return httpx.Response(404, json={"error": "not found"})
+
+
+@pytest.fixture
+def bridge_env(tmp_path):
+    store = BridgeStore(tmp_path / "bridge.db")
+    matrix_transport = FakeMatrixTransport()
+    matrix_http = httpx.AsyncClient(transport=matrix_transport)
+    matrix = MatrixAppserviceClient(
+        "http://synapse:8008", "as-secret", "example.com", http_client=matrix_http
+    )
+
+    stream_transport = FakeStreamTransport()
+    stream_http = httpx.AsyncClient(transport=stream_transport)
+    subito = SubitoConnector(
+        stream_base_url="https://chat.stream-io-api.com",
+        http_client=stream_http,
+    )
+
+    bridge = AppserviceBridge(
+        matrix=matrix,
+        store=store,
+        connectors=[subito],
+        allowed_users={"@alice:example.com"},
+        hs_token="hs-secret",
+        domain="example.com",
+    )
+    return bridge, store, matrix_transport, stream_transport, subito
+
+
+def test_http_auth_and_user_query(bridge_env):
+    async def _run():
+        bridge, store, _, _, _ = bridge_env
+        app = create_web_app(bridge)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.put("/_matrix/app/v1/transactions/1", json={"events": []})
+            assert resp.status == 403
+
+            resp = await client.put(
+                "/_matrix/app/v1/transactions/1",
+                headers={"Authorization": "Bearer hs-secret"},
+                json={"events": []},
+            )
+            assert resp.status == 200
+
+            resp = await client.get(
+                "/_matrix/app/v1/users/@subito_42:example.com",
+                headers={"Authorization": "Bearer hs-secret"},
+            )
+            assert resp.status == 200
+
+            resp = await client.get(
+                "/_matrix/app/v1/users/@other:example.com",
+                headers={"Authorization": "Bearer hs-secret"},
+            )
+            assert resp.status == 404
+        store.close()
+
+    asyncio.run(_run())
+
+
+def test_bot_invite_login_and_inbound_outbound_bridging(bridge_env):
+    async def _run():
+        bridge, store, matrix_transport, stream_transport, _ = bridge_env
+        await bridge.initialize()
+
+        # 1. User invites @subitobot:example.com to management room
+        await bridge.handle_transaction(
+            [
+                {
+                    "type": "m.room.member",
+                    "room_id": "!mgmt:example.com",
+                    "sender": "@alice:example.com",
+                    "state_key": "@subitobot:example.com",
+                    "content": {"membership": "invite"},
+                }
+            ]
+        )
+        assert store.get_management_room("subito", "@alice:example.com") == "!mgmt:example.com"
+
+        # 2. User sends login JSON in management room -> triggers sync & bridges inbound message
+        creds = json.dumps({"api_key": "k1", "token": "jwt1", "user_id": "me_1"})
+        await bridge.handle_transaction(
+            [
+                {
+                    "type": "m.room.message",
+                    "room_id": "!mgmt:example.com",
+                    "sender": "@alice:example.com",
+                    "content": {"msgtype": "m.text", "body": f"login {creds}"},
+                }
+            ]
+        )
+
+        bridged_room = store.get_matrix_room("subito", "messaging:subito-thread-1")
+        assert bridged_room == "!room1:example.com"
+
+        sent_texts = [
+            (params.get("user_id"), body.get("body"))
+            for method, path, params, body in matrix_transport.calls
+            if "/send/m.room.message/" in path
+        ]
+        assert ("@subito_buyer_42:example.com", "Ciao, e' ancora disponibile?") in sent_texts
+
+        # 3. Re-syncing must not duplicate already-seen inbound message
+        count_before = len(sent_texts)
+        new_count = await bridge.sync_connector(bridge.connectors["subito"])
+        assert new_count == 0
+        sent_texts_after = [
+            1 for _, path, _, _ in matrix_transport.calls if "/send/m.room.message/" in path
+        ]
+        assert len(sent_texts_after) == count_before
+
+        # 4. User replies in the bridged Matrix room -> forwarded to Stream Chat
+        await bridge.handle_transaction(
+            [
+                {
+                    "type": "m.room.message",
+                    "room_id": bridged_room,
+                    "sender": "@alice:example.com",
+                    "content": {"msgtype": "m.text", "body": "Si, ancora disponibile!"},
+                }
+            ]
+        )
+        assert len(stream_transport.sent_messages) == 1
+        path, payload = stream_transport.sent_messages[0]
+        assert path == "/channels/messaging/subito-thread-1/message"
+        assert payload == {"message": {"text": "Si, ancora disponibile!"}}
+        assert store.is_message_seen("subito", "ext-out-1")
+
+        store.close()
+
+    asyncio.run(_run())

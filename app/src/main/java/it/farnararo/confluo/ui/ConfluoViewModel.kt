@@ -620,6 +620,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         BridgeNetwork.DISCORD -> "!discord"
         BridgeNetwork.SLACK -> "!slack"
         BridgeNetwork.LINKEDIN -> "!linkedin"
+        BridgeNetwork.SUBITO -> "!subito"
         else -> null
     }
 

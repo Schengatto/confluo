@@ -110,7 +110,12 @@ fun BridgesScreen(
         }
     }
     val grouped = remember(filtered) {
-        val order = listOf(BridgeCategory.MESSAGING, BridgeCategory.SOCIAL, BridgeCategory.AI)
+        val order = listOf(
+            BridgeCategory.MESSAGING,
+            BridgeCategory.SOCIAL,
+            BridgeCategory.MARKETPLACE,
+            BridgeCategory.AI,
+        )
         order.mapNotNull { cat ->
             val list = filtered
                 .filter { it.network.category == cat }

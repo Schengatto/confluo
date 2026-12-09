@@ -129,3 +129,22 @@ services:
       BOT_STATE_DIR: /data
     volumes:
       - ./data/ai-bot:/data
+
+  # --- Optional Custom Chat Bridges (enable via --profile subito or --profile custom) ---
+  # Matrix Application Service per portali senza bridge Mautrix (es. Subito.it).
+  # Richiede ./data/bridges/custom/registration.yaml registrato in synapse/homeserver.yaml.
+
+  custom-bridge:
+    build: ./custom-bridge
+    profiles: ["subito", "custom"]
+    restart: unless-stopped
+    depends_on:
+      - synapse
+    env_file: .env
+    environment:
+      MATRIX_HOMESERVER: http://synapse:8008
+      BRIDGE_DATA_DIR: /data
+      REGISTRATION_PATH: /data/registration.yaml
+      AS_LISTEN_PORT: "29340"
+    volumes:
+      - ./data/bridges/custom:/data
