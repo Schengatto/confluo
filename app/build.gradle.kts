@@ -17,6 +17,9 @@ val keystoreProperties = Properties().apply {
         keystorePropertiesFile.inputStream().use { load(it) }
     }
 }
+val releaseStorePath: String? = keystoreProperties.getProperty("storeFile")
+    ?: System.getenv("KEYSTORE_PATH")
+val hasReleaseSigning = !releaseStorePath.isNullOrBlank()
 
 android {
     namespace = "it.farnararo.confluo"
@@ -38,10 +41,8 @@ android {
 
     signingConfigs {
         create("release") {
-            val storePath = keystoreProperties.getProperty("storeFile")
-                ?: System.getenv("KEYSTORE_PATH")
-            if (!storePath.isNullOrBlank()) {
-                storeFile = file(storePath)
+            if (hasReleaseSigning) {
+                storeFile = file(releaseStorePath!!)
                 storePassword = keystoreProperties.getProperty("storePassword")
                     ?: System.getenv("KEYSTORE_PASSWORD")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
@@ -56,7 +57,6 @@ android {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
-            val hasReleaseSigning = signingConfigs.getByName("release").storeFile != null
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -92,6 +92,23 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+}
+
+// Without a keystore a release build would silently produce an unsigned (uninstallable) APK.
+// Fail only when release packaging actually runs, so debug builds and CI keep working.
+val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
+    val signingConfigured = hasReleaseSigning
+    doLast {
+        if (!signingConfigured) {
+            throw GradleException(
+                "Release signing is not configured: add keystore.properties (storeFile, storePassword, " +
+                    "keyAlias, keyPassword) or set KEYSTORE_PATH, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD.",
+            )
+        }
+    }
+}
+tasks.matching { it.name == "packageRelease" || it.name == "packageReleaseBundle" }.configureEach {
+    dependsOn(verifyReleaseSigning)
 }
 
 dependencies {
