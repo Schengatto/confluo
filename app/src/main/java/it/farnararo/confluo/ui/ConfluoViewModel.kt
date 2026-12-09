@@ -170,6 +170,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             rooms = rooms,
             existingGroups = payload.groups,
             dismissedKeys = payload.dismissedSuggestionKeys.toSet(),
+            deviceContacts = manager.deviceContacts,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -281,6 +282,13 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             PushSyncWorker.cancel(app)
             PushRegistrar.unregister(app)
             manager.logout()
+        }
+    }
+
+    fun clearCacheAndResync(onResult: (Result<Unit>) -> Unit) {
+        viewModelScope.launch {
+            closeRoom()
+            onResult(manager.clearCacheAndResync())
         }
     }
 
@@ -964,7 +972,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                     bodyLower.contains("don't have any logins") ||
                     bodyLower.contains("have no logins") ||
                     bodyLower.contains("deleted login") ||
-                    bodyLower.contains("removed login")
+                    bodyLower.contains("removed login") ||
+                    bodyLower.contains("scollegata") ||
+                    bodyLower.contains("scollegato") ||
+                    bodyLower.contains("non connesso")
                 ))
         if (isLogoutConfirmed) {
             val network = state.bridge.network

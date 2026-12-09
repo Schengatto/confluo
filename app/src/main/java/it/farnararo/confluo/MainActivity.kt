@@ -193,6 +193,7 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
     val verificationState by vm.verificationState.collectAsState()
     val pushSettings by vm.pushSettings.collectAsState()
     val showBridgeBots by vm.showBridgeBots.collectAsState()
+    val autoMergeEnabled by vm.autoMergeEnabled.collectAsState()
     val userSearchResults by vm.userSearchResults.collectAsState()
 
     fun navigateToRoom(roomId: String) {
@@ -233,7 +234,7 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 onOpenBridges = { navController.navigate("bridges") },
                 onOpenSettings = { navController.navigate("settings") },
                 onMergeRooms = { roomIds, customName, defaultRoomId ->
-                    vm.mergeRooms(roomIds, customName, defaultRoomId, ::navigateToRoom)
+                    vm.mergeRooms(roomIds, customName, defaultRoomId)
                 },
                 onUpdateMergedGroup = vm::updateMergedGroup,
                 onUnmergeGroup = { gid -> vm.unmergeGroup(gid) },
@@ -326,8 +327,11 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 onRefreshContacts = vm::refreshContacts,
                 showBridgeBots = showBridgeBots,
                 onToggleShowBridgeBots = vm::toggleShowBridgeBots,
+                autoMergeEnabled = autoMergeEnabled,
+                onToggleAutoMerge = vm::setAutoMergeEnabled,
                 onRecoverEncryption = vm::recoverEncryption,
                 onSavePushSettings = vm::savePushSettings,
+                onClearCacheAndResync = vm::clearCacheAndResync,
                 onLogout = vm::logout,
                 onBack = { navController.popBackStack() },
             )

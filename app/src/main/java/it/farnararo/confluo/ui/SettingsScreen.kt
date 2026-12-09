@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -15,9 +16,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -60,8 +63,11 @@ fun SettingsScreen(
     onRefreshContacts: () -> Unit = {},
     showBridgeBots: Boolean,
     onToggleShowBridgeBots: () -> Unit,
+    autoMergeEnabled: Boolean = true,
+    onToggleAutoMerge: (Boolean) -> Unit = {},
     onRecoverEncryption: (String, (Result<Unit>) -> Unit) -> Unit,
     onSavePushSettings: (enabled: Boolean, gatewayUrl: String) -> Unit,
+    onClearCacheAndResync: ((Result<Unit>) -> Unit) -> Unit = {},
     onLogout: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -70,6 +76,8 @@ fun SettingsScreen(
     var recoveryKey by remember { mutableStateOf("") }
     var recoveryFeedback by remember { mutableStateOf<String?>(null) }
     var showAdvanced by remember { mutableStateOf(false) }
+    var cacheResetBusy by remember { mutableStateOf(false) }
+    var cacheResetStatus by remember { mutableStateOf<String?>(null) }
 
     val humanSyncStatus = when (syncStatus) {
         SyncStatus.RUNNING -> "Connesso"
@@ -285,6 +293,29 @@ fun SettingsScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-merge contatti", color = ConfluoTextPrimary, fontSize = 15.sp)
+                            Text(
+                                "Unisci automaticamente le chat 1-a-1 di reti diverse con lo stesso numero di telefono o nome completo",
+                                color = ConfluoTextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        Switch(checked = autoMergeEnabled, onCheckedChange = onToggleAutoMerge)
+                    }
+                }
+
+                Surface(
+                    color = ConfluoSurfaceElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -315,6 +346,46 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(10.dp),
                         ) {
                             Text("Salva gateway")
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            "Cache locale Matrix",
+                            color = ConfluoTextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "Svuota la cache locale e forza una risincronizzazione completa dal server senza uscire dall'account.",
+                            color = ConfluoTextSecondary,
+                            fontSize = 12.sp,
+                        )
+                        OutlinedButton(
+                            enabled = !cacheResetBusy,
+                            onClick = {
+                                cacheResetBusy = true
+                                cacheResetStatus = null
+                                onClearCacheAndResync { res ->
+                                    cacheResetBusy = false
+                                    cacheResetStatus = res.fold(
+                                        onSuccess = { "Cache svuotata, risincronizzazione avviata." },
+                                        onFailure = { err -> err.message ?: "Errore durante il reset cache" },
+                                    )
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            if (cacheResetBusy) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                            }
+                            Text("Svuota cache e risincronizza")
+                        }
+                        cacheResetStatus?.let { msg ->
+                            Text(msg, color = ConfluoTextSecondary, fontSize = 12.sp)
                         }
                     }
                 }
