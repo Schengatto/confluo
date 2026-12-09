@@ -44,6 +44,7 @@ class SubitoConnector(BaseConnector):
     display_name = "Subito.it"
     bot_localpart = "subitobot"
     ghost_prefix = "subito_"
+    bridge_self_messages = True
     login_help = (
         "Invia le credenziali Subito.it con uno di questi formati:\n"
         "- `login {\"api_key\": \"...\", \"token\": \"<jwt>\", \"user_id\": \"...\"}`\n"

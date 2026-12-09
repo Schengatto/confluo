@@ -381,7 +381,7 @@ class AppserviceBridge:
         for msg in messages:
             if self.store.is_message_seen(connector.name, msg.id):
                 continue
-            if msg.sender.is_self:
+            if msg.sender.is_self and not connector.bridge_self_messages:
                 self.store.mark_message_seen(connector.name, msg.id)
                 continue
 

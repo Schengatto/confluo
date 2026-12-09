@@ -18,7 +18,7 @@ import it.farnararo.confluo.model.SendStatus
 import it.farnararo.confluo.model.SyncStatus
 import it.farnararo.confluo.model.UserSearchHit
 import it.farnararo.confluo.model.applyAutoMerge
-import it.farnararo.confluo.model.extractAutoMergePhoneKeyForRooms
+import it.farnararo.confluo.model.extractAutoMergeKeysForRooms
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -126,6 +126,9 @@ class MatrixClientManager(
     private val clientMutex = Mutex()
     private val contactNameResolver = ContactNameResolver(context)
     private val roomCacheStore = RoomCacheStore(context)
+
+    val deviceContacts: List<it.farnararo.confluo.model.DeviceContact>
+        get() = contactNameResolver.getDeviceContacts()
 
     fun refreshContacts() {
         contactNameResolver.clearCache()
@@ -819,7 +822,10 @@ class MatrixClientManager(
                     }
                 }
                 val filtered = collected.filterTo(mutableSetOf()) { uid ->
-                    uid != currentUserId && !BridgeNetworkDetector.isBridgeBotUserId(uid, domain)
+                    val localpart = uid.removePrefix("@").substringBefore(":").lowercase()
+                    uid != currentUserId &&
+                        !BridgeNetworkDetector.isBridgeBotUserId(uid, domain) &&
+                        localpart != "subito_subito"
                 }
                 if (fetchedFromServer || collected.size >= joinedCount) {
                     dmRoomNonBotMembersCache[roomId] = joinedCount to filtered
@@ -1034,12 +1040,11 @@ class MatrixClientManager(
         val updatedGroups = current.groups.filterNot { it.id == groupId }
         val roomsById = _rooms.value.associateBy { it.id }
         val memberRooms = targetGroup.roomIds.mapNotNull { roomsById[it] }
-        val autoKey = targetGroup.autoMergeKey ?: extractAutoMergePhoneKeyForRooms(memberRooms)
-        val updatedExcluded = if (autoKey != null && autoKey !in current.excludedAutoMergeKeys) {
-            current.excludedAutoMergeKeys + autoKey
-        } else {
-            current.excludedAutoMergeKeys
-        }
+        val keysToExclude = buildList {
+            targetGroup.autoMergeKey?.let { add(it) }
+            addAll(extractAutoMergeKeysForRooms(memberRooms))
+        }.distinct()
+        val updatedExcluded = (current.excludedAutoMergeKeys + keysToExclude).distinct()
         persistMergedPayload(
             current.copy(
                 groups = updatedGroups,
@@ -1062,7 +1067,17 @@ class MatrixClientManager(
 
     private suspend fun runAutoMergeIfEnabled(rooms: List<ChatRoomSummary>) {
         val current = _mergedPayload.value
-        val next = applyAutoMerge(rooms, current, System.currentTimeMillis()) ?: return
+        val next = applyAutoMerge(
+            rooms = rooms,
+            payload = current,
+            nowMs = System.currentTimeMillis(),
+            deviceContacts = contactNameResolver.getDeviceContacts(),
+        ) ?: return
+        val addedCount = next.groups.size - current.groups.size
+        Log.d(
+            "ConfluoMerge",
+            "Auto-merge applied: totalGroups=${next.groups.size}, newGroups=$addedCount, eligibleRooms=${rooms.count { !it.isBridgeBotRoom && it.isDirect }}",
+        )
         persistMergedPayload(next)
     }
 

@@ -64,6 +64,7 @@ class BaseConnector(ABC):
     display_name: str
     bot_localpart: str
     ghost_prefix: str
+    bridge_self_messages: bool = False
     login_help: str
 
     @abstractmethod
