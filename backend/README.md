@@ -14,9 +14,27 @@ cp .env.example .env
 # Modifica .env: MATRIX_DOMAIN e POSTGRES_PASSWORD
 ```
 
-Genera la configurazione iniziale di Synapse e avvia:
+Genera la configurazione iniziale di Synapse:
 ```bash
 docker compose run --rm synapse generate
+```
+
+Il file generato usa SQLite. Per usare il Postgres dello stack, in `data/synapse/homeserver.yaml` sostituisci il blocco `database` con questo (valori presi da `.env`):
+```yaml
+database:
+  name: psycopg2
+  args:
+    user: synapse            # POSTGRES_USER
+    password: "<POSTGRES_PASSWORD>"
+    dbname: synapse          # POSTGRES_DB
+    host: postgres
+    cp_min: 5
+    cp_max: 10
+```
+Fallo prima del primo avvio: i dati scritti su SQLite non vengono migrati.
+
+Avvia lo stack:
+```bash
 docker compose up -d
 ```
 
