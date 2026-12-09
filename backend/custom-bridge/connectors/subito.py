@@ -63,10 +63,10 @@ class SubitoConnector(BaseConnector):
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self.stream_base_url = (
-            stream_base_url or os.getenv("SUBITO_STREAM_BASE_URL", DEFAULT_STREAM_BASE_URL)
+            stream_base_url or os.getenv("SUBITO_STREAM_BASE_URL") or DEFAULT_STREAM_BASE_URL
         ).rstrip("/")
-        self.subito_token_url = subito_token_url or os.getenv(
-            "SUBITO_TOKEN_URL", DEFAULT_SUBITO_TOKEN_URL
+        self.subito_token_url = (
+            subito_token_url or os.getenv("SUBITO_TOKEN_URL") or DEFAULT_SUBITO_TOKEN_URL
         )
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(timeout=20.0)

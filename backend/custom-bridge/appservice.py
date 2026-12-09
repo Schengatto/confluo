@@ -29,7 +29,7 @@ from matrix_api import MatrixAppserviceClient
 from store import BridgeStore
 
 logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    level=(os.getenv("LOG_LEVEL") or "INFO").upper(),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 log = logging.getLogger("custom-bridge")

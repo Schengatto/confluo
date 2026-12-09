@@ -3,6 +3,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -143,6 +144,79 @@ class TestConfluoSetup(unittest.TestCase):
             reg_path2, tok2 = setup.ensure_double_puppet_appservice(appservices, "pc.tail1.ts.net")
             self.assertEqual(reg_path2, reg_path)
             self.assertEqual(tok2, tok1)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permissions")
+    def test_secret_files_are_not_world_readable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            synapse_dir = Path(tmp) / "synapse"
+            appservices = synapse_dir / "appservices"
+            appservices.mkdir(parents=True)
+            setup.ensure_double_puppet_appservice(appservices, "pc.tail1.ts.net")
+            mode = stat.S_IMODE((appservices / "doublepuppet.yaml").stat().st_mode)
+            self.assertEqual(mode, 0o600)
+
+            hs = synapse_dir / "homeserver.yaml"
+            hs.write_text("x: 1\n", encoding="utf-8")
+            os.chmod(hs, 0o644)
+            setup.restrict_secret_file(hs, synapse_dir)
+            self.assertEqual(stat.S_IMODE(hs.stat().st_mode), 0o600)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux bind mount ownership")
+    def test_prepare_container_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "data" / "ai-bot"
+            setup.prepare_container_dir(target, uid=os.getuid(), gid=os.getgid())
+            self.assertTrue(target.is_dir())
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o700)
+
+            if os.geteuid() != 0:
+                other = Path(tmp) / "other"
+                with mock.patch("builtins.print") as fake_print:
+                    setup.prepare_container_dir(other, uid=os.getuid() + 1, gid=os.getgid())
+                self.assertIn("sudo chown", fake_print.call_args.args[0])
+
+    def test_subito_is_a_valid_profile(self) -> None:
+        self.assertIn("subito", setup.ALL_PROFILES)
+        compose = (Path(setup.__file__).parent / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertIn('profiles: ["subito", "custom"]', compose)
+
+    def test_ai_bot_starts_after_its_users_are_registered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = Path(tmp)
+            (backend / "data" / "synapse").mkdir(parents=True)
+            (backend / "data" / "synapse" / "homeserver.yaml").write_text(
+                SAMPLE_HOMESERVER_YAML, encoding="utf-8"
+            )
+            (backend / ".env").write_text("CLAUDE_BOT_PASSWORD=pw\n", encoding="utf-8")
+            events: list[str] = []
+            cfg = setup.SetupConfig(
+                domain="pc.tail1.ts.net",
+                admin_user="admin",
+                admin_password="pw",
+                profiles=["push", "ai"],
+                configure_tailscale=False,
+            )
+
+            def fake_run(args, **_kwargs):
+                if "up" in args:
+                    events.append("up:" + ",".join(a for a in args if a not in ("docker", "compose")))
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(setup, "BACKEND_DIR", backend), \
+                    mock.patch.object(setup, "run_cmd", side_effect=fake_run), \
+                    mock.patch.object(setup, "wait_for_synapse", return_value=True), \
+                    mock.patch.object(setup, "prepare_container_dir"), \
+                    mock.patch.object(
+                        setup, "ensure_matrix_user",
+                        side_effect=lambda user, *_a, **_k: events.append(f"user:{user}"),
+                    ), \
+                    mock.patch("builtins.print"):
+                setup.execute_setup(cfg)
+
+            first_up = events.index(next(e for e in events if e.startswith("up:")))
+            self.assertNotIn("ai", events[first_up].split(","))
+            self.assertLess(events.index("user:claudebot"), len(events) - 1)
+            self.assertTrue(events[-1].startswith("up:") and events[-1].endswith("ai-bot"))
 
     def test_verify_sliding_sync_payload(self) -> None:
         self.assertTrue(
