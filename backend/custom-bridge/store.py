@@ -45,6 +45,11 @@ class BridgeStore:
                     PRIMARY KEY (connector, external_message_id)
                 );
 
+                CREATE TABLE IF NOT EXISTS processed_transactions (
+                    txn_id TEXT PRIMARY KEY,
+                    created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+                );
+
                 CREATE TABLE IF NOT EXISTS connector_sessions (
                     connector TEXT PRIMARY KEY,
                     session_json TEXT NOT NULL
@@ -113,6 +118,32 @@ class BridgeStore:
                     matrix_room_id = excluded.matrix_room_id
                 """,
                 (connector, owner_mxid, matrix_room_id),
+            )
+
+    def get_management_rooms(self, connector: str) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT matrix_room_id FROM management_rooms WHERE connector = ?",
+            (connector,),
+        ).fetchall()
+        return [str(row["matrix_room_id"]) for row in rows]
+
+    def is_transaction_processed(self, txn_id: str) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM processed_transactions WHERE txn_id = ?",
+            (txn_id,),
+        ).fetchone()
+        return row is not None
+
+    def mark_transaction_processed(self, txn_id: str, keep_seconds: int = 7 * 86400) -> None:
+        """Registra una transazione Synapse gestita ed elimina quelle più vecchie di `keep_seconds`."""
+        with self._conn:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO processed_transactions (txn_id) VALUES (?)",
+                (txn_id,),
+            )
+            self._conn.execute(
+                "DELETE FROM processed_transactions WHERE created_at < strftime('%s', 'now') - ?",
+                (keep_seconds,),
             )
 
     def is_message_seen(self, connector: str, external_message_id: str) -> bool:

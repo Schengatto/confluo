@@ -1,8 +1,14 @@
 # Confluo Self-Hosted Backend Stack
 # Copy .env.example to .env and customize all values before starting.
+# ai-bot e custom-bridge ricevono solo le variabili elencate nel loro `environment:`:
+# se aggiungi una variabile in .env per uno di questi servizi, aggiungila anche qui.
 #
 # Sliding Sync: Synapse lo implementa in modo nativo (MSC4186), non serve più il proxy.
 # Il matrix-rust-sdk usato da Confluo non supporta più il vecchio sliding-sync-proxy.
+#
+# Versioni: molte immagini usano il tag `:latest`, quindi un `docker compose pull` può
+# portare aggiornamenti incompatibili. In produzione fissa le versioni (es.
+# `matrixdotorg/synapse:vX.Y.Z`) dopo averle provate e aggiornale di proposito.
 
 services:
   postgres:
@@ -121,18 +127,43 @@ services:
     restart: unless-stopped
     depends_on:
       - synapse
-    env_file: .env
     extra_hosts:
       - "host.docker.internal:host-gateway"   # per raggiungere Ollama sull'host
+    # Solo le variabili lette da ai-bot/bot.py: niente password Postgres o segreti di altri servizi.
     environment:
       MATRIX_HOMESERVER: http://synapse:8008
       BOT_STATE_DIR: /data
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ALLOWED_USERS: ${ALLOWED_USERS:-}
+      BOT_SYSTEM_PROMPT: ${BOT_SYSTEM_PROMPT:-}
+      BOT_MAX_TURNS: ${BOT_MAX_TURNS:-100}
+      CLAUDE_BOT_USER: ${CLAUDE_BOT_USER:-claudebot}
+      CLAUDE_BOT_PASSWORD: ${CLAUDE_BOT_PASSWORD:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-}
+      CHATGPT_BOT_USER: ${CHATGPT_BOT_USER:-chatgptbot}
+      CHATGPT_BOT_PASSWORD: ${CHATGPT_BOT_PASSWORD:-}
+      CHATGPT_MODEL: ${CHATGPT_MODEL:-}
+      CHATGPT_BASE_URL: ${CHATGPT_BASE_URL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GROK_BOT_USER: ${GROK_BOT_USER:-grokbot}
+      GROK_BOT_PASSWORD: ${GROK_BOT_PASSWORD:-}
+      GROK_MODEL: ${GROK_MODEL:-}
+      GROK_BASE_URL: ${GROK_BASE_URL:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      MUSE_BOT_USER: ${MUSE_BOT_USER:-musebot}
+      MUSE_BOT_PASSWORD: ${MUSE_BOT_PASSWORD:-}
+      MUSE_MODEL: ${MUSE_MODEL:-}
+      MUSE_BASE_URL: ${MUSE_BASE_URL:-}
+      MUSE_API_KEY: ${MUSE_API_KEY:-}
     volumes:
       - ./data/ai-bot:/data
 
   # --- Optional Custom Chat Bridges (enable via --profile subito or --profile custom) ---
-  # Matrix Application Service per portali senza bridge Mautrix (es. Subito.it).
-  # Richiede ./data/bridges/custom/registration.yaml registrato in synapse/homeserver.yaml.
+  # Matrix Application Service per portali senza bridge Mautrix (Subito.it, Vinted, eBay).
+  # Richiede ./data/bridges/custom/registration.yaml, copiato in
+  # ./data/synapse/appservices/custom-bridge-registration.yaml e registrato in homeserver.yaml
+  # come /data/appservices/custom-bridge-registration.yaml.
 
   custom-bridge:
     build: ./custom-bridge
@@ -140,11 +171,44 @@ services:
     restart: unless-stopped
     depends_on:
       - synapse
-    env_file: .env
+    # Solo le variabili lette da custom-bridge (appservice.py e connectors/).
     environment:
       MATRIX_HOMESERVER: http://synapse:8008
+      MATRIX_DOMAIN: ${MATRIX_DOMAIN:?Set MATRIX_DOMAIN in .env}
       BRIDGE_DATA_DIR: /data
       REGISTRATION_PATH: /data/registration.yaml
       AS_LISTEN_PORT: "29340"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ALLOWED_USERS: ${ALLOWED_USERS:-}
+      POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-20}
+      SUBITO_STREAM_API_KEY: ${SUBITO_STREAM_API_KEY:-}
+      SUBITO_STREAM_TOKEN: ${SUBITO_STREAM_TOKEN:-}
+      SUBITO_USER_ID: ${SUBITO_USER_ID:-}
+      SUBITO_COOKIES: ${SUBITO_COOKIES:-}
+      SUBITO_STREAM_BASE_URL: ${SUBITO_STREAM_BASE_URL:-}
+      SUBITO_TOKEN_URL: ${SUBITO_TOKEN_URL:-}
+      VINTED_BASE_URL: ${VINTED_BASE_URL:-}
+      VINTED_COOKIES: ${VINTED_COOKIES:-}
+      VINTED_CSRF_TOKEN: ${VINTED_CSRF_TOKEN:-}
+      VINTED_USER_ID: ${VINTED_USER_ID:-}
+      VINTED_USERNAME: ${VINTED_USERNAME:-}
+      VINTED_USER_AGENT: ${VINTED_USER_AGENT:-}
+      EBAY_SANDBOX: ${EBAY_SANDBOX:-}
+      EBAY_API_BASE_URL: ${EBAY_API_BASE_URL:-}
+      EBAY_ACCESS_TOKEN: ${EBAY_ACCESS_TOKEN:-}
+      EBAY_REFRESH_TOKEN: ${EBAY_REFRESH_TOKEN:-}
+      EBAY_CLIENT_ID: ${EBAY_CLIENT_ID:-}
+      EBAY_CLIENT_SECRET: ${EBAY_CLIENT_SECRET:-}
+      EBAY_REDIRECT_URI: ${EBAY_REDIRECT_URI:-}
+      EBAY_USERNAME: ${EBAY_USERNAME:-}
+      EBAY_COOKIES: ${EBAY_COOKIES:-}
+      EBAY_WEB_BASE_URL: ${EBAY_WEB_BASE_URL:-}
+      EBAY_CSRF_TOKEN: ${EBAY_CSRF_TOKEN:-}
     volumes:
       - ./data/bridges/custom:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:29340/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

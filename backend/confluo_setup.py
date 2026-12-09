@@ -46,7 +46,12 @@ ALL_PROFILES = [
     "push",
     "ai",
     "custom",
+    "subito",
 ]
+
+# UID/GID con cui girano i container ai-bot e custom-bridge (vedi i rispettivi Dockerfile).
+CONTAINER_UID = 1000
+CONTAINER_GID = 1000
 
 AI_BOTS = [
     ("claudebot", "CLAUDE_BOT_PASSWORD", "ANTHROPIC_API_KEY"),
@@ -114,6 +119,63 @@ def write_env_file(path: Path, updates: dict[str, str], template_path: Path | No
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     if os.name == "posix":
         os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+
+
+def prepare_container_dir(path: Path, uid: int = CONTAINER_UID, gid: int = CONTAINER_GID) -> None:
+    """Crea una cartella dati scrivibile dal container che gira come `uid` (bind mount).
+
+    Da root la cartella viene assegnata a `uid:gid`; da utente normale funziona solo se
+    l'utente è proprio `uid`, altrimenti viene stampato il comando da lanciare.
+    """
+    path.mkdir(parents=True, exist_ok=True)
+    if os.name != "posix" or not sys.platform.startswith("linux"):
+        # Docker Desktop (macOS/Windows) traduce i permessi dei bind mount da solo.
+        return
+    st = path.stat()
+    try:
+        if os.geteuid() == 0 and (st.st_uid, st.st_gid) != (uid, gid):
+            os.chown(path, uid, gid)
+            st = path.stat()
+        if st.st_uid == uid:
+            os.chmod(path, 0o700)
+            return
+    except PermissionError:
+        pass
+    print(
+        f"  Avviso: {path} non è scrivibile dai container (utente {uid}). "
+        f"Esegui: sudo chown {uid}:{gid} {path}"
+    )
+
+
+def restrict_secret_file(path: Path, reader_ref: Path | None = None) -> None:
+    """Toglie la lettura a 'altri' da un file con segreti, lasciandolo leggibile al container.
+
+    `reader_ref` è un file o una cartella che appartiene all'utente del container che legge
+    il file (es. data/synapse, creata da Synapse con il suo UID): il file viene assegnato a
+    quell'utente (se si è root) con modo 0600, oppure al suo gruppo con modo 0640.
+    """
+    if os.name != "posix" or not path.exists():
+        return
+    try:
+        st = path.stat()
+        if reader_ref is None or not reader_ref.exists():
+            os.chmod(path, 0o600)
+            return
+        ref = reader_ref.stat()
+        if st.st_uid != ref.st_uid and os.geteuid() == 0:
+            os.chown(path, ref.st_uid, ref.st_gid)
+            st = path.stat()
+        if st.st_uid == ref.st_uid:
+            os.chmod(path, 0o600)
+            return
+        if st.st_gid != ref.st_gid:
+            os.chown(path, -1, ref.st_gid)
+        os.chmod(path, 0o640)
+    except PermissionError:
+        print(
+            f"  Avviso: impossibile restringere i permessi di {path} senza rendere il file "
+            "illeggibile al container: rilancia il setup con sudo."
+        )
 
 
 def patch_homeserver_yaml(
@@ -253,6 +315,7 @@ def ensure_double_puppet_appservice(appservices_dir: Path, domain: str) -> tuple
         "      exclusive: false\n"
     )
     dp_path.write_text(dp_content, encoding="utf-8")
+    restrict_secret_file(dp_path, appservices_dir.parent)
     return "/data/appservices/doublepuppet.yaml", as_tok
 
 
@@ -485,14 +548,16 @@ def setup_custom_bridge(appservices_dir: Path) -> str | None:
     if not example.exists():
         return None
     bridge_dir = BACKEND_DIR / "data" / "bridges" / "custom"
-    bridge_dir.mkdir(parents=True, exist_ok=True)
+    prepare_container_dir(bridge_dir)
     bridge_reg = bridge_dir / "registration.yaml"
     synapse_reg = appservices_dir / "custom-bridge-registration.yaml"
 
     if not bridge_reg.exists():
         rendered = render_custom_bridge_registration(example.read_text(encoding="utf-8"))
         bridge_reg.write_text(rendered, encoding="utf-8")
+    restrict_secret_file(bridge_reg, bridge_dir)
     shutil.copyfile(bridge_reg, synapse_reg)
+    restrict_secret_file(synapse_reg, appservices_dir.parent)
     return "/data/appservices/custom-bridge-registration.yaml"
 
 
@@ -533,6 +598,7 @@ def setup_mautrix_bridge(
     if reg_path.exists():
         target_reg = appservices_dir / f"{profile}-registration.yaml"
         shutil.copyfile(reg_path, target_reg)
+        restrict_secret_file(target_reg, appservices_dir.parent)
         return f"/data/appservices/{profile}-registration.yaml"
     return None
 
@@ -621,10 +687,17 @@ def execute_setup(cfg: SetupConfig) -> None:
         appservice_files=appservice_paths,
     )
     homeserver_yaml.write_text(patched_hs, encoding="utf-8")
+    # Contiene la password di PostgreSQL e le chiavi di Synapse.
+    restrict_secret_file(homeserver_yaml, synapse_dir)
+
+    if "ai" in cfg.profiles:
+        prepare_container_dir(BACKEND_DIR / "data" / "ai-bot")
 
     print("[3/5] Avvio stack Docker...")
-    up_cmd = compose_base_cmd(cfg.profiles) + ["up", "-d"]
-    if any(p in cfg.profiles for p in ("ai", "custom", "subito")):
+    # ai-bot parte solo dopo la registrazione dei suoi utenti Matrix (passo 4).
+    first_profiles = [p for p in cfg.profiles if p != "ai"]
+    up_cmd = compose_base_cmd(first_profiles) + ["up", "-d"]
+    if any(p in first_profiles for p in ("custom", "subito")):
         up_cmd.append("--build")
     run_cmd(up_cmd)
 
@@ -638,6 +711,7 @@ def execute_setup(cfg: SetupConfig) -> None:
             bot_pass = env_now.get(pass_key, "")
             if bot_pass:
                 ensure_matrix_user(bot_user, bot_pass, admin=False)
+        run_cmd(compose_base_cmd(cfg.profiles) + ["up", "-d", "--build", "ai-bot"])
 
     ts_ok = False
     if cfg.configure_tailscale:

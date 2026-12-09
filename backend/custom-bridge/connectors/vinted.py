@@ -17,6 +17,12 @@ from connectors.base import (
     ExternalMessage,
     ExternalSender,
     ExternalThread,
+    RateLimitedError,
+    SessionExpiredError,
+    cookie_domain_for,
+    load_cookie_header,
+    parse_retry_after,
+    validate_portal_base_url,
 )
 
 DEFAULT_VINTED_BASE_URL = "https://www.vinted.it"
@@ -39,6 +45,11 @@ def _normalize_base_url(raw: str | None) -> str:
     if not value.startswith(("http://", "https://")):
         value = f"https://{value}"
     return value.rstrip("/")
+
+
+def _validated_base_url(raw: str) -> str:
+    """`base_url` scelto dall'utente: solo https://(www.)vinted.<tld>."""
+    return validate_portal_base_url(raw, "vinted")
 
 
 def _normalize_cookies(raw: str) -> str:
@@ -131,6 +142,9 @@ class VintedConnector(BaseConnector):
         )
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(timeout=20.0, follow_redirects=True)
+        # Marcatore "ultimo aggiornamento" per conversazione: evita di riscaricare
+        # le conversazioni che non sono cambiate dal poll precedente.
+        self._conv_markers: dict[str, str] = {}
         self.cookies: str = _normalize_cookies(os.getenv("VINTED_COOKIES", ""))
         self.csrf_token: str = os.getenv("VINTED_CSRF_TOKEN", "").strip()
         self.user_id: str = os.getenv("VINTED_USER_ID", "").strip()
@@ -141,6 +155,14 @@ class VintedConnector(BaseConnector):
         )
         if not self.user_id and self.cookies:
             self.user_id = _decode_jwt_sub(_extract_cookie_value(self.cookies, "access_token_web"))
+        self._sync_cookie_jar()
+
+    def _sync_cookie_jar(self) -> None:
+        """I cookie stanno nel jar del client, così sopravvivono ai redirect di httpx."""
+        load_cookie_header(self._client.cookies, self.cookies, cookie_domain_for(self.base_url))
+
+    def invalidate_thread(self, thread_id: str) -> None:
+        self._conv_markers.pop(thread_id, None)
 
     async def close(self) -> None:
         if self._owns_client:
@@ -148,7 +170,10 @@ class VintedConnector(BaseConnector):
 
     async def configure(self, session_data: dict[str, Any]) -> None:
         if session_data.get("base_url"):
-            self.base_url = _normalize_base_url(str(session_data.get("base_url")))
+            try:
+                self.base_url = _validated_base_url(str(session_data.get("base_url")))
+            except ValueError:
+                self.base_url = DEFAULT_VINTED_BASE_URL
         if session_data.get("cookies") is not None:
             self.cookies = _normalize_cookies(str(session_data.get("cookies") or ""))
         if session_data.get("csrf_token") is not None:
@@ -161,6 +186,8 @@ class VintedConnector(BaseConnector):
             self.user_agent = str(session_data.get("user_agent")).strip()
         if not self.user_id and self.cookies:
             self.user_id = _decode_jwt_sub(_extract_cookie_value(self.cookies, "access_token_web"))
+        self._conv_markers.clear()
+        self._sync_cookie_jar()
 
     def _current_session_dict(self) -> dict[str, Any]:
         return {
@@ -174,7 +201,6 @@ class VintedConnector(BaseConnector):
 
     def _headers(self, *, include_csrf: bool = False, is_json: bool = False) -> dict[str, str]:
         headers = {
-            "Cookie": self.cookies,
             "User-Agent": self.user_agent,
             "Accept": "application/json, text/plain, */*",
             "X-Requested-With": "XMLHttpRequest",
@@ -205,11 +231,10 @@ class VintedConnector(BaseConnector):
                 cookies = f"access_token_web={access_token}"
             if not cookies:
                 raise ValueError("Servono `cookies` (o `access_token_web`) nel JSON.")
+            raw_base = payload.get("base_url") or payload.get("domain")
             session_patch = {
                 "cookies": cookies,
-                "base_url": _normalize_base_url(
-                    str(payload.get("base_url") or payload.get("domain") or self.base_url)
-                ),
+                "base_url": _validated_base_url(str(raw_base)) if raw_base else self.base_url,
                 "csrf_token": str(payload.get("csrf_token") or "").strip(),
                 "user_id": str(payload.get("user_id") or "").strip(),
                 "username": str(payload.get("username") or "").strip(),
@@ -236,7 +261,6 @@ class VintedConnector(BaseConnector):
         resp = await self._client.get(
             f"{self.base_url}/",
             headers={
-                "Cookie": self.cookies,
                 "User-Agent": self.user_agent,
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             },
@@ -287,6 +311,8 @@ class VintedConnector(BaseConnector):
         self.csrf_token = ""
         self.user_id = ""
         self.username = ""
+        self._conv_markers.clear()
+        self._client.cookies.clear()
 
     async def status(self) -> ConnectorStatus:
         if not self.cookies:
@@ -310,11 +336,7 @@ class VintedConnector(BaseConnector):
             params={"page": 1, "per_page": 20},
             headers=self._headers(),
         )
-        if _is_antibot_response(resp) or resp.status_code in (401, 403):
-            raise RuntimeError(
-                f"Errore autenticazione/anti-bot Vinted su inbox (HTTP {resp.status_code})."
-            )
-        resp.raise_for_status()
+        self._raise_for_poll_error(resp, "inbox")
         inbox_data = resp.json()
 
         conversations = inbox_data.get("conversations") or []
@@ -367,7 +389,13 @@ class VintedConnector(BaseConnector):
                 )
             )
 
+            marker = self._conversation_marker(conv)
+            if marker and self._conv_markers.get(thread_id) == marker:
+                # Nessuna novità dal poll precedente: niente richiesta di dettaglio.
+                continue
             raw_messages = await self._fetch_conversation_messages(thread_id, conv)
+            if marker:
+                self._conv_markers[thread_id] = marker
             for msg in raw_messages:
                 parsed = self._parse_message(
                     msg=msg,
@@ -381,6 +409,31 @@ class VintedConnector(BaseConnector):
         messages.sort(key=lambda m: m.timestamp_ms)
         return threads, messages
 
+    @staticmethod
+    def _raise_for_poll_error(resp: httpx.Response, what: str) -> None:
+        if _is_antibot_response(resp):
+            raise RateLimitedError(
+                f"Vinted ha limitato o bloccato le richieste su {what} (HTTP {resp.status_code})",
+                retry_after_s=parse_retry_after(resp),
+            )
+        if resp.status_code in (401, 403):
+            raise SessionExpiredError(
+                f"Vinted ha rifiutato la sessione su {what} (HTTP {resp.status_code})"
+            )
+        resp.raise_for_status()
+
+    @staticmethod
+    def _conversation_marker(conv: dict[str, Any]) -> str:
+        """Valore che cambia quando la conversazione riceve nuovi messaggi."""
+        for key in ("updated_at_ts", "updated_at", "last_message_at"):
+            value = conv.get(key)
+            if value:
+                return f"{key}:{value}"
+        last_msg = conv.get("last_message")
+        if isinstance(last_msg, dict) and last_msg.get("id"):
+            return f"last_message:{last_msg['id']}"
+        return ""
+
     async def _fetch_conversation_messages(
         self, thread_id: str, fallback_conv: dict[str, Any]
     ) -> list[dict[str, Any]]:
@@ -388,6 +441,8 @@ class VintedConnector(BaseConnector):
             f"{self.base_url}/api/v2/conversations/{thread_id}",
             headers=self._headers(),
         )
+        if _is_antibot_response(resp) or resp.status_code in (401, 403):
+            self._raise_for_poll_error(resp, "conversazione")
         if resp.status_code == 200:
             data = resp.json()
             conv_obj = data.get("conversation") or data
