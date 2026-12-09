@@ -7,6 +7,7 @@ import json
 import os
 import time
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 
@@ -21,6 +22,8 @@ from connectors.base import (
 
 EBAY_PROD_API_BASE = "https://api.ebay.com"
 EBAY_SANDBOX_API_BASE = "https://api.sandbox.ebay.com"
+EBAY_PROD_AUTH_BASE = "https://auth.ebay.com"
+EBAY_SANDBOX_AUTH_BASE = "https://auth.sandbox.ebay.com"
 EBAY_MESSAGE_SCOPE = "https://api.ebay.com/oauth/api_scope/commerce.message"
 
 
@@ -37,14 +40,6 @@ class EbayConnector(BaseConnector):
     display_name = "eBay"
     bot_localpart = "ebaybot"
     ghost_prefix = "ebay_"
-    login_help = (
-        "Invia le credenziali OAuth 2.0 eBay (scope `commerce.message`) con uno di questi formati:\n"
-        "- `login {\"access_token\": \"...\", \"refresh_token\": \"...\", "
-        "\"client_id\": \"...\", \"client_secret\": \"...\", \"username\": \"...\"}`\n"
-        "- `login {\"code\": \"<auth_code>\", \"redirect_uri\": \"<RuName>\", "
-        "\"client_id\": \"...\", \"client_secret\": \"...\", \"username\": \"...\"}`\n"
-        "- `login <access_token>` (se EBAY_USERNAME / EBAY_CLIENT_ID sono configurati nel server)"
-    )
 
     def __init__(
         self,
@@ -64,8 +59,41 @@ class EbayConnector(BaseConnector):
         self.refresh_token: str = os.getenv("EBAY_REFRESH_TOKEN", "").strip()
         self.client_id: str = os.getenv("EBAY_CLIENT_ID", "").strip()
         self.client_secret: str = os.getenv("EBAY_CLIENT_SECRET", "").strip()
+        self.redirect_uri: str = os.getenv("EBAY_REDIRECT_URI", "").strip()
         self.username: str = os.getenv("EBAY_USERNAME", "").strip()
         self.sandbox: bool = sandbox
+
+    def oauth_authorize_url(self) -> str | None:
+        """Build the eBay OAuth 2.0 authorization URL when client_id and redirect_uri are configured."""
+        if not self.client_id or not self.redirect_uri:
+            return None
+        auth_base = EBAY_SANDBOX_AUTH_BASE if self.sandbox else EBAY_PROD_AUTH_BASE
+        query = urlencode(
+            {
+                "client_id": self.client_id,
+                "response_type": "code",
+                "redirect_uri": self.redirect_uri,
+                "scope": EBAY_MESSAGE_SCOPE,
+            }
+        )
+        return f"{auth_base}/oauth2/authorize?{query}"
+
+    @property
+    def login_help(self) -> str:
+        auth_url = self.oauth_authorize_url()
+        oauth_section = (
+            f"Apri questo link per autorizzare eBay:\n{auth_url}\n\n"
+            if auth_url
+            else "Configura `EBAY_CLIENT_ID`, `EBAY_CLIENT_SECRET` e `EBAY_REDIRECT_URI` sul server per il login in-app.\n\n"
+        )
+        return (
+            f"{oauth_section}"
+            "Invia le credenziali OAuth 2.0 eBay (scope `commerce.message`) con uno di questi formati:\n"
+            "- `login {\"code\": \"<auth_code>\", \"redirect_uri\": \"<RuName>\"}`\n"
+            "- `login {\"access_token\": \"...\", \"refresh_token\": \"...\", "
+            "\"client_id\": \"...\", \"client_secret\": \"...\", \"username\": \"...\"}`\n"
+            "- `login <access_token>` (se EBAY_USERNAME / EBAY_CLIENT_ID sono configurati nel server)"
+        )
 
     async def close(self) -> None:
         if self._owns_client:
@@ -77,6 +105,7 @@ class EbayConnector(BaseConnector):
             "refresh_token": self.refresh_token,
             "client_id": self.client_id,
             "client_secret": self.client_secret,
+            "redirect_uri": self.redirect_uri,
             "username": self.username,
             "sandbox": self.sandbox,
         }
@@ -97,6 +126,7 @@ class EbayConnector(BaseConnector):
         self.refresh_token = str(session_data.get("refresh_token") or self.refresh_token).strip()
         self.client_id = str(session_data.get("client_id") or self.client_id).strip()
         self.client_secret = str(session_data.get("client_secret") or self.client_secret).strip()
+        self.redirect_uri = str(session_data.get("redirect_uri") or self.redirect_uri).strip()
         self.username = str(session_data.get("username") or self.username).strip()
         if "sandbox" in session_data:
             self.sandbox = _as_bool(session_data.get("sandbox"))
@@ -128,8 +158,10 @@ class EbayConnector(BaseConnector):
 
             auth_code = str(data.get("code") or "").strip()
             redirect_uri = str(
-                data.get("redirect_uri") or os.getenv("EBAY_REDIRECT_URI", "")
+                data.get("redirect_uri") or self.redirect_uri
             ).strip()
+            if redirect_uri:
+                self.redirect_uri = redirect_uri
             if auth_code and not self.access_token:
                 await self._exchange_auth_code(auth_code, redirect_uri)
             elif not self.access_token and self.refresh_token:

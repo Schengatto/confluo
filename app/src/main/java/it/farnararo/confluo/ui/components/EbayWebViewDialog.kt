@@ -1,0 +1,206 @@
+package it.farnararo.confluo.ui.components
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import it.farnararo.confluo.ui.theme.ConfluoBackground
+import it.farnararo.confluo.ui.theme.ConfluoPrimary
+import it.farnararo.confluo.ui.theme.ConfluoSurface
+import it.farnararo.confluo.ui.theme.ConfluoTextPrimary
+import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
+import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONObject
+
+/**
+ * Full-screen in-app WebView dialog for eBay OAuth 2.0 login.
+ *
+ * Loads the eBay authorization URL, lets the user sign in and grant consent,
+ * intercepts the redirect containing `?code=...`, and forwards the JSON payload
+ * to `@ebaybot`.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun EbayWebViewDialog(
+    authorizeUrl: String,
+    title: String = "Accedi a eBay",
+    onCapturedJson: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var isLoading by remember { mutableStateOf(true) }
+    var statusHint by remember { mutableStateOf("Accedi con il tuo account eBay...") }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val redirectUri = remember(authorizeUrl) {
+        runCatching { Uri.parse(authorizeUrl).getQueryParameter("redirect_uri").orEmpty() }.getOrDefault("")
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.apply {
+                stopLoading()
+                destroy()
+            }
+            webViewRef = null
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Scaffold(
+            containerColor = ConfluoBackground,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = ConfluoSurface),
+                    title = {
+                        Column {
+                            Text(
+                                text = title,
+                                color = ConfluoTextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
+                            )
+                            Text(
+                                text = statusHint,
+                                color = ConfluoTextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onDismiss) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Chiudi",
+                                tint = ConfluoTextPrimary,
+                            )
+                        }
+                    },
+                )
+            },
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+            ) {
+                if (isLoading) {
+                    LinearProgressIndicator(
+                        color = ConfluoPrimary,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            val submitted = AtomicBoolean(false)
+                            val cookieManager = CookieManager.getInstance()
+                            cookieManager.setAcceptCookie(true)
+                            cookieManager.removeAllCookies(null)
+                            cookieManager.flush()
+
+                            lateinit var wv: WebView
+
+                            fun handleCallbackUrl(rawUrl: String?): Boolean {
+                                if (rawUrl.isNullOrBlank()) return false
+                                val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+                                val code = uri.getQueryParameter("code")
+                                if (!code.isNullOrBlank()) {
+                                    if (!submitted.compareAndSet(false, true)) return true
+                                    statusHint = "Autorizzazione eBay acquisita..."
+                                    val json = JSONObject().apply {
+                                        put("code", code)
+                                        if (redirectUri.isNotBlank()) {
+                                            put("redirect_uri", redirectUri)
+                                        }
+                                    }.toString()
+                                    wv.post { onCapturedJson(json) }
+                                    return true
+                                }
+                                val error = uri.getQueryParameter("error")
+                                if (!error.isNullOrBlank()) {
+                                    val desc = uri.getQueryParameter("error_description")
+                                    statusHint = desc?.takeIf { it.isNotBlank() } ?: "Errore eBay: $error"
+                                }
+                                return false
+                            }
+
+                            wv = WebView(ctx).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.javaScriptCanOpenWindowsAutomatically = true
+                                settings.setSupportMultipleWindows(false)
+                                cookieManager.setAcceptThirdPartyCookies(this, true)
+
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                        isLoading = newProgress < 100
+                                    }
+                                }
+
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView,
+                                        request: WebResourceRequest,
+                                    ): Boolean {
+                                        val url = request.url.toString()
+                                        if (handleCallbackUrl(url)) return true
+                                        return !url.startsWith("http://") && !url.startsWith("https://")
+                                    }
+
+                                    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                                        isLoading = true
+                                        handleCallbackUrl(url)
+                                    }
+
+                                    override fun onPageFinished(view: WebView, url: String?) {
+                                        isLoading = false
+                                        handleCallbackUrl(url)
+                                    }
+                                }
+
+                                loadUrl(authorizeUrl)
+                            }
+                            webViewRef = wv
+                            wv
+                        },
+                    )
+                }
+            }
+        }
+    }
+}

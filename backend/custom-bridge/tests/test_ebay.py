@@ -250,3 +250,17 @@ def test_ebay_auto_refresh_on_401():
         assert len(messages) == 2
 
     asyncio.run(_run())
+
+
+def test_ebay_oauth_authorize_url_in_login_help(monkeypatch):
+    monkeypatch.setenv("EBAY_CLIENT_ID", "my-client-id")
+    monkeypatch.setenv("EBAY_REDIRECT_URI", "Lorenzo_RuName")
+    ebay = EbayConnector(api_base_url="https://api.ebay.com")
+    url = ebay.oauth_authorize_url()
+    assert url is not None
+    assert url.startswith("https://auth.ebay.com/oauth2/authorize?")
+    assert "client_id=my-client-id" in url
+    assert "redirect_uri=Lorenzo_RuName" in url
+    assert "response_type=code" in url
+    assert url in ebay.login_help
+
