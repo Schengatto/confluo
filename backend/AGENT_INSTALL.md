@@ -92,9 +92,10 @@ docker compose run --rm synapse generate
      experimental_features:
        msc4186_enabled: true
      ```
-   - **If private (no federation)**:
+   - **If private (no federation)** and increase upload limit for media bridges:
      ```yaml
      federation_domain_whitelist: []
+     max_upload_size: 100M
      ```
    - Prepare the appservices directory for bridges:
      ```bash
@@ -192,6 +193,13 @@ Repeat for **each** requested bridge `<name>`:
        enabled: true
        max_initial_messages: 50
      ```
+   - For **`meta`** and **`instagram`**: set `network.thread_backfill.batch_count: -1` (default `0` only fetches the first inbox page):
+     ```yaml
+     network:
+       thread_backfill:
+         batch_count: -1
+     ```
+   - Enable **double puppeting** (so messages sent from official apps appear as yours): create `./data/synapse/appservices/doublepuppet.yaml` (with `id: doublepuppet`, `url: null`, random `as_token`/`hs_token`, `sender_localpart: doublepuppet`, `namespaces.users` matching `@.*:<MATRIX_DOMAIN>` with `exclusive: false`), register `/data/appservices/doublepuppet.yaml` in `homeserver.yaml`, and add `<MATRIX_DOMAIN>: as_token:<AS_TOKEN>` under `double_puppet.secrets` in each bridge's `config.yaml`.
    - For **`telegram`**: set `telegram.api_id` and `telegram.api_hash` in `config.yaml`.
 
 3. **Generate `registration.yaml`**:
