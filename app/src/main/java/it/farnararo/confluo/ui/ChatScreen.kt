@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
@@ -84,12 +85,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import it.farnararo.confluo.model.BridgeNetwork
 import it.farnararo.confluo.model.ChatMessage
 import it.farnararo.confluo.model.ChatRoomSummary
+import it.farnararo.confluo.model.MergedChatGroup
 import it.farnararo.confluo.model.MessageKind
 import it.farnararo.confluo.model.SendStatus
 import it.farnararo.confluo.ui.components.AvatarWithNetworkBadge
+import it.farnararo.confluo.ui.components.MergeChatsDialog
 import it.farnararo.confluo.ui.components.NetworkPill
+import it.farnararo.confluo.ui.components.UnmergeConfirmDialog
 import it.farnararo.confluo.ui.components.UserAvatar
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoDivider
@@ -113,6 +118,10 @@ fun ChatScreen(
     messages: List<ChatMessage>,
     replyingTo: ChatMessage?,
     editingMessage: ChatMessage?,
+    activeOutgoingRoomId: String? = null,
+    activeNetworkFilter: BridgeNetwork? = null,
+    allRooms: List<ChatRoomSummary> = emptyList(),
+    editingGroup: MergedChatGroup? = null,
     onBack: () -> Unit,
     onPaginateBackwards: () -> Unit,
     onSendMessage: (String) -> Unit,
@@ -124,9 +133,16 @@ fun ChatScreen(
     onRedactMessage: (String?) -> Unit,
     onToggleReaction: (eventId: String?, emoji: String) -> Unit,
     onTypingChanged: (Boolean) -> Unit,
+    onSelectOutgoingRoom: (String) -> Unit = {},
+    onToggleNetworkFilter: (BridgeNetwork?) -> Unit = {},
+    onUpdateMergedGroup: (groupId: String, customName: String, defaultRoomId: String?, roomIds: List<String>) -> Unit = { _, _, _, _ -> },
+    onUnmergeGroup: (String) -> Unit = {},
     onLoadMedia: suspend (MediaSource) -> ByteArray?,
     onLoadAvatar: suspend (String) -> ByteArray? = { null },
 ) {
+    var showHeaderMenu by remember { mutableStateOf(false) }
+    var showManageMergeDialog by remember { mutableStateOf(false) }
+    var showUnmergeDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
@@ -270,7 +286,71 @@ fun ChatScreen(
                             }
                             if (room != null) {
                                 Spacer(modifier = Modifier.height(2.dp))
-                                NetworkPill(network = room.network)
+                                if (room.isMerged) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    ) {
+                                        room.mergedRooms.map { it.network }.distinct().forEach { net ->
+                                            val isSelected = activeNetworkFilter == net
+                                            Surface(
+                                                color = if (isSelected) net.badgeColor.copy(alpha = 0.25f) else Color.Transparent,
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier.clickable { onToggleNetworkFilter(net) },
+                                            ) {
+                                                Box(modifier = Modifier.padding(horizontal = 2.dp, vertical = 1.dp)) {
+                                                    NetworkPill(network = net)
+                                                }
+                                            }
+                                        }
+                                        if (activeNetworkFilter != null) {
+                                            Text(
+                                                text = "Tutte",
+                                                color = ConfluoPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier
+                                                    .clickable { onToggleNetworkFilter(null) }
+                                                    .padding(horizontal = 4.dp),
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    NetworkPill(network = room.network)
+                                }
+                            }
+                        }
+                    }
+                },
+                actions = {
+                    if (room?.isMerged == true && room.mergedGroupId != null) {
+                        Box {
+                            IconButton(onClick = { showHeaderMenu = true }) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "Opzioni chat unita",
+                                    tint = ConfluoTextPrimary,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showHeaderMenu,
+                                onDismissRequest = { showHeaderMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Gestisci chat unita") },
+                                    onClick = {
+                                        showHeaderMenu = false
+                                        showManageMergeDialog = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Dividi chat", color = ConfluoError) },
+                                    onClick = {
+                                        showHeaderMenu = false
+                                        showUnmergeDialog = true
+                                    },
+                                )
                             }
                         }
                     }
@@ -286,6 +366,41 @@ fun ChatScreen(
                     .imePadding(),
             ) {
                 HorizontalDivider(color = ConfluoDivider)
+                if (room?.isMerged == true) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Invia su:",
+                            color = ConfluoTextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        room.mergedRooms.forEach { member ->
+                            val isSelected = member.id == activeOutgoingRoomId
+                            Surface(
+                                color = if (isSelected) member.network.badgeColor.copy(alpha = 0.22f) else ConfluoSurfaceElevated,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onSelectOutgoingRoom(member.id) },
+                            ) {
+                                Text(
+                                    text = member.network.displayName,
+                                    color = if (isSelected) member.network.badgeColor else ConfluoTextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
                 if (room?.isBridgeBotRoom == true) {
                     Row(
                         modifier = Modifier
@@ -448,10 +563,22 @@ fun ChatScreen(
                 }
             }
 
+            val distinctOtherSenders = messages.asSequence()
+                .filter { !it.isOwn }
+                .map { it.senderId }
+                .distinct()
+                .take(2)
+                .count()
+            val isSingleChat = room?.isDirect == true ||
+                room?.isBridgeBotRoom == true ||
+                (room != null && room.joinedMembersCount <= 3 && distinctOtherSenders <= 1) ||
+                (room != null && room.network != BridgeNetwork.MATRIX && room.joinedMembersCount <= 4 && distinctOtherSenders <= 1)
+
             items(messages, key = { it.id }) { msg ->
                 MessageBubble(
                     message = msg,
-                    isDirectRoom = room?.isDirect == true,
+                    isDirectRoom = isSingleChat,
+                    showNetworkBadge = room?.isMerged == true,
                     onReply = { onReplyTo(msg) },
                     onCopy = { clipboard.setText(AnnotatedString(msg.body)) },
                     onEdit = { onEditMessage(msg) },
@@ -463,6 +590,31 @@ fun ChatScreen(
             }
         }
     }
+
+    if (showManageMergeDialog && editingGroup != null) {
+        MergeChatsDialog(
+            allRooms = allRooms,
+            suggestions = emptyList(),
+            editingGroup = editingGroup,
+            onDismiss = { showManageMergeDialog = false },
+            onDismissSuggestion = {},
+            onConfirm = { roomIds, customName, defaultRoomId ->
+                onUpdateMergedGroup(editingGroup.id, customName, defaultRoomId, roomIds)
+                showManageMergeDialog = false
+            },
+        )
+    }
+
+    if (showUnmergeDialog && room?.mergedGroupId != null) {
+        val targetGroupId = room.mergedGroupId
+        UnmergeConfirmDialog(
+            onDismiss = { showUnmergeDialog = false },
+            onConfirm = {
+                showUnmergeDialog = false
+                onUnmergeGroup(targetGroupId)
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -470,6 +622,7 @@ fun ChatScreen(
 private fun MessageBubble(
     message: ChatMessage,
     isDirectRoom: Boolean,
+    showNetworkBadge: Boolean = false,
     onReply: () -> Unit,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
@@ -610,6 +763,14 @@ private fun MessageBubble(
                         horizontalArrangement = Arrangement.End,
                         modifier = Modifier.align(Alignment.End),
                     ) {
+                        if (showNetworkBadge && message.network != null) {
+                            Text(
+                                text = "${message.network.shortLabel} • ",
+                                color = if (message.isOwn) Color.White.copy(alpha = 0.85f) else message.network.badgeColor,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                         if (message.isEdited) {
                             Text(
                                 text = "modificato • ",

@@ -9,6 +9,9 @@ import it.farnararo.confluo.model.BridgeStatus
 import it.farnararo.confluo.model.ChatMessage
 import it.farnararo.confluo.model.ChatRoomSummary
 import it.farnararo.confluo.model.InitialSyncState
+import it.farnararo.confluo.model.MERGED_CHATS_ACCOUNT_DATA_TYPE
+import it.farnararo.confluo.model.MergedChatGroup
+import it.farnararo.confluo.model.MergedChatsPayload
 import it.farnararo.confluo.model.MessageKind
 import it.farnararo.confluo.model.ReactionCount
 import it.farnararo.confluo.model.SendStatus
@@ -31,6 +34,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import java.util.UUID
 import org.matrix.rustcomponents.sdk.AttachmentKind
 import org.matrix.rustcomponents.sdk.AudioInfo
 import org.matrix.rustcomponents.sdk.Client
@@ -87,6 +92,29 @@ const val PUSHER_APP_ID = "it.farnararo.confluo"
 private const val ROOM_PAGE_SIZE = 80
 private const val MAX_ROOM_PAGES = 10
 
+internal fun effectiveUnreadCount(rawUnreadCount: Int, isLatestFromMe: Boolean): Int {
+    return if (isLatestFromMe) 0 else rawUnreadCount.coerceAtLeast(0)
+}
+
+internal fun findOwnBridgeGhostIds(
+    dmGhostsByNetwork: Map<BridgeNetwork, List<Set<String>>>,
+): Set<String> {
+    val result = mutableSetOf<String>()
+    for ((_, roomGhostSets) in dmGhostsByNetwork) {
+        if (roomGhostSets.size < 2) continue
+        val counts = mutableMapOf<String, Int>()
+        for (ghosts in roomGhostSets) {
+            for (uid in ghosts) {
+                counts[uid] = (counts[uid] ?: 0) + 1
+            }
+        }
+        for ((uid, count) in counts) {
+            if (count >= 2) result.add(uid)
+        }
+    }
+    return result
+}
+
 class MatrixClientManager(
     private val context: Context,
     private val sessionStore: SessionStore,
@@ -110,7 +138,15 @@ class MatrixClientManager(
     private companion object {
         const val ROOM_PAGE_SIZE = 150
         const val MAX_ROOM_PAGES = 10
+        val mergeJson = Json { ignoreUnknownKeys = true }
     }
+
+    private val _mergedPayload = MutableStateFlow(MergedChatsPayload())
+    val mergedPayload: StateFlow<MergedChatsPayload> = _mergedPayload.asStateFlow()
+
+    private val autoMarkedOwnReadTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val ownBridgeGhostIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val dmRoomNonBotMembersCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Set<String>>>()
     private var syncStateHandle: TaskHandle? = null
     private var roomEntriesHandle: TaskHandle? = null
     private val attemptedAutoJoinRooms = mutableSetOf<String>()
@@ -233,6 +269,7 @@ class MatrixClientManager(
             }
             hasCompletedInitialRoomRefresh = false
             _rooms.value = emptyList()
+            _mergedPayload.value = MergedChatsPayload()
             disconnectedBridges.value = emptySet()
             _bridgeStatuses.value = emptyList()
             _currentUserId.value = null
@@ -279,6 +316,7 @@ class MatrixClientManager(
         refreshInitialSyncState()
 
         refreshEncryptionStatus(builtClient)
+        loadAndSyncMergedChats(builtClient)
         disconnectedBridges.value = sessionStore.loadDisconnectedBridges()
             .mapNotNull { name -> BridgeNetwork.entries.firstOrNull { it.name == name } }
             .toSet()
@@ -455,7 +493,7 @@ class MatrixClientManager(
         refreshJob?.cancel()
         refreshJob = scope.launch {
             val snapshot = synchronized(rawRooms) { rawRooms.toList() }
-            val summaries = mutableListOf<ChatRoomSummary>()
+            val joinedRooms = mutableListOf<Room>()
             val pendingBridgeInvites = mutableListOf<Pair<Room, BridgeNetwork>>()
             val domain = _homeserverDomain.value
             for (room in snapshot) {
@@ -477,6 +515,11 @@ class MatrixClientManager(
                 if (membership != null && membership != Membership.JOINED) {
                     continue
                 }
+                joinedRooms.add(room)
+            }
+            refreshOwnBridgeGhostIds(joinedRooms, domain, _currentUserId.value)
+            val summaries = mutableListOf<ChatRoomSummary>()
+            for (room in joinedRooms) {
                 runCatching { mapRoomSummary(room) }
                     .onFailure { err ->
                         if (err !is kotlinx.coroutines.CancellationException) {
@@ -597,23 +640,44 @@ class MatrixClientManager(
             info.serviceMembers.forEach { add(it) }
             info.heroes.forEach { add(it.userId) }
         }
-        val rawDisplayName = info.displayName ?: info.rawName ?: info.id
+        val rawDisplayName = info.displayName?.takeIf { it.isNotBlank() }
+            ?: info.heroes.firstNotNullOfOrNull { hero ->
+                hero.displayName?.takeIf { it.isNotBlank() && !ContactNameResolver.isMatrixId(it) }
+            }
+            ?: info.rawName?.takeIf { it.isNotBlank() }
+            ?: info.id
         val displayName = contactNameResolver.resolveRoomDisplayName(rawDisplayName, memberIds)
         val network = BridgeNetworkDetector.detectNetwork(
-            displayName = displayName,
+            displayName = rawDisplayName,
             topic = info.topic,
             canonicalAlias = info.canonicalAlias,
             memberUserIds = memberIds,
         )
         val isBotRoom = BridgeNetworkDetector.isBridgeBotRoom(
-            displayName = displayName,
+            displayName = rawDisplayName,
             memberUserIds = memberIds,
             lastMessage = lastText,
             isDirect = info.isDirect || info.isDm,
             joinedMembersCount = info.joinedMembersCount.toInt(),
         )
+        val myId = _currentUserId.value
+        val currentOwnGhosts = synchronized(ownBridgeGhostIds) { ownBridgeGhostIds.toSet() }
+        val isLatestFromMe = isLatestEventFromMe(latest, myId, currentOwnGhosts)
+        val rawUnreadCount = info.numUnreadMessages.toInt()
+        val unreadCount = effectiveUnreadCount(rawUnreadCount, isLatestFromMe)
+        if (isLatestFromMe && rawUnreadCount > 0 && lastTs > 0L) {
+            markOwnLatestRoomAsRead(room, info.id, lastTs)
+        }
+        val cachedDmMembers = dmRoomNonBotMembersCache[info.id]?.second
+        val isDirectRoom = info.isDirect || info.isDm || (
+            network != BridgeNetwork.MATRIX &&
+                !isBotRoom &&
+                cachedDmMembers != null &&
+                cachedDmMembers.size <= 2 &&
+                cachedDmMembers.any { it in currentOwnGhosts }
+            )
         val avatarUrl = info.avatarUrl?.takeIf { it.isNotBlank() }
-            ?: if (info.isDirect || info.isDm) {
+            ?: if (isDirectRoom) {
                 info.heroes.firstOrNull { !it.avatarUrl.isNullOrBlank() }?.avatarUrl
             } else {
                 null
@@ -623,10 +687,10 @@ class MatrixClientManager(
             displayName = displayName,
             lastMessage = lastText,
             lastTimestampMs = lastTs,
-            unreadCount = info.numUnreadMessages.toInt(),
+            unreadCount = unreadCount,
             isMarkedUnread = info.isMarkedUnread,
             isEncrypted = info.encryptionState.name == "ENCRYPTED",
-            isDirect = info.isDirect || info.isDm,
+            isDirect = isDirectRoom,
             isPinned = info.isFavourite,
             isLowPriority = info.isLowPriority,
             network = network,
@@ -658,6 +722,110 @@ class MatrixClientManager(
             }
             is LatestEventValue.Local -> "Invio in corso..." to System.currentTimeMillis()
             else -> "" to 0L
+        }
+    }
+
+    private fun isLatestEventFromMe(
+        latest: LatestEventValue,
+        currentUserId: String?,
+        ownGhostIds: Set<String> = emptySet(),
+    ): Boolean {
+        return when (latest) {
+            is LatestEventValue.Local -> true
+            is LatestEventValue.Remote -> {
+                latest.isOwn ||
+                    (currentUserId != null && latest.sender == currentUserId) ||
+                    latest.sender in ownGhostIds
+            }
+            else -> false
+        }
+    }
+
+    private val syncedDmMemberRoomIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private suspend fun refreshOwnBridgeGhostIds(
+        joinedRooms: List<Room>,
+        homeserverDomain: String?,
+        currentUserId: String?,
+    ) {
+        val domain = homeserverDomain.orEmpty()
+        val dmGhostsByNetwork = mutableMapOf<BridgeNetwork, MutableList<Set<String>>>()
+        var remoteMemberFetches = 0
+        for (room in joinedRooms) {
+            val joinedCount = runCatching { room.joinedMembersCount().toInt() }.getOrNull() ?: continue
+            if (joinedCount !in 2..4) continue
+            val roomId = room.id()
+            val cached = dmRoomNonBotMembersCache[roomId]
+            val nonBotMembers = if (cached != null && cached.first == joinedCount) {
+                cached.second
+            } else {
+                val collected = mutableSetOf<String>()
+                runCatching {
+                    room.roomInfo().heroes.forEach { collected.add(it.userId) }
+                }
+                runCatching {
+                    room.membersNoSync().use { iter ->
+                        val chunk = iter.nextChunk(10u)
+                        chunk?.forEach { m -> collected.add(m.userId) }
+                    }
+                }
+                (runCatching { room.latestEvent() }.getOrNull() as? LatestEventValue.Remote)
+                    ?.sender
+                    ?.let { collected.add(it) }
+                var fetchedFromServer = false
+                if (collected.size < joinedCount &&
+                    remoteMemberFetches < 6 &&
+                    roomId !in syncedDmMemberRoomIds
+                ) {
+                    remoteMemberFetches++
+                    syncedDmMemberRoomIds.add(roomId)
+                    runCatching {
+                        room.members().use { iter ->
+                            val chunk = iter.nextChunk(10u)
+                            chunk?.forEach { m -> collected.add(m.userId) }
+                        }
+                        fetchedFromServer = true
+                    }
+                }
+                val filtered = collected.filterTo(mutableSetOf()) { uid ->
+                    uid != currentUserId && !BridgeNetworkDetector.isBridgeBotUserId(uid, domain)
+                }
+                if (fetchedFromServer || collected.size >= joinedCount) {
+                    dmRoomNonBotMembersCache[roomId] = joinedCount to filtered
+                }
+                filtered
+            }
+            if (nonBotMembers.size !in 1..2) continue
+            val ghostsByNet = mutableMapOf<BridgeNetwork, MutableSet<String>>()
+            for (uid in nonBotMembers) {
+                val net = BridgeNetworkDetector.detectBridgeGhostNetwork(uid, domain) ?: continue
+                ghostsByNet.getOrPut(net) { mutableSetOf() }.add(uid)
+            }
+            for ((net, ghosts) in ghostsByNet) {
+                dmGhostsByNetwork.getOrPut(net) { mutableListOf() }.add(ghosts)
+            }
+        }
+        val detected = findOwnBridgeGhostIds(dmGhostsByNetwork)
+        if (detected.isNotEmpty()) {
+            val added = synchronized(ownBridgeGhostIds) {
+                ownBridgeGhostIds.addAll(detected)
+            }
+            if (added) {
+                Log.d("ConfluoMatrix", "Detected own bridge ghosts: $detected")
+            }
+        }
+    }
+
+    private fun markOwnLatestRoomAsRead(room: Room, roomId: String, timestampMs: Long) {
+        val previous = autoMarkedOwnReadTimestamps[roomId]
+        if (previous != null && previous >= timestampMs) return
+        autoMarkedOwnReadTimestamps[roomId] = timestampMs
+        scope.launch {
+            runCatching { room.markAsRead(ReceiptType.READ) }
+                .onFailure {
+                    autoMarkedOwnReadTimestamps.remove(roomId, timestampMs)
+                    Log.w("ConfluoMatrix", "Auto markAsRead failed for own latest message in $roomId", it)
+                }
         }
     }
 
@@ -728,6 +896,121 @@ class MatrixClientManager(
         }
         sessionStore.setBridgeDisconnected(network.name, disconnected)
         updateBridgeStatuses(_rooms.value)
+    }
+
+    private suspend fun loadAndSyncMergedChats(c: Client) {
+        val localPayload = sessionStore.loadMergedChatsJson()?.let { raw ->
+            runCatching { mergeJson.decodeFromString<MergedChatsPayload>(raw) }.getOrNull()
+        }
+        if (localPayload != null) {
+            _mergedPayload.value = localPayload
+        }
+        val remoteRaw = runCatching { c.accountData(MERGED_CHATS_ACCOUNT_DATA_TYPE) }.getOrNull()
+        val remotePayload = remoteRaw?.let { raw ->
+            runCatching { mergeJson.decodeFromString<MergedChatsPayload>(raw) }.getOrNull()
+        }
+        when {
+            remotePayload != null && (localPayload == null || remotePayload.updatedAtMs >= localPayload.updatedAtMs) -> {
+                _mergedPayload.value = remotePayload
+                sessionStore.saveMergedChatsJson(mergeJson.encodeToString(MergedChatsPayload.serializer(), remotePayload))
+            }
+            localPayload != null && (remotePayload == null || localPayload.updatedAtMs > remotePayload.updatedAtMs) -> {
+                runCatching {
+                    c.setAccountData(
+                        MERGED_CHATS_ACCOUNT_DATA_TYPE,
+                        mergeJson.encodeToString(MergedChatsPayload.serializer(), localPayload),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun persistMergedPayload(updated: MergedChatsPayload) {
+        _mergedPayload.value = updated
+        val encoded = mergeJson.encodeToString(MergedChatsPayload.serializer(), updated)
+        sessionStore.saveMergedChatsJson(encoded)
+        val c = client ?: return
+        scope.launch {
+            runCatching { c.setAccountData(MERGED_CHATS_ACCOUNT_DATA_TYPE, encoded) }
+                .onFailure { Log.w("ConfluoMatrix", "Failed to sync merged_chats account data", it) }
+        }
+    }
+
+    suspend fun mergeRooms(
+        roomIds: List<String>,
+        customName: String = "",
+        defaultRoomId: String? = null,
+    ): MergedChatGroup? = withContext(Dispatchers.IO) {
+        val distinctIds = roomIds.distinct().filter { it.isNotBlank() }
+        if (distinctIds.size < 2) return@withContext null
+        val now = System.currentTimeMillis()
+        val current = _mergedPayload.value
+        val remainingGroups = current.groups.mapNotNull { g ->
+            val filtered = g.roomIds.filterNot { it in distinctIds }
+            if (filtered.size >= 2) g.copy(roomIds = filtered) else null
+        }
+        val newGroup = MergedChatGroup(
+            id = UUID.randomUUID().toString(),
+            customName = customName.trim(),
+            roomIds = distinctIds,
+            defaultRoomId = defaultRoomId?.takeIf { it in distinctIds } ?: distinctIds.first(),
+            updatedAtMs = now,
+        )
+        persistMergedPayload(
+            current.copy(
+                groups = remainingGroups + newGroup,
+                updatedAtMs = now,
+            ),
+        )
+        newGroup
+    }
+
+    suspend fun updateMergedGroup(
+        groupId: String,
+        customName: String,
+        defaultRoomId: String?,
+        roomIds: List<String>,
+    ) = withContext(Dispatchers.IO) {
+        val distinctIds = roomIds.distinct().filter { it.isNotBlank() }
+        if (distinctIds.size < 2) {
+            unmergeGroup(groupId)
+            return@withContext
+        }
+        val now = System.currentTimeMillis()
+        val current = _mergedPayload.value
+        val updatedGroups = current.groups.map { g ->
+            if (g.id == groupId) {
+                g.copy(
+                    customName = customName.trim(),
+                    roomIds = distinctIds,
+                    defaultRoomId = defaultRoomId?.takeIf { it in distinctIds } ?: distinctIds.first(),
+                    updatedAtMs = now,
+                )
+            } else {
+                g
+            }
+        }
+        persistMergedPayload(current.copy(groups = updatedGroups, updatedAtMs = now))
+    }
+
+    suspend fun unmergeGroup(groupId: String) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val current = _mergedPayload.value
+        val updatedGroups = current.groups.filterNot { it.id == groupId }
+        if (updatedGroups.size == current.groups.size) return@withContext
+        persistMergedPayload(current.copy(groups = updatedGroups, updatedAtMs = now))
+    }
+
+    suspend fun dismissMergeSuggestion(key: String) = withContext(Dispatchers.IO) {
+        val current = _mergedPayload.value
+        if (key in current.dismissedSuggestionKeys) return@withContext
+        val now = System.currentTimeMillis()
+        persistMergedPayload(
+            current.copy(
+                dismissedSuggestionKeys = current.dismissedSuggestionKeys + key,
+                updatedAtMs = now,
+            ),
+        )
     }
 
     private suspend fun leaveAndForgetRoom(room: Room) {
@@ -969,16 +1252,18 @@ class MatrixClientManager(
 
     suspend fun openTimeline(
         roomId: String,
+        network: BridgeNetwork? = null,
         onMessagesUpdated: (List<ChatMessage>) -> Unit,
     ): TimelineSession? = withContext(Dispatchers.IO) {
         val room = getRoom(roomId) ?: return@withContext null
+        val resolvedNetwork = network ?: _rooms.value.firstOrNull { it.id == roomId }?.network
         val timeline = room.timeline()
         val items = mutableListOf<TimelineItem>()
         val handle = timeline.addListener(object : TimelineListener {
             override fun onUpdate(diff: List<TimelineDiff>) {
                 synchronized(items) {
                     applyTimelineDiff(items, diff)
-                    val mapped = items.mapNotNull { mapTimelineItem(it) }
+                    val mapped = items.mapNotNull { mapTimelineItem(it, roomId, resolvedNetwork) }
                     onMessagesUpdated(mapped)
                 }
             }
@@ -1023,7 +1308,11 @@ class MatrixClientManager(
         }
     }
 
-    private fun mapTimelineItem(item: TimelineItem): ChatMessage? {
+    private fun mapTimelineItem(
+        item: TimelineItem,
+        roomId: String,
+        network: BridgeNetwork?,
+    ): ChatMessage? {
         val event: EventTimelineItem = item.asEvent() ?: return null
         val uniqueId = item.uniqueId().toString()
         val eventId = when (val id = event.eventOrTransactionId) {
@@ -1034,8 +1323,13 @@ class MatrixClientManager(
             is ProfileDetails.Ready -> p.displayName ?: event.sender
             else -> event.sender
         }
+        val isOwnMessage = event.isOwn || synchronized(ownBridgeGhostIds) { event.sender in ownBridgeGhostIds }
         val senderAvatarUrl = (event.senderProfile as? ProfileDetails.Ready)?.avatarUrl
-        val senderName = contactNameResolver.resolveSenderDisplayName(rawSenderName, event.sender)
+        val senderName = contactNameResolver.resolveSenderDisplayName(
+            rawSenderName = rawSenderName,
+            senderUserId = event.sender,
+            isOwn = isOwnMessage,
+        )
         val sendStatus = when (event.localSendState) {
             is EventSendState.NotSentYet -> SendStatus.SENDING
             is EventSendState.SendingFailed -> SendStatus.FAILED
@@ -1061,7 +1355,7 @@ class MatrixClientManager(
                 eventId = eventId,
                 senderId = event.sender,
                 senderName = senderName,
-                isOwn = event.isOwn,
+                isOwn = isOwnMessage,
                 timestampMs = event.timestamp.toLong(),
                 body = sysText,
                 kind = MessageKind.NOTICE,
@@ -1116,7 +1410,7 @@ class MatrixClientManager(
                     senderId = event.sender,
                     senderName = senderName,
                     senderAvatarUrl = senderAvatarUrl,
-                    isOwn = event.isOwn,
+                    isOwn = isOwnMessage,
                     timestampMs = event.timestamp.toLong(),
                     body = mc.body,
                     kind = msgKind,
@@ -1128,6 +1422,8 @@ class MatrixClientManager(
                     reactions = reactions,
                     sendStatus = sendStatus,
                     isEdited = mc.isEdited,
+                    roomId = roomId,
+                    network = network,
                 )
             }
             is MsgLikeKind.Redacted -> ChatMessage(
@@ -1135,11 +1431,13 @@ class MatrixClientManager(
                 eventId = eventId,
                 senderId = event.sender,
                 senderName = senderName,
-                isOwn = event.isOwn,
+                isOwn = isOwnMessage,
                 timestampMs = event.timestamp.toLong(),
                 body = "Messaggio eliminato",
                 kind = MessageKind.REDACTED,
                 sendStatus = sendStatus,
+                roomId = roomId,
+                network = network,
             )
             else -> null
         }
@@ -1153,7 +1451,14 @@ class MatrixClientManager(
                 is ProfileDetails.Ready -> p.displayName ?: details.sender
                 else -> details.sender
             }
-            val sender = contactNameResolver.resolveSenderDisplayName(rawSender, details.sender)
+            val myId = _currentUserId.value
+            val isOwnReply = (myId != null && details.sender == myId) ||
+                synchronized(ownBridgeGhostIds) { details.sender in ownBridgeGhostIds }
+            val sender = contactNameResolver.resolveSenderDisplayName(
+                rawSenderName = rawSender,
+                senderUserId = details.sender,
+                isOwn = isOwnReply,
+            )
             val body = when (val c = details.content) {
                 is TimelineItemContent.MsgLike -> when (val k = c.content.kind) {
                     is MsgLikeKind.Message -> k.content.body

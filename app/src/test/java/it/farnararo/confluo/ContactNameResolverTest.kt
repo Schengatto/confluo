@@ -1,8 +1,13 @@
 package it.farnararo.confluo
 
 import it.farnararo.confluo.data.ContactNameResolver
+import it.farnararo.confluo.data.effectiveUnreadCount
+import it.farnararo.confluo.data.findOwnBridgeGhostIds
+import it.farnararo.confluo.model.BridgeNetwork
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ContactNameResolverTest {
@@ -64,5 +69,85 @@ class ContactNameResolverTest {
             "+393339283949",
             ContactNameResolver.extractPhoneCandidate("whatsapp_393339283949", emptyList()),
         )
+    }
+
+    @Test
+    fun hidesMatrixRoomAndUserIdsInChatNames() {
+        assertTrue(ContactNameResolver.isMatrixId("@alice:example.org"))
+        assertTrue(ContactNameResolver.isMatrixId("!abc123:example.org"))
+        assertFalse(ContactNameResolver.isMatrixId("Mario Rossi"))
+
+        assertEquals(
+            "Chat",
+            ContactNameResolver.sanitizeMatrixDisplayName("!abc123:example.org", isRoom = true),
+        )
+        assertEquals(
+            "+393339283949",
+            ContactNameResolver.sanitizeMatrixDisplayName("@whatsapp_393339283949:example.org", isRoom = true),
+        )
+        assertEquals(
+            "Chat",
+            ContactNameResolver.sanitizeMatrixDisplayName("@telegram_123456789:example.org", isRoom = true),
+        )
+        assertEquals(
+            "Utente",
+            ContactNameResolver.sanitizeMatrixDisplayName("@subito_987654:example.org", isRoom = false),
+        )
+        assertEquals(
+            "mario.rossi",
+            ContactNameResolver.sanitizeMatrixDisplayName("@instagram_mario.rossi:example.org", isRoom = false),
+        )
+        assertEquals(
+            "alice",
+            ContactNameResolver.sanitizeMatrixDisplayName("@alice:example.org", isRoom = false),
+        )
+        assertEquals(
+            "Tu",
+            ContactNameResolver.sanitizeMatrixDisplayName("@lorenzo:example.org", isRoom = false, isOwn = true),
+        )
+        assertEquals(
+            "Mario Rossi",
+            ContactNameResolver.sanitizeMatrixDisplayName("Mario Rossi", isRoom = true),
+        )
+        assertEquals(
+            "Utente",
+            ContactNameResolver.sanitizeMatrixDisplayName("lid-55602730500349", isRoom = false),
+        )
+        assertEquals(
+            "Tu",
+            ContactNameResolver.sanitizeMatrixDisplayName("lid-108293355778217", isRoom = false, isOwn = true),
+        )
+        assertEquals(
+            "Utente",
+            ContactNameResolver.sanitizeMatrixDisplayName("@whatsapp_lid-55602730500349:matrix.farnararo.it", isRoom = false),
+        )
+        assertEquals(
+            "alice, bob",
+            ContactNameResolver.sanitizeMatrixDisplayName("@alice:example.org, @bob:example.org", isRoom = true),
+        )
+    }
+
+    @Test
+    fun detectsOwnBridgeGhostAcrossDmRooms() {
+        val own = "@whatsapp_lid-108293355778217:matrix.farnararo.it"
+        val barbara = "@whatsapp_lid-55602730500349:matrix.farnararo.it"
+        val marco = "@whatsapp_393331234567:matrix.farnararo.it"
+
+        val detected = findOwnBridgeGhostIds(
+            mapOf(
+                BridgeNetwork.WHATSAPP to listOf(
+                    setOf(own, barbara),
+                    setOf(own, marco),
+                ),
+            ),
+        )
+        assertEquals(setOf(own), detected)
+    }
+
+    @Test
+    fun ownLatestMessageSuppressesUnreadCount() {
+        assertEquals(0, effectiveUnreadCount(rawUnreadCount = 3, isLatestFromMe = true))
+        assertEquals(0, effectiveUnreadCount(rawUnreadCount = 0, isLatestFromMe = true))
+        assertEquals(3, effectiveUnreadCount(rawUnreadCount = 3, isLatestFromMe = false))
     }
 }

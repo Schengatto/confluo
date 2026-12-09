@@ -357,6 +357,29 @@ object BridgeNetworkDetector {
                 )
         }
     }
+
+    fun isBridgeBotUserId(userId: String, homeserverDomain: String): Boolean {
+        val clean = userId.trim().lowercase()
+        if (!clean.startsWith("@") || !clean.contains(":")) return false
+        val domain = homeserverDomain.trim().lowercase()
+        if (domain.isNotEmpty() && !clean.endsWith(":$domain")) return false
+        val localpart = clean.removePrefix("@").substringBefore(":")
+        return BridgeNetwork.entries.any { net ->
+            net != BridgeNetwork.MATRIX && net.botLocalpartPrefixes.any { localpart == it }
+        }
+    }
+
+    fun detectBridgeGhostNetwork(userId: String, homeserverDomain: String): BridgeNetwork? {
+        if (isBridgeBotUserId(userId, homeserverDomain)) return null
+        val clean = userId.trim().lowercase()
+        if (!clean.startsWith("@") || !clean.contains(":")) return null
+        val domain = homeserverDomain.trim().lowercase()
+        if (domain.isNotEmpty() && !clean.endsWith(":$domain")) return null
+        return BridgeNetwork.entries.firstOrNull { net ->
+            net != BridgeNetwork.MATRIX &&
+                net.userIdMarkers.any { marker -> marker.startsWith("@") && clean.contains(marker) }
+        }
+    }
 }
 
 data class ChatRoomSummary(
@@ -375,7 +398,11 @@ data class ChatRoomSummary(
     val isBridgeBotRoom: Boolean,
     val memberUserIds: List<String> = emptyList(),
     val joinedMembersCount: Int = 2,
-)
+    val mergedGroupId: String? = null,
+    val mergedRooms: List<ChatRoomSummary> = emptyList(),
+) {
+    val isMerged: Boolean get() = mergedGroupId != null && mergedRooms.size > 1
+}
 
 enum class MessageKind {
     TEXT,
@@ -418,6 +445,8 @@ data class ChatMessage(
     val reactions: List<ReactionCount> = emptyList(),
     val sendStatus: SendStatus = SendStatus.SENT,
     val isEdited: Boolean = false,
+    val roomId: String = "",
+    val network: BridgeNetwork? = null,
 )
 
 data class BridgeStatus(
