@@ -5,8 +5,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-import re
-from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -17,26 +15,12 @@ from connectors.base import (
     ExternalMessage,
     ExternalSender,
     ExternalThread,
+    parse_iso_ms as _parse_iso_ms,
+    sanitize_localpart_suffix,
 )
 
 DEFAULT_STREAM_BASE_URL = "https://chat.stream-io-api.com"
 DEFAULT_SUBITO_TOKEN_URL = "https://hades.subito.it/v1/chat/token"
-
-
-def sanitize_localpart_suffix(raw_id: str) -> str:
-    """Normalize an external user ID into a safe Matrix localpart suffix."""
-    cleaned = re.sub(r"[^a-z0-9._=-]", "_", raw_id.strip().lower())
-    return cleaned or "unknown"
-
-
-def _parse_iso_ms(value: str | None) -> int:
-    if not value:
-        return 0
-    try:
-        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return int(dt.astimezone(timezone.utc).timestamp() * 1000)
-    except ValueError:
-        return 0
 
 
 def _decode_jwt_sub(token: str) -> str:

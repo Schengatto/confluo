@@ -182,6 +182,22 @@ enum class BridgeNetwork(
         botLocalpartPrefixes = listOf("subitobot"),
         userIdMarkers = listOf("@subito_", "subitobot", "subito"),
     ),
+    VINTED(
+        displayName = "Vinted",
+        shortLabel = "VT",
+        badgeColor = Color(0xFF007782),
+        category = BridgeCategory.MARKETPLACE,
+        botLocalpartPrefixes = listOf("vintedbot"),
+        userIdMarkers = listOf("@vinted_", "vintedbot", "vinted"),
+    ),
+    EBAY(
+        displayName = "eBay",
+        shortLabel = "EB",
+        badgeColor = Color(0xFFE53238),
+        category = BridgeCategory.MARKETPLACE,
+        botLocalpartPrefixes = listOf("ebaybot"),
+        userIdMarkers = listOf("@ebay_", "ebaybot", "ebay"),
+    ),
     CLAUDE(
         displayName = "Claude Duet",
         shortLabel = "CL",

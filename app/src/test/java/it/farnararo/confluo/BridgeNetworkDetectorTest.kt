@@ -74,6 +74,10 @@ class BridgeNetworkDetectorTest {
             BridgeNetworkDetector.detectNetwork("Marco — Bicicletta", null, null, listOf("@subito_buyer_42:example.org")),
         )
         assertEquals(
+            BridgeNetwork.VINTED,
+            BridgeNetworkDetector.detectNetwork("giulia_vintage — Giacca denim", null, null, listOf("@vinted_555:example.org")),
+        )
+        assertEquals(
             BridgeNetwork.CLAUDE,
             BridgeNetworkDetector.detectNetwork("Claude", null, null, listOf("@claudebot:example.org")),
         )
@@ -128,6 +132,18 @@ class BridgeNetworkDetectorTest {
             BridgeNetworkDetector.isBridgeBotRoom(
                 displayName = "Marco — Bicicletta",
                 memberUserIds = listOf("@alice:example.org", "@subito_buyer_42:example.org"),
+            ),
+        )
+        assertTrue(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "Vinted",
+                memberUserIds = listOf("@alice:example.org", "@vintedbot:example.org"),
+            ),
+        )
+        assertFalse(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "giulia_vintage — Giacca denim",
+                memberUserIds = listOf("@alice:example.org", "@vinted_555:example.org"),
             ),
         )
         assertTrue(

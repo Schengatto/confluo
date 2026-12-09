@@ -151,6 +151,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         .combine(manager.rooms) { payload, _ -> payload.groups }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val autoMergeEnabled: StateFlow<Boolean> = manager.mergedPayload
+        .combine(manager.rooms) { payload, _ -> payload.autoMergeEnabled }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
     val inboxRooms: StateFlow<List<ChatRoomSummary>> = combine(
         manager.rooms,
         manager.mergedPayload,
@@ -373,6 +377,12 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     fun dismissMergeSuggestion(key: String) {
         viewModelScope.launch {
             manager.dismissMergeSuggestion(key)
+        }
+    }
+
+    fun setAutoMergeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            manager.setAutoMergeEnabled(enabled)
         }
     }
 
@@ -799,6 +809,8 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         BridgeNetwork.SLACK -> "!slack"
         BridgeNetwork.LINKEDIN -> "!linkedin"
         BridgeNetwork.SUBITO -> "!subito"
+        BridgeNetwork.VINTED -> "!vinted"
+        BridgeNetwork.EBAY -> "!ebay"
         else -> null
     }
 

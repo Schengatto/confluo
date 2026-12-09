@@ -11,8 +11,10 @@ from typing import Any
 import yaml
 from aiohttp import web
 
-from connectors.base import BaseConnector, ExternalMessage, ExternalThread
-from connectors.subito import SubitoConnector, sanitize_localpart_suffix
+from connectors.base import BaseConnector, ExternalMessage, ExternalThread, sanitize_localpart_suffix
+from connectors.ebay import EbayConnector
+from connectors.subito import SubitoConnector
+from connectors.vinted import VintedConnector
 from matrix_api import MatrixAppserviceClient
 from store import BridgeStore
 
@@ -433,7 +435,7 @@ async def main() -> None:
 
     store = BridgeStore(data_dir / "bridge.db")
     matrix = MatrixAppserviceClient(homeserver, as_token, domain)
-    connectors: list[BaseConnector] = [SubitoConnector()]
+    connectors: list[BaseConnector] = [SubitoConnector(), VintedConnector(), EbayConnector()]
 
     bridge = AppserviceBridge(
         matrix=matrix,

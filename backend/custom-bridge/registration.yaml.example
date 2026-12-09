@@ -15,5 +15,13 @@ namespaces:
       regex: "@subitobot:.*"
     - exclusive: true
       regex: "@subito_.*:.*"
+    - exclusive: true
+      regex: "@vintedbot:.*"
+    - exclusive: true
+      regex: "@vinted_.*:.*"
+    - exclusive: true
+      regex: "@ebaybot:.*"
+    - exclusive: true
+      regex: "@ebay_.*:.*"
   aliases: []
   rooms: []

@@ -17,6 +17,8 @@ import it.farnararo.confluo.model.ReactionCount
 import it.farnararo.confluo.model.SendStatus
 import it.farnararo.confluo.model.SyncStatus
 import it.farnararo.confluo.model.UserSearchHit
+import it.farnararo.confluo.model.applyAutoMerge
+import it.farnararo.confluo.model.extractAutoMergePhoneKeyForRooms
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -561,6 +563,7 @@ class MatrixClientManager(
             _rooms.value = sorted
             hasCompletedInitialRoomRefresh = true
             updateBridgeStatuses(sorted)
+            runAutoMergeIfEnabled(sorted)
             if (pendingBridgeInvites.isNotEmpty()) {
                 enqueueBridgeAutoJoins(pendingBridgeInvites)
             }
@@ -862,6 +865,7 @@ class MatrixClientManager(
         BridgeNetwork.LINKEDIN,
         BridgeNetwork.SUBITO,
         BridgeNetwork.VINTED,
+        BridgeNetwork.EBAY,
         BridgeNetwork.MUSE,
     )
 
@@ -1018,9 +1022,40 @@ class MatrixClientManager(
     suspend fun unmergeGroup(groupId: String) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val current = _mergedPayload.value
+        val targetGroup = current.groups.firstOrNull { it.id == groupId } ?: return@withContext
         val updatedGroups = current.groups.filterNot { it.id == groupId }
-        if (updatedGroups.size == current.groups.size) return@withContext
-        persistMergedPayload(current.copy(groups = updatedGroups, updatedAtMs = now))
+        val roomsById = _rooms.value.associateBy { it.id }
+        val memberRooms = targetGroup.roomIds.mapNotNull { roomsById[it] }
+        val autoKey = targetGroup.autoMergeKey ?: extractAutoMergePhoneKeyForRooms(memberRooms)
+        val updatedExcluded = if (autoKey != null && autoKey !in current.excludedAutoMergeKeys) {
+            current.excludedAutoMergeKeys + autoKey
+        } else {
+            current.excludedAutoMergeKeys
+        }
+        persistMergedPayload(
+            current.copy(
+                groups = updatedGroups,
+                excludedAutoMergeKeys = updatedExcluded,
+                updatedAtMs = now,
+            ),
+        )
+    }
+
+    suspend fun setAutoMergeEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
+        val current = _mergedPayload.value
+        if (current.autoMergeEnabled == enabled) return@withContext
+        val now = System.currentTimeMillis()
+        val updated = current.copy(autoMergeEnabled = enabled, updatedAtMs = now)
+        persistMergedPayload(updated)
+        if (enabled) {
+            runAutoMergeIfEnabled(_rooms.value)
+        }
+    }
+
+    private suspend fun runAutoMergeIfEnabled(rooms: List<ChatRoomSummary>) {
+        val current = _mergedPayload.value
+        val next = applyAutoMerge(rooms, current, System.currentTimeMillis()) ?: return
+        persistMergedPayload(next)
     }
 
     suspend fun dismissMergeSuggestion(key: String) = withContext(Dispatchers.IO) {

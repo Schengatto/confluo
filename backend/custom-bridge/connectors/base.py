@@ -4,7 +4,26 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import re
 from typing import Any
+
+
+def sanitize_localpart_suffix(raw_id: str) -> str:
+    """Normalize an external user ID into a safe Matrix localpart suffix."""
+    cleaned = re.sub(r"[^a-z0-9._=-]", "_", raw_id.strip().lower())
+    return cleaned or "unknown"
+
+
+def parse_iso_ms(value: str | None) -> int:
+    """Parse an ISO-8601 timestamp string into UTC epoch milliseconds."""
+    if not value:
+        return 0
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return int(dt.astimezone(timezone.utc).timestamp() * 1000)
+    except ValueError:
+        return 0
 
 
 @dataclass(frozen=True)

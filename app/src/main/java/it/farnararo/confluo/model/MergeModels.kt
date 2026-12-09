@@ -20,12 +20,16 @@ data class MergedChatGroup(
     val roomIds: List<String>,
     val defaultRoomId: String? = null,
     val updatedAtMs: Long = 0L,
+    val isAutoMerged: Boolean = false,
+    val autoMergeKey: String? = null,
 )
 
 @Serializable
 data class MergedChatsPayload(
     val groups: List<MergedChatGroup> = emptyList(),
     val dismissedSuggestionKeys: List<String> = emptyList(),
+    val autoMergeEnabled: Boolean = true,
+    val excludedAutoMergeKeys: List<String> = emptyList(),
     val updatedAtMs: Long = 0L,
 )
 
@@ -200,7 +204,7 @@ fun computeMergeSuggestions(
 }
 
 private val PHONE_ONLY_REGEX = Regex("""^\+?[\d\s\-().]{7,20}$""")
-private val GHOST_PHONE_REGEX = Regex("""^@?(?:whatsapp|signal|gmessages|telegram)_(\d{7,18})(?::|$)""", RegexOption.IGNORE_CASE)
+private val GHOST_PHONE_REGEX = Regex("""^@?(?:whatsapp|signal|gmessages|google_messages)_(\d{8,18})(?::|$)""", RegexOption.IGNORE_CASE)
 private val WHITESPACE_REGEX = Regex("""\s+""")
 
 private fun extractNormalizedPhoneKey(room: ChatRoomSummary): String? {
@@ -208,15 +212,106 @@ private fun extractNormalizedPhoneKey(room: ChatRoomSummary): String? {
         val m = GHOST_PHONE_REGEX.find(uid.trim())
         if (m != null) {
             val digits = m.groupValues[1]
-            if (digits.length >= 7) return digits.takeLast(10)
+            if (digits.length >= 8) return digits.takeLast(10)
         }
     }
     val rawName = room.displayName.trim()
     if (PHONE_ONLY_REGEX.matches(rawName)) {
         val digits = rawName.filter { it.isDigit() }
-        if (digits.length >= 7) return digits.takeLast(10)
+        if (digits.length >= 8) return digits.takeLast(10)
     }
     return null
+}
+
+/**
+ * Calcola i nuovi gruppi o espansioni da applicare in modalità auto-merge.
+ * Unisce SOLO DM 1-a-1 su >= 2 reti distinte che condividono un numero di telefono forte
+ * (mai per solo nome, per evitare falsi positivi), rispettando [MergedChatsPayload.excludedAutoMergeKeys].
+ * Ritorna `null` se non ci sono modifiche da applicare.
+ */
+fun applyAutoMerge(
+    rooms: List<ChatRoomSummary>,
+    payload: MergedChatsPayload,
+    nowMs: Long,
+    idGenerator: () -> String = { java.util.UUID.randomUUID().toString() },
+): MergedChatsPayload? {
+    if (!payload.autoMergeEnabled || rooms.isEmpty()) return null
+
+    val excludedKeys = payload.excludedAutoMergeKeys.toSet()
+    val roomToGroupIdx = mutableMapOf<String, Int>()
+    payload.groups.forEachIndexed { idx, g ->
+        g.roomIds.forEach { rid -> roomToGroupIdx[rid] = idx }
+    }
+
+    val eligibleRooms = rooms.filter { room ->
+        !room.isMerged &&
+            !room.isBridgeBotRoom &&
+            room.isDirect &&
+            room.joinedMembersCount <= 2
+    }
+
+    val byPhoneKey = linkedMapOf<String, MutableList<ChatRoomSummary>>()
+    for (room in eligibleRooms) {
+        val phone = extractNormalizedPhoneKey(room) ?: continue
+        byPhoneKey.getOrPut("phone:$phone") { mutableListOf() }.add(room)
+    }
+
+    val mutableGroups = payload.groups.toMutableList()
+    var changed = false
+
+    for ((key, matchedRooms) in byPhoneKey) {
+        if (key in excludedKeys) continue
+        if (matchedRooms.map { it.network }.distinct().size < 2) continue
+
+        val existingGroupIndices = matchedRooms.mapNotNull { roomToGroupIdx[it.id] }.distinct()
+        if (existingGroupIndices.size > 1) {
+            // Già divise in gruppi manuali distinti: non toccare.
+            continue
+        }
+
+        if (existingGroupIndices.size == 1) {
+            val gIdx = existingGroupIndices.first()
+            val existing = mutableGroups[gIdx]
+            val missingIds = matchedRooms.map { it.id }.filterNot { it in existing.roomIds }
+            if (missingIds.isNotEmpty()) {
+                mutableGroups[gIdx] = existing.copy(
+                    roomIds = existing.roomIds + missingIds,
+                    updatedAtMs = nowMs,
+                )
+                missingIds.forEach { roomToGroupIdx[it] = gIdx }
+                changed = true
+            }
+        } else {
+            val sorted = matchedRooms.sortedByDescending { it.lastTimestampMs }
+            val newIds = sorted.map { it.id }.distinct()
+            if (newIds.size >= 2) {
+                val newGroup = MergedChatGroup(
+                    id = idGenerator(),
+                    customName = "",
+                    roomIds = newIds,
+                    defaultRoomId = newIds.first(),
+                    updatedAtMs = nowMs,
+                    isAutoMerged = true,
+                    autoMergeKey = key,
+                )
+                val newIdx = mutableGroups.size
+                mutableGroups += newGroup
+                newIds.forEach { roomToGroupIdx[it] = newIdx }
+                changed = true
+            }
+        }
+    }
+
+    if (!changed) return null
+    return payload.copy(
+        groups = mutableGroups,
+        updatedAtMs = nowMs,
+    )
+}
+
+fun extractAutoMergePhoneKeyForRooms(rooms: List<ChatRoomSummary>): String? {
+    val keys = rooms.mapNotNull { extractNormalizedPhoneKey(it) }.distinct()
+    return if (keys.size == 1) "phone:${keys.first()}" else null
 }
 
 private fun extractTwoWordNameKey(displayName: String): String? {
