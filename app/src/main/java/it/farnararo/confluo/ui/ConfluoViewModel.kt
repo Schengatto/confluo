@@ -2,6 +2,7 @@ package it.farnararo.confluo.ui
 
 import android.app.Application
 import android.net.Uri
+import android.util.Log
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -19,6 +20,7 @@ import it.farnararo.confluo.model.UserSearchHit
 import it.farnararo.confluo.push.PushRegistrar
 import it.farnararo.confluo.push.PushSyncWorker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -128,9 +130,16 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     val userSearchResults: StateFlow<List<UserSearchHit>> = _userSearchResults.asStateFlow()
 
     private var wizardTimelineSession: TimelineSession? = null
+    private var wizardTimeoutJob: Job? = null
     private var wizardStartMs: Long = 0L
     private val _wizardState = MutableStateFlow<BridgeWizardState?>(null)
     val wizardState: StateFlow<BridgeWizardState?> = _wizardState.asStateFlow()
+    private var lastWizardCommand: String? = null
+    private var retriedLoginAfterCancel = false
+    private var handledLoginInProgressMsgId: String? = null
+    private var pendingRetryAfterCancel: String? = null
+    private var autoCancelFallbackJob: Job? = null
+    private val ignoredWizardBotMsgIds = mutableSetOf<String>()
 
     init {
         viewModelScope.launch {
@@ -217,8 +226,14 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         _replyingTo.value = null
         _editingMessage.value = null
         viewModelScope.launch {
-            activeTimelineSession = manager.openTimeline(roomId) { msgs ->
+            val session = manager.openTimeline(roomId) { msgs ->
                 _messages.value = msgs
+            }
+            activeTimelineSession = session
+            if (session != null && _messages.value.isEmpty()) {
+                withContext(Dispatchers.IO) {
+                    runCatching { session.timeline.paginateBackwards(30u) }
+                }
             }
         }
     }
@@ -443,6 +458,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                     )
                     return@launch
                 }
+                _wizardState.value = _wizardState.value?.copy(roomId = created)
                 created
             }
 
@@ -475,12 +491,56 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                 errorMessage = null,
             )
             wizardStartMs = System.currentTimeMillis()
+            lastWizardCommand = trimmed
+            if (trimmed.lowercase().startsWith("login")) {
+                retriedLoginAfterCancel = false
+            }
+            Log.d("ConfluoWizard", "Sending '$trimmed' to ${current.bridge.network} roomId=$roomId (isNewRoom=$isNewRoom)")
             runCatching { manager.sendText(timeline, trimmed, null) }.onFailure { err ->
+                Log.w("ConfluoWizard", "sendText failed", err)
                 _wizardState.value = _wizardState.value?.copy(
                     step = WizardStep.ERROR,
                     errorMessage = err.localizedMessage ?: "Errore invio comando",
                 )
+                return@launch
             }
+            wizardTimeoutJob?.cancel()
+            startWizardTimeout()
+        }
+    }
+
+    private fun startWizardTimeout() {
+        wizardTimeoutJob?.cancel()
+        wizardTimeoutJob = viewModelScope.launch {
+            delay(12_000)
+            val latest = _wizardState.value
+            if (latest != null && latest.step == WizardStep.WAITING_BOT) {
+                Log.w("ConfluoWizard", "Timeout waiting bot reply for ${latest.bridge.botUserId} in ${latest.roomId}")
+                _wizardState.value = latest.copy(
+                    step = WizardStep.ERROR,
+                    errorMessage = "Nessuna risposta da ${latest.bridge.botUserId}. Verifica che il bridge ${latest.bridge.network.displayName} sia attivo sul server o apri la chat diretta.",
+                )
+            }
+        }
+    }
+
+    private fun sendPendingRetryAfterCancel() {
+        val pendingCmd = pendingRetryAfterCancel ?: return
+        pendingRetryAfterCancel = null
+        autoCancelFallbackJob?.cancel()
+        autoCancelFallbackJob = null
+        val timeline = wizardTimelineSession?.timeline ?: return
+        viewModelScope.launch {
+            wizardStartMs = System.currentTimeMillis()
+            Log.d("ConfluoWizard", "Retrying '$pendingCmd' after cancel")
+            runCatching { manager.sendText(timeline, pendingCmd, null) }.onFailure { err ->
+                _wizardState.value = _wizardState.value?.copy(
+                    step = WizardStep.ERROR,
+                    errorMessage = err.localizedMessage ?: "Errore invio comando",
+                )
+                return@launch
+            }
+            startWizardTimeout()
         }
     }
 
@@ -488,12 +548,62 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         val state = _wizardState.value ?: return
         val recentBotMsgs = msgs.filter { msg ->
             !msg.isOwn &&
-                msg.timestampMs >= wizardStartMs - 2000L &&
+                msg.id !in ignoredWizardBotMsgIds &&
+                msg.timestampMs >= wizardStartMs - 10_000L &&
                 !msg.body.trim().lowercase().startsWith("hello, i'm a ")
         }
         val latestBot = recentBotMsgs.lastOrNull() ?: return
-
         val bodyLower = latestBot.body.lowercase()
+
+        if (pendingRetryAfterCancel != null) {
+            if (bodyLower.contains("cancelled") ||
+                bodyLower.contains("canceled") ||
+                bodyLower.contains("no login")
+            ) {
+                ignoredWizardBotMsgIds.add(latestBot.id)
+                sendPendingRetryAfterCancel()
+            }
+            return
+        }
+
+        wizardTimeoutJob?.cancel()
+        Log.d("ConfluoWizard", "Bot reply (${state.bridge.network}): kind=${latestBot.kind} body='${latestBot.body.take(120)}'")
+
+        val isLoginInProgress = !bodyLower.contains("cancelled") && !bodyLower.contains("canceled") && (
+            bodyLower.contains("already have a login in progress") ||
+                bodyLower.contains("login already in progress") ||
+                bodyLower.contains("login in progress")
+            )
+        if (isLoginInProgress) {
+            ignoredWizardBotMsgIds.add(latestBot.id)
+            if (!retriedLoginAfterCancel && latestBot.id != handledLoginInProgressMsgId) {
+                val pendingCmd = lastWizardCommand
+                val timeline = wizardTimelineSession?.timeline
+                if (pendingCmd != null && pendingCmd.lowercase().startsWith("login") && timeline != null) {
+                    retriedLoginAfterCancel = true
+                    handledLoginInProgressMsgId = latestBot.id
+                    pendingRetryAfterCancel = pendingCmd
+                    _wizardState.value = state.copy(
+                        step = WizardStep.WAITING_BOT,
+                        qrImageBytes = null,
+                        errorMessage = null,
+                    )
+                    viewModelScope.launch {
+                        Log.d("ConfluoWizard", "Cancelling previous login in progress and retrying '$pendingCmd'")
+                        runCatching { manager.sendText(timeline, "cancel", null) }
+                    }
+                    autoCancelFallbackJob?.cancel()
+                    autoCancelFallbackJob = viewModelScope.launch {
+                        delay(1500)
+                        if (pendingRetryAfterCancel != null) {
+                            sendPendingRetryAfterCancel()
+                        }
+                    }
+                    return
+                }
+            }
+        }
+
         if (bodyLower.contains("successfully logged in") ||
             bodyLower.contains("logged in as") ||
             bodyLower.contains("already logged in")
@@ -528,8 +638,17 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeBridgeWizard() {
+        wizardTimeoutJob?.cancel()
+        wizardTimeoutJob = null
+        autoCancelFallbackJob?.cancel()
+        autoCancelFallbackJob = null
         wizardTimelineSession?.close()
         wizardTimelineSession = null
+        lastWizardCommand = null
+        retriedLoginAfterCancel = false
+        handledLoginInProgressMsgId = null
+        pendingRetryAfterCancel = null
+        ignoredWizardBotMsgIds.clear()
         _wizardState.value = null
     }
 

@@ -114,5 +114,44 @@ class BridgeNetworkDetectorTest {
                 memberUserIds = listOf("@alice:example.org", "@claudebot:example.org"),
             ),
         )
+        assertTrue(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "WhatsApp",
+                memberUserIds = emptyList(),
+            ),
+        )
+        assertTrue(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "X",
+                memberUserIds = emptyList(),
+            ),
+        )
+        assertTrue(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "Chat sconosciuta",
+                memberUserIds = emptyList(),
+                lastMessage = "This is not your management room",
+            ),
+        )
+        assertEquals(
+            BridgeNetwork.X,
+            BridgeNetworkDetector.detectNetwork("X", null, null, emptyList()),
+        )
+        assertFalse(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "Joseph Schito",
+                memberUserIds = listOf("@telegrambot:example.org", "@telegram_352706140:example.org"),
+                isDirect = true,
+                joinedMembersCount = 4,
+            ),
+        )
+        assertFalse(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "YouRec beta",
+                memberUserIds = listOf("@telegrambot:example.org"),
+                isDirect = false,
+                joinedMembersCount = 102,
+            ),
+        )
     }
 }

@@ -90,6 +90,7 @@ The generated APK will be at `app/build/outputs/apk/debug/app-debug.apk`.
 Confluo connects to **your own** Matrix homeserver (Synapse with native Sliding Sync, MSC4186) and Mautrix bridges. At login you can enter either your server name (resolved via `.well-known`) or the homeserver URL.
 
 - Quick-start Docker stack: [`backend/README.md`](backend/README.md) & [`backend/docker-compose.yml`](backend/docker-compose.yml)
+- Automated deployment runbook for AI agents: [`backend/AGENT_INSTALL.md`](backend/AGENT_INSTALL.md)
 - Full architecture, push (UnifiedPush + `ntfy` as Matrix push gateway), and AI bot setup: [`SERVER_SETUP.md`](SERVER_SETUP.md)
 
 ## Privacy

@@ -243,6 +243,14 @@ object BridgeNetworkDetector {
             topic?.let { append(it.lowercase()) }
         }
 
+        // Controlla se il displayName corrisponde esattamente al nome di una rete (es. bot room "X", "WhatsApp", "Telegram")
+        val trimmedName = displayName?.trim()?.lowercase().orEmpty()
+        if (trimmedName.isNotEmpty()) {
+            BridgeNetwork.entries
+                .firstOrNull { it != BridgeNetwork.MATRIX && it.displayName.lowercase() == trimmedName }
+                ?.let { return it }
+        }
+
         // Controlla prima i prefissi dei ghost user / bot (es. @whatsapp_12345:example.org)
         for (network in BridgeNetwork.entries) {
             if (network == BridgeNetwork.MATRIX) continue
@@ -274,18 +282,67 @@ object BridgeNetworkDetector {
     fun isBridgeBotRoom(
         displayName: String?,
         memberUserIds: List<String>,
+        lastMessage: String? = null,
+        isDirect: Boolean = true,
+        joinedMembersCount: Int? = null,
     ): Boolean {
+        if (joinedMembersCount != null && joinedMembersCount > 2) return false
+
+        val hasGhostUser = memberUserIds.any { uid ->
+            val lower = uid.lowercase()
+            BridgeNetwork.entries.any { net ->
+                net != BridgeNetwork.MATRIX &&
+                    net.userIdMarkers.any { marker -> marker.startsWith("@") && lower.contains(marker) }
+            }
+        }
+        if (hasGhostUser) return false
+
+        val lowerName = displayName?.trim()?.lowercase().orEmpty()
+        if (lowerName.endsWith("bridge bot") || lowerName.contains("mautrix-")) return true
+
+        val isExactNetworkName = lowerName.isNotEmpty() && BridgeNetwork.entries.any {
+            it != BridgeNetwork.MATRIX &&
+                it.category != BridgeCategory.AI &&
+                it.displayName.lowercase() == lowerName
+        }
+        if (isExactNetworkName) return true
+
         val botPrefixes = BridgeNetwork.entries
             .filter { it.category != BridgeCategory.AI }
             .flatMap { it.botLocalpartPrefixes }
-        val hasOnlyBotAndSelf = memberUserIds.isNotEmpty() && memberUserIds.any { uid ->
+        val hasOnlyBotAndSelf = isDirect && memberUserIds.isNotEmpty() && memberUserIds.any { uid ->
             val localpart = uid.removePrefix("@").substringBefore(":").lowercase()
             botPrefixes.any { prefix -> localpart == prefix }
         }
         if (hasOnlyBotAndSelf && memberUserIds.size <= 2) return true
 
-        val lowerName = displayName?.lowercase().orEmpty()
-        return lowerName.endsWith("bridge bot") || lowerName.contains("mautrix-")
+        val lowerMsg = lastMessage?.lowercase().orEmpty()
+        if (lowerMsg.isNotEmpty()) {
+            val botMsgMarkers = listOf(
+                "bridge bot",
+                "management room",
+                "use `help` for help",
+                "specify a login flow",
+                "successfully logged in as",
+            )
+            if (botMsgMarkers.any { lowerMsg.contains(it) }) return true
+        }
+
+        return false
+    }
+
+    fun isBridgeUserId(userId: String, homeserverDomain: String): Boolean {
+        val clean = userId.trim().lowercase()
+        if (!clean.startsWith("@") || !clean.contains(":")) return false
+        val domain = homeserverDomain.trim().lowercase()
+        if (domain.isNotEmpty() && !clean.endsWith(":$domain")) return false
+        val localpart = clean.removePrefix("@").substringBefore(":")
+        return BridgeNetwork.entries.any { net ->
+            net != BridgeNetwork.MATRIX && (
+                net.botLocalpartPrefixes.any { localpart == it } ||
+                    net.userIdMarkers.any { marker -> marker.startsWith("@") && clean.contains(marker) }
+                )
+        }
     }
 }
 
@@ -303,6 +360,7 @@ data class ChatRoomSummary(
     val network: BridgeNetwork,
     val avatarUrl: String?,
     val isBridgeBotRoom: Boolean,
+    val memberUserIds: List<String> = emptyList(),
 )
 
 enum class MessageKind {
