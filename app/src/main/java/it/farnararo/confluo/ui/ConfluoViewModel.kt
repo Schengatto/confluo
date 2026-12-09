@@ -145,6 +145,9 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     private val _showBridgeBots = MutableStateFlow(false)
     val showBridgeBots: StateFlow<Boolean> = _showBridgeBots.asStateFlow()
 
+    private val _showOnboarding = MutableStateFlow(false)
+    val showOnboarding: StateFlow<Boolean> = _showOnboarding.asStateFlow()
+
     val allRooms: StateFlow<List<ChatRoomSummary>> = manager.rooms
 
     val mergedGroups: StateFlow<List<MergedChatGroup>> = manager.mergedPayload
@@ -257,20 +260,23 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         username: String,
         password: String,
     ) {
-        if (homeserverUrl.isBlank() || username.isBlank() || password.isBlank()) {
+        val trimmedServer = homeserverUrl.trim()
+        val trimmedUser = username.trim()
+        if (trimmedServer.isBlank() || trimmedUser.isBlank() || password.isBlank()) {
             _loginError.value = "Inserisci server, username e password"
             return
         }
         viewModelScope.launch {
             _isLoggingIn.value = true
             _loginError.value = null
-            val res = manager.login(homeserverUrl, username, password)
+            val res = manager.login(trimmedServer, trimmedUser, password)
             res.onFailure { err ->
-                _loginError.value = err.localizedMessage ?: "Login fallito"
+                _loginError.value = WhiteGloveCopy.humanizeLoginError(err.localizedMessage ?: err.message)
             }
             res.onSuccess {
                 // Nuovo dispositivo: se le notifiche erano attive, registra di nuovo il pusher.
                 if (sessionStore.pushSettings().enabled) PushRegistrar.register(app)
+                _showOnboarding.value = !sessionStore.isOnboardingCompleted()
             }
             _isLoggingIn.value = false
         }
@@ -281,8 +287,20 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             closeRoom()
             PushSyncWorker.cancel(app)
             PushRegistrar.unregister(app)
+            _showOnboarding.value = false
             manager.logout()
         }
+    }
+
+    fun completeOnboarding() {
+        _showOnboarding.value = false
+        viewModelScope.launch {
+            sessionStore.setOnboardingCompleted(true)
+        }
+    }
+
+    fun openOnboarding() {
+        _showOnboarding.value = true
     }
 
     fun clearCacheAndResync(onResult: (Result<Unit>) -> Unit) {

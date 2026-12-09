@@ -42,6 +42,8 @@ import it.farnararo.confluo.ui.BridgesScreen
 import it.farnararo.confluo.ui.ChatScreen
 import it.farnararo.confluo.ui.InboxScreen
 import it.farnararo.confluo.ui.LoginScreen
+import it.farnararo.confluo.ui.MergeChatsScreen
+import it.farnararo.confluo.ui.OnboardingScreen
 import it.farnararo.confluo.ui.SettingsScreen
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
@@ -68,6 +70,7 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
     val isLoggedIn by vm.isLoggedIn.collectAsState()
     val isLoggingIn by vm.isLoggingIn.collectAsState()
     val loginError by vm.loginError.collectAsState()
+    val showOnboarding by vm.showOnboarding.collectAsState()
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -77,6 +80,15 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 context,
                 Manifest.permission.READ_CONTACTS,
             ) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    var hasNotificationsPermission by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED,
         )
     }
     var contactsPromptedThisSession by remember { mutableStateOf(false) }
@@ -91,6 +103,13 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
             ) == PackageManager.PERMISSION_GRANTED
         hasContactsPermission = contactsNowGranted
         if (contactsNowGranted) vm.refreshContacts()
+
+        hasNotificationsPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            results[Manifest.permission.POST_NOTIFICATIONS] == true ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -104,6 +123,11 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                     hasContactsPermission = grantedNow
                     if (grantedNow) vm.refreshContacts()
                 }
+                hasNotificationsPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ) == PackageManager.PERMISSION_GRANTED
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -127,8 +151,14 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
         }
     }
 
-    LaunchedEffect(isLoggedIn) {
-        if (!isLoggedIn) return@LaunchedEffect
+    val requestNotificationsPermission: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissionsLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+        }
+    }
+
+    LaunchedEffect(isLoggedIn, showOnboarding) {
+        if (!isLoggedIn || showOnboarding) return@LaunchedEffect
         val missing = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val notifGranted = ContextCompat.checkSelfPermission(
@@ -233,6 +263,14 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 },
                 onOpenBridges = { navController.navigate("bridges") },
                 onOpenSettings = { navController.navigate("settings") },
+                onOpenMergeScreen = { initialRoomId ->
+                    if (initialRoomId == null) {
+                        navController.navigate("merge")
+                    } else {
+                        val encoded = URLEncoder.encode(initialRoomId, StandardCharsets.UTF_8.name())
+                        navController.navigate("merge?roomId=$encoded")
+                    }
+                },
                 onMergeRooms = { roomIds, customName, defaultRoomId ->
                     vm.mergeRooms(roomIds, customName, defaultRoomId)
                 },
@@ -293,6 +331,52 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
             )
         }
 
+        composable("merge") {
+            val mergedIds = remember(mergedGroups) {
+                mergedGroups.flatMap { it.roomIds }.toSet()
+            }
+            MergeChatsScreen(
+                allRooms = allRooms,
+                mergedRoomIds = mergedIds,
+                suggestions = mergeSuggestions,
+                initialRoomId = null,
+                onBack = { navController.popBackStack() },
+                onAcceptSuggestion = { suggestion ->
+                    val ids = suggestion.rooms.map { it.id }
+                    vm.mergeRooms(ids, "", ids.firstOrNull())
+                },
+                onDismissSuggestion = vm::dismissMergeSuggestion,
+                onMergeManual = { roomIds, defaultRoomId ->
+                    vm.mergeRooms(roomIds, "", defaultRoomId)
+                },
+                onLoadAvatar = vm::loadAvatar,
+            )
+        }
+
+        composable("merge?roomId={roomId}") { backStackEntry ->
+            val encodedId = backStackEntry.arguments?.getString("roomId")
+            val initialRoomId = encodedId?.let { URLDecoder.decode(it, StandardCharsets.UTF_8.name()) }
+            val mergedIds = remember(mergedGroups) {
+                mergedGroups.flatMap { it.roomIds }.toSet()
+            }
+            MergeChatsScreen(
+                allRooms = allRooms,
+                mergedRoomIds = mergedIds,
+                suggestions = mergeSuggestions,
+                initialRoomId = initialRoomId,
+                onBack = { navController.popBackStack() },
+                onAcceptSuggestion = { suggestion ->
+                    val ids = suggestion.rooms.map { it.id }
+                    vm.mergeRooms(ids, "", ids.firstOrNull())
+                },
+                onDismissSuggestion = vm::dismissMergeSuggestion,
+                onMergeManual = { roomIds, defaultRoomId ->
+                    vm.mergeRooms(roomIds, "", defaultRoomId)
+                },
+                onLoadAvatar = vm::loadAvatar,
+            )
+        }
+
         composable("bridges") {
             BridgesScreen(
                 bridges = bridgeStatuses,
@@ -332,9 +416,33 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 onRecoverEncryption = vm::recoverEncryption,
                 onSavePushSettings = vm::savePushSettings,
                 onClearCacheAndResync = vm::clearCacheAndResync,
+                onOpenOnboarding = vm::openOnboarding,
                 onLogout = vm::logout,
                 onBack = { navController.popBackStack() },
             )
         }
+    }
+
+    if (showOnboarding) {
+        OnboardingScreen(
+            syncStatus = syncStatus,
+            initialSyncState = initialSyncState,
+            connectedBridgesCount = bridgeStatuses.count { it.isConnected },
+            hasNotificationsPermission = hasNotificationsPermission,
+            hasPushDistributor = remember { vm.hasPushDistributor() },
+            hasContactsPermission = hasContactsPermission,
+            onRequestNotificationsPermission = requestNotificationsPermission,
+            onRequestContactsPermission = requestContactsPermission,
+            onOpenBridges = {
+                vm.completeOnboarding()
+                navController.navigate("bridges") {
+                    popUpTo("inbox")
+                }
+            },
+            onFinish = {
+                vm.completeOnboarding()
+                navController.popBackStack("inbox", inclusive = false)
+            },
+        )
     }
 }

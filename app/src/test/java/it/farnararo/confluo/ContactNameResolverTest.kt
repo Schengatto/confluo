@@ -4,6 +4,7 @@ import it.farnararo.confluo.data.ContactNameResolver
 import it.farnararo.confluo.data.effectiveUnreadCount
 import it.farnararo.confluo.data.findOwnBridgeGhostIds
 import it.farnararo.confluo.model.BridgeNetwork
+import it.farnararo.confluo.model.DeviceContact
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -149,5 +150,20 @@ class ContactNameResolverTest {
         assertEquals(0, effectiveUnreadCount(rawUnreadCount = 3, isLatestFromMe = true))
         assertEquals(0, effectiveUnreadCount(rawUnreadCount = 0, isLatestFromMe = true))
         assertEquals(3, effectiveUnreadCount(rawUnreadCount = 3, isLatestFromMe = false))
+    }
+
+    @Test
+    fun stripsBridgeSuffixAndResolvesCanonicalContactName() {
+        assertEquals("Roberto Del Perugia", ContactNameResolver.stripBridgeSuffix("Roberto Del Perugia (WA)"))
+        assertEquals("Enrico Schintu", ContactNameResolver.stripBridgeSuffix("Enrico Schintu (LinkedIn)"))
+
+        val contacts = listOf(
+            DeviceContact(id = 1L, displayName = "Nicolò Rossi"),
+            DeviceContact(id = 2L, displayName = "Francesco Galvani"),
+        )
+        val map = ContactNameResolver.buildCanonicalContactNameMap(contacts)
+        assertEquals("Nicolò Rossi", ContactNameResolver.resolveCanonicalContactName("Rossi Nicolo", map))
+        assertEquals("Francesco Galvani", ContactNameResolver.resolveCanonicalContactName("francesco galvani", map))
+        assertEquals("Simone Agus", ContactNameResolver.resolveCanonicalContactName("Simone Agus", map))
     }
 }

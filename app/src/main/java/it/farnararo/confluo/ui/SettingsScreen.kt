@@ -68,6 +68,7 @@ fun SettingsScreen(
     onRecoverEncryption: (String, (Result<Unit>) -> Unit) -> Unit,
     onSavePushSettings: (enabled: Boolean, gatewayUrl: String) -> Unit,
     onClearCacheAndResync: ((Result<Unit>) -> Unit) -> Unit = {},
+    onOpenOnboarding: () -> Unit = {},
     onLogout: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -154,7 +155,7 @@ fun SettingsScreen(
                             if (hasPushDistributor) {
                                 "Notifiche istantanee attive"
                             } else {
-                                "Controllo periodico in background"
+                                "Controllo in background attivo. Per avvisi istantanei senza Google, installa ntfy (UnifiedPush)."
                             },
                             color = ConfluoTextSecondary,
                             fontSize = 12.sp,
@@ -205,6 +206,35 @@ fun SettingsScreen(
                 }
             }
 
+            Surface(
+                color = ConfluoSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Configurazione guidata", color = ConfluoTextPrimary, fontSize = 15.sp)
+                        Text(
+                            "Rivedi permessi, notifiche e collegamento dei canali",
+                            color = ConfluoTextSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    androidx.compose.material3.TextButton(onClick = onOpenOnboarding) {
+                        Text(
+                            text = "Apri",
+                            color = ConfluoPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
             androidx.compose.material3.TextButton(
                 onClick = { showAdvanced = !showAdvanced },
                 modifier = Modifier.align(Alignment.Start),
@@ -228,7 +258,7 @@ fun SettingsScreen(
                     ) {
                         Text("Sicurezza & Backup", color = ConfluoTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "Verifica: $verificationState • Backup: $recoveryState",
+                            text = "${WhiteGloveCopy.humanizeVerificationState(verificationState)} • ${WhiteGloveCopy.humanizeRecoveryState(recoveryState)}",
                             color = ConfluoTextSecondary,
                             fontSize = 12.sp,
                         )

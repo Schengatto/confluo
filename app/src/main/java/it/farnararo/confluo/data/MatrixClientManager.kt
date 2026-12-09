@@ -95,6 +95,7 @@ import java.time.Duration
 const val PUSHER_APP_ID = "it.farnararo.confluo"
 private const val ROOM_PAGE_SIZE = 80
 private const val MAX_ROOM_PAGES = 10
+private const val INITIAL_SYNC_AUTO_READ_WINDOW_MS = 180_000L
 
 internal fun effectiveUnreadCount(rawUnreadCount: Int, isLatestFromMe: Boolean): Int {
     return if (isLatestFromMe) 0 else rawUnreadCount.coerceAtLeast(0)
@@ -153,6 +154,7 @@ class MatrixClientManager(
     val mergedPayload: StateFlow<MergedChatsPayload> = _mergedPayload.asStateFlow()
 
     private val autoMarkedOwnReadTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val initialSyncAutoReadDeadlines = java.util.concurrent.ConcurrentHashMap<BridgeNetwork, Long>()
     private val ownBridgeGhostIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val dmRoomNonBotMembersCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Set<String>>>()
     private var syncStateHandle: TaskHandle? = null
@@ -293,6 +295,7 @@ class MatrixClientManager(
         hiddenLeavingRoomIds.clear()
         autoJoinJob?.cancel()
         autoJoinJob = null
+        initialSyncAutoReadDeadlines.clear()
         synchronized(attemptedAutoJoinRooms) {
             attemptedAutoJoinRooms.clear()
             pendingAutoJoinQueue.clear()
@@ -600,6 +603,21 @@ class MatrixClientManager(
             updateBridgeStatuses(sorted)
             runAutoMergeIfEnabled(sorted)
             if (pendingBridgeInvites.isNotEmpty()) {
+                if (hasCompletedInitialRoomRefresh) {
+                    val existingChatsByNet = _rooms.value
+                        .filter { !it.isBridgeBotRoom && it.network != BridgeNetwork.MATRIX }
+                        .map { it.network }
+                        .toSet()
+                    val connectedNets = _bridgeStatuses.value
+                        .filter { it.isConnected && !it.isSyncing }
+                        .map { it.network }
+                        .toSet()
+                    pendingBridgeInvites
+                        .map { it.second }
+                        .distinct()
+                        .filter { it !in existingChatsByNet && it !in connectedNets }
+                        .forEach { beginBridgeInitialSync(it) }
+                }
                 enqueueBridgeAutoJoins(pendingBridgeInvites)
             }
     }
@@ -693,6 +711,9 @@ class MatrixClientManager(
                         if (roomNetwork != null && roomNetwork in disconnectedBridges.value) {
                             runCatching { leaveAndForgetRoom(nextRoom) }
                         } else {
+                            if (roomNetwork != null && isInitialSyncAutoReadActive(roomNetwork)) {
+                                runCatching { nextRoom.markAsRead(ReceiptType.READ) }
+                            }
                             joined = true
                             joinedAny = true
                             Log.d("ConfluoMatrix", "Auto-joined bridge invite room=$roomId")
@@ -766,8 +787,11 @@ class MatrixClientManager(
         val currentOwnGhosts = synchronized(ownBridgeGhostIds) { ownBridgeGhostIds.toSet() }
         val isLatestFromMe = isLatestEventFromMe(latest, myId, currentOwnGhosts)
         val rawUnreadCount = info.numUnreadMessages.toInt()
-        val unreadCount = effectiveUnreadCount(rawUnreadCount, isLatestFromMe)
-        if (isLatestFromMe && rawUnreadCount > 0 && lastTs > 0L) {
+        val suppressUnreadForInitialSync = network != BridgeNetwork.MATRIX &&
+            !isBotRoom &&
+            isInitialSyncAutoReadActive(network)
+        val unreadCount = effectiveUnreadCount(rawUnreadCount, isLatestFromMe || suppressUnreadForInitialSync)
+        if ((isLatestFromMe || suppressUnreadForInitialSync) && rawUnreadCount > 0 && lastTs > 0L) {
             markOwnLatestRoomAsRead(room, info.id, lastTs)
         }
         val cachedDmMembers = dmRoomNonBotMembersCache[info.id]?.second
@@ -995,6 +1019,18 @@ class MatrixClientManager(
         )
     }
 
+    fun beginBridgeInitialSync(network: BridgeNetwork) {
+        if (network == BridgeNetwork.MATRIX || network.category == BridgeCategory.AI) return
+        initialSyncAutoReadDeadlines[network] = System.currentTimeMillis() + INITIAL_SYNC_AUTO_READ_WINDOW_MS
+    }
+
+    private fun isInitialSyncAutoReadActive(network: BridgeNetwork): Boolean {
+        val deadline = initialSyncAutoReadDeadlines[network] ?: return false
+        if (System.currentTimeMillis() <= deadline) return true
+        initialSyncAutoReadDeadlines.remove(network, deadline)
+        return false
+    }
+
     suspend fun markBridgeDisconnected(network: BridgeNetwork, disconnected: Boolean) {
         disconnectedBridges.value = if (disconnected) {
             disconnectedBridges.value + network
@@ -1003,7 +1039,10 @@ class MatrixClientManager(
             disconnectedBridges.value - network
         }
         if (disconnected) {
+            initialSyncAutoReadDeadlines.remove(network)
             cancelPendingAutoJoinsForNetwork(network)
+        } else {
+            beginBridgeInitialSync(network)
         }
         sessionStore.setBridgeDisconnected(network.name, disconnected)
         updateBridgeStatuses(_rooms.value)

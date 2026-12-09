@@ -45,6 +45,7 @@ class SessionStore(private val context: Context) {
         private val KEY_LAST_NOTIFIED_EVENT = stringPreferencesKey("last_notified_event")
         private val KEY_DISCONNECTED_BRIDGES = stringSetPreferencesKey("disconnected_bridges")
         private val KEY_MERGED_CHATS_JSON = stringPreferencesKey("merged_chats_json")
+        private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
     }
 
     val pushSettingsFlow: Flow<PushSettings> = context.dataStore.data.map { prefs ->
@@ -108,6 +109,7 @@ class SessionStore(private val context: Context) {
             prefs.remove(KEY_SLIDING_SYNC_VERSION)
             prefs.remove(KEY_DISCONNECTED_BRIDGES)
             prefs.remove(KEY_MERGED_CHATS_JSON)
+            prefs.remove(KEY_ONBOARDING_COMPLETED)
         }
     }
 
@@ -170,6 +172,15 @@ class SessionStore(private val context: Context) {
             } else {
                 prefs[KEY_MERGED_CHATS_JSON] = json
             }
+        }
+    }
+
+    suspend fun isOnboardingCompleted(): Boolean =
+        context.dataStore.data.first()[KEY_ONBOARDING_COMPLETED] ?: false
+
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_ONBOARDING_COMPLETED] = completed
         }
     }
 }

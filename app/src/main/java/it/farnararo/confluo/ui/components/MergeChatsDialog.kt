@@ -62,6 +62,10 @@ fun MergeChatsDialog(
     onDismiss: () -> Unit,
     onDismissSuggestion: (String) -> Unit,
     onConfirm: (roomIds: List<String>, customName: String, defaultRoomId: String?) -> Unit,
+    onAcceptSuggestion: (MergeSuggestion) -> Unit = { s ->
+        val ids = s.rooms.map { it.id }
+        onConfirm(ids, "", ids.firstOrNull())
+    },
 ) {
     val candidateRooms = remember(allRooms) {
         allRooms.filter { !it.isBridgeBotRoom && !it.isMerged }
@@ -72,9 +76,6 @@ fun MergeChatsDialog(
         mutableStateOf(
             editingGroup?.roomIds?.toSet() ?: initialSelectedRoomIds,
         )
-    }
-    var customName by remember(editingGroup) {
-        mutableStateOf(editingGroup?.customName ?: "")
     }
     var defaultRoomId by remember(editingGroup, initialSelectedRoomIds) {
         mutableStateOf(
@@ -114,77 +115,70 @@ fun MergeChatsDialog(
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (editingGroup == null && suggestions.isNotEmpty()) {
                     Text(
-                        text = "Suggeriti",
+                        text = "Suggeriti (${suggestions.size})",
                         color = ConfluoPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    suggestions.take(3).forEach { suggestion ->
-                        Surface(
-                            color = ConfluoSurfaceElevated,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp),
-                        ) {
-                            Row(
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp),
+                    ) {
+                        items(suggestions, key = { it.key }) { suggestion ->
+                            Surface(
+                                color = ConfluoSurfaceElevated,
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .padding(bottom = 6.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = suggestion.displayName,
-                                        color = ConfluoTextPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${suggestion.rooms.size} chat (${suggestion.rooms.joinToString(", ") { it.network.shortLabel }})",
-                                        color = ConfluoTextSecondary,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                TextButton(
-                                    onClick = {
-                                        val ids = suggestion.rooms.map { it.id }
-                                        onConfirm(ids, "", ids.firstOrNull())
-                                    },
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text("Unisci", fontSize = 12.sp)
-                                }
-                                IconButton(
-                                    onClick = { onDismissSuggestion(suggestion.key) },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Ignora suggerimento",
-                                        tint = ConfluoTextSecondary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = suggestion.displayName,
+                                            color = ConfluoTextPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${suggestion.rooms.size} chat (${suggestion.rooms.joinToString(", ") { it.network.shortLabel }})",
+                                            color = ConfluoTextSecondary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { onAcceptSuggestion(suggestion) },
+                                    ) {
+                                        Text("Unisci", fontSize = 12.sp)
+                                    }
+                                    IconButton(
+                                        onClick = { onDismissSuggestion(suggestion.key) },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Ignora suggerimento",
+                                            tint = ConfluoTextSecondary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                 }
-
-                OutlinedTextField(
-                    value = customName,
-                    onValueChange = { customName = it },
-                    label = { Text("Nome chat (opzionale)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
 
                 if (selectedRooms.size >= 2) {
                     Text(
@@ -285,7 +279,7 @@ fun MergeChatsDialog(
             TextButton(
                 enabled = selectedIds.size >= 2,
                 onClick = {
-                    onConfirm(selectedIds.toList(), customName, effectiveDefaultId)
+                    onConfirm(selectedIds.toList(), "", effectiveDefaultId)
                 },
             ) {
                 Text(

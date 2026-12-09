@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -44,6 +46,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -125,6 +128,7 @@ fun InboxScreen(
     onCreateGroupChat: (name: String, inviteIds: List<String>) -> Unit,
     onOpenBridges: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenMergeScreen: (initialRoomId: String?) -> Unit = {},
     onMergeRooms: (roomIds: List<String>, customName: String, defaultRoomId: String?) -> Unit = { _, _, _ -> },
     onUpdateMergedGroup: (groupId: String, customName: String, defaultRoomId: String?, roomIds: List<String>) -> Unit = { _, _, _, _ -> },
     onUnmergeGroup: (groupId: String) -> Unit = {},
@@ -171,11 +175,7 @@ fun InboxScreen(
                             tint = ConfluoTextPrimary,
                         )
                     }
-                    IconButton(onClick = {
-                        mergeInitialRoomIds = emptySet()
-                        editingGroup = null
-                        showMergeDialog = true
-                    }) {
+                    IconButton(onClick = { onOpenMergeScreen(null) }) {
                         Box {
                             Icon(
                                 imageVector = Icons.Default.CallMerge,
@@ -326,9 +326,14 @@ fun InboxScreen(
                             }
                         }
                     } else {
-                        Text(
-                            text = "Nessuna chat trovata",
-                            color = ConfluoTextSecondary,
+                        InboxEmptyState(
+                            hasAnyChats = allRooms.any { !it.isBridgeBotRoom },
+                            selectedTab = selectedTab,
+                            selectedNetwork = selectedNetwork,
+                            searchQuery = searchQuery,
+                            onClearSearch = { onSearchChange("") },
+                            onClearNetwork = { onSelectNetwork(null) },
+                            onOpenBridges = onOpenBridges,
                         )
                     }
                 }
@@ -347,11 +352,7 @@ fun InboxScreen(
                                 onToggleUnread(room.id, room.unreadCount > 0 || room.isMarkedUnread)
                             },
                             onStartMerge = if (!room.isMerged && !room.isBridgeBotRoom) {
-                                {
-                                    mergeInitialRoomIds = setOf(room.id)
-                                    editingGroup = null
-                                    showMergeDialog = true
-                                }
+                                { onOpenMergeScreen(room.id) }
                             } else {
                                 null
                             },
@@ -414,6 +415,10 @@ fun InboxScreen(
                 mergeInitialRoomIds = emptySet()
             },
             onDismissSuggestion = onDismissMergeSuggestion,
+            onAcceptSuggestion = { suggestion ->
+                val ids = suggestion.rooms.map { it.id }
+                onMergeRooms(ids, "", ids.firstOrNull())
+            },
             onConfirm = { roomIds, customName, defaultRoomId ->
                 val editing = editingGroup
                 if (editing != null) {
@@ -963,6 +968,141 @@ private fun RoomRow(
                         menuExpanded = false
                         onUnmerge()
                     },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InboxEmptyState(
+    hasAnyChats: Boolean,
+    selectedTab: InboxTab,
+    selectedNetwork: BridgeNetwork?,
+    searchQuery: String,
+    onClearSearch: () -> Unit,
+    onClearNetwork: () -> Unit,
+    onOpenBridges: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        when {
+            searchQuery.isNotBlank() -> {
+                Text(
+                    text = "Nessun risultato per \"$searchQuery\"",
+                    color = ConfluoTextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "Prova con un altro nome o parola chiave.",
+                    color = ConfluoTextSecondary,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                )
+                OutlinedButton(
+                    onClick = onClearSearch,
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Cancella ricerca", color = ConfluoPrimary)
+                }
+            }
+
+            selectedNetwork != null -> {
+                Text(
+                    text = "Nessuna chat su ${selectedNetwork.displayName}",
+                    color = ConfluoTextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "Le conversazioni di ${selectedNetwork.displayName} appariranno qui appena sincronizzate.",
+                    color = ConfluoTextSecondary,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onClearNetwork,
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("Tutte le reti", color = ConfluoTextPrimary)
+                    }
+                    Button(
+                        onClick = onOpenBridges,
+                        colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("Account")
+                    }
+                }
+            }
+
+            selectedTab == InboxTab.UNREAD -> {
+                Text(
+                    text = "Tutto in ordine",
+                    color = ConfluoTextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "Non hai messaggi non letti al momento.",
+                    color = ConfluoTextSecondary,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            selectedTab == InboxTab.ARCHIVE -> {
+                Text(
+                    text = "Archivio vuoto",
+                    color = ConfluoTextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "Tieni premuto su una chat per archiviarla qui.",
+                    color = ConfluoTextSecondary,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            !hasAnyChats -> {
+                Text(
+                    text = "La tua inbox è pronta",
+                    color = ConfluoTextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "Collega WhatsApp, Telegram, Instagram, marketplace o assistenti AI per iniziare.",
+                    color = ConfluoTextSecondary,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Button(
+                    onClick = onOpenBridges,
+                    colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Collega un account", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            else -> {
+                Text(
+                    text = "Nessuna chat in questa vista",
+                    color = ConfluoTextSecondary,
+                    textAlign = TextAlign.Center,
                 )
             }
         }

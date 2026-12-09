@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
+import it.farnararo.confluo.model.DeviceContact
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -16,10 +17,74 @@ class ContactNameResolver(
 ) {
     private val cache = ConcurrentHashMap<String, String>()
     private val misses = ConcurrentHashMap.newKeySet<String>()
+    @Volatile
+    private var cachedContacts: List<DeviceContact>? = null
+    @Volatile
+    private var cachedCanonicalMap: Map<String, String>? = null
 
     fun clearCache() {
         cache.clear()
         misses.clear()
+        cachedContacts = null
+        cachedCanonicalMap = null
+    }
+
+    fun getDeviceContacts(): List<DeviceContact> {
+        cachedContacts?.let { return it }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return emptyList()
+        }
+        val byId = linkedMapOf<Long, Triple<String, MutableList<String>, MutableList<String>>>()
+        val projection = arrayOf(
+            ContactsContract.Data.CONTACT_ID,
+            ContactsContract.Data.DISPLAY_NAME_PRIMARY,
+            ContactsContract.Data.MIMETYPE,
+            ContactsContract.Data.DATA1,
+        )
+        val selection = "${ContactsContract.Data.MIMETYPE} IN (?, ?)"
+        val selectionArgs = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE,
+        )
+        runCatching {
+            context.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                null,
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(ContactsContract.Data.CONTACT_ID)
+                val nameIdx = cursor.getColumnIndex(ContactsContract.Data.DISPLAY_NAME_PRIMARY)
+                val mimeIdx = cursor.getColumnIndex(ContactsContract.Data.MIMETYPE)
+                val data1Idx = cursor.getColumnIndex(ContactsContract.Data.DATA1)
+                while (cursor.moveToNext()) {
+                    if (idIdx < 0 || mimeIdx < 0 || data1Idx < 0) continue
+                    val contactId = cursor.getLong(idIdx)
+                    val displayName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                    val mime = cursor.getString(mimeIdx).orEmpty()
+                    val data1 = cursor.getString(data1Idx).orEmpty().trim()
+                    if (data1.isEmpty()) continue
+                    val entry = byId.getOrPut(contactId) {
+                        Triple(displayName, mutableListOf(), mutableListOf())
+                    }
+                    when (mime) {
+                        ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE -> entry.second.add(data1)
+                        ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE -> entry.third.add(data1)
+                    }
+                }
+            }
+        }
+        val list = byId.map { (id, triple) ->
+            DeviceContact(
+                id = id,
+                displayName = triple.first,
+                phones = triple.second.distinct(),
+                nicknames = triple.third.distinct(),
+            )
+        }
+        cachedContacts = list
+        return list
     }
 
     fun resolveRoomDisplayName(rawDisplayName: String, memberUserIds: List<String>): String {
@@ -34,7 +99,11 @@ class ContactNameResolver(
                 return candidatePhone
             }
         }
-        return sanitizeMatrixDisplayName(resolved, isRoom = true)
+        val sanitized = stripBridgeSuffix(sanitizeMatrixDisplayName(resolved, isRoom = true))
+        val map = cachedCanonicalMap ?: buildCanonicalContactNameMap(getDeviceContacts()).also {
+            cachedCanonicalMap = it
+        }
+        return resolveCanonicalContactName(sanitized, map)
     }
 
     fun resolveSenderDisplayName(
@@ -120,6 +189,52 @@ class ContactNameResolver(
             "google_messages",
         )
         private val FALLBACK_ROOM_NAMES = setOf("empty room", "sconosciuto", "unknown", "~", ".")
+        private val BRIDGE_SUFFIX_REGEX = Regex(
+            """\s*\((?:WA|WhatsApp|IG|Instagram|TG|Telegram|FB|Messenger|IN|LinkedIn|SMS)\)\s*$""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DIACRITICS_REGEX = Regex("""\p{InCombiningDiacriticalMarks}+""")
+        private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}]+""")
+
+        internal fun stripBridgeSuffix(name: String): String {
+            return name.trim().replace(BRIDGE_SUFFIX_REGEX, "").trim()
+        }
+
+        private fun sortedFullNameKey(name: String): String? {
+            val clean = stripBridgeSuffix(name)
+            if (clean.isEmpty() || PHONE_DISPLAY_REGEX.matches(clean) || isMatrixId(clean)) return null
+            val noAccents = java.text.Normalizer.normalize(clean, java.text.Normalizer.Form.NFD)
+                .replace(DIACRITICS_REGEX, "")
+                .lowercase()
+            val tokens = noAccents.split(NON_ALNUM_REGEX).filter { it.length >= 2 }
+            if (tokens.size < 2) return null
+            return tokens.sorted().joinToString(" ")
+        }
+
+        internal fun buildCanonicalContactNameMap(contacts: List<DeviceContact>): Map<String, String> {
+            if (contacts.isEmpty()) return emptyMap()
+            val buckets = mutableMapOf<String, MutableList<String>>()
+            for (c in contacts) {
+                val display = c.displayName.trim()
+                if (display.isEmpty()) continue
+                sortedFullNameKey(display)?.let { key ->
+                    buckets.getOrPut(key) { mutableListOf() }.add(display)
+                }
+            }
+            return buckets.mapNotNull { (key, names) ->
+                val distinct = names.distinct()
+                if (distinct.size == 1) key to distinct.first() else null
+            }.toMap()
+        }
+
+        internal fun resolveCanonicalContactName(
+            sanitizedName: String,
+            canonicalMap: Map<String, String>,
+        ): String {
+            if (canonicalMap.isEmpty()) return sanitizedName
+            val key = sortedFullNameKey(sanitizedName) ?: return sanitizedName
+            return canonicalMap[key] ?: sanitizedName
+        }
 
         internal fun isMatrixId(value: String): Boolean {
             return MATRIX_ID_REGEX.matches(value.trim())
