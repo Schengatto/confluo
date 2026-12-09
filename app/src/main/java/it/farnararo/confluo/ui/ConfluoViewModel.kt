@@ -6,6 +6,7 @@ import android.util.Log
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import it.farnararo.confluo.BuildConfig
 import it.farnararo.confluo.ConfluoApp
 import it.farnararo.confluo.data.AppLockSettings
 import it.farnararo.confluo.data.AppLockTimeout
@@ -43,16 +44,22 @@ import it.farnararo.confluo.push.PushRegistrar
 import it.farnararo.confluo.push.PushSyncWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.MediaSource
+import org.matrix.rustcomponents.sdk.Timeline
 import java.io.File
 
 enum class WizardStep {
@@ -114,11 +121,32 @@ internal fun isOngoingLoginMessage(bodyLower: String): Boolean {
         bodyLower.contains("already logging in")
 }
 
+/**
+ * Describes a bridge command for logging without leaking its arguments: login commands can carry
+ * cookies, JWTs, passwords or phone numbers, so only the verb and the overall length are kept.
+ */
+internal fun describeWizardCommand(command: String): String {
+    val trimmed = command.trim()
+    val tokens = trimmed.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+    val verbTokens = if (tokens.firstOrNull()?.startsWith("!") == true) tokens.take(2) else tokens.take(1)
+    val verb = verbTokens.joinToString(" ").take(40)
+    return "'$verb' (length=${trimmed.length})"
+}
+
+private fun wizardDebugLog(message: String) {
+    if (BuildConfig.DEBUG) Log.d("ConfluoWizard", message)
+}
+
 internal fun extractCancelCommand(body: String): String {
     return CANCEL_CMD_BACKTICK_REGEX.find(body)?.groupValues?.getOrNull(1)?.trim()
         ?.takeIf { it.isNotEmpty() }
         ?: "cancel"
 }
+
+private const val ERROR_CHAT_NOT_READY = "Chat non ancora pronta, riprova tra un attimo"
+private const val UPLOAD_TEMP_FILE_GRACE_MS = 5L * 60L * 1000L
+private const val UI_PREFS_NAME = "confluo_ui_state"
+private const val PREF_RESTORED_FROM_ARCHIVE = "restored_from_archive"
 
 class ConfluoViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -147,6 +175,12 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val reminders: StateFlow<List<ChatReminder>> = sessionStore.remindersFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val uiPrefs = application.getSharedPreferences(UI_PREFS_NAME, android.content.Context.MODE_PRIVATE)
+    private val autoArchiveTracker = AutoArchiveTracker(loadRestoredFromArchive())
+
+    /** Serialises read-modify-write updates of scheduled messages and reminders. */
+    private val productivityStoreMutex = Mutex()
 
     private val _isRestoring = MutableStateFlow(true)
     val isRestoring: StateFlow<Boolean> = _isRestoring.asStateFlow()
@@ -226,9 +260,16 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // Timeline state
+    // All of this is only touched on the main thread (SDK callbacks hop there first).
     private val activeTimelineSessions = mutableMapOf<String, TimelineSession>()
     private val timelinesByRoom = mutableMapOf<String, List<ChatMessage>>()
-    private var hasResolvedInitialOutgoing = false
+    private val openingMemberIds = mutableSetOf<String>()
+    private val timelineJobs = mutableListOf<Job>()
+    /** Bumped on every open/close: callbacks and jobs from an older chat are ignored. */
+    private var openGeneration = 0L
+    private var openGroupDefaultRoomId: String? = null
+    private var openMemberIds: Set<String> = emptySet()
+    private var outgoingSelector: MergedOutgoingSelector? = null
     private val _activeRoomId = MutableStateFlow<String?>(null)
     val activeRoomId: StateFlow<String?> = _activeRoomId.asStateFlow()
 
@@ -251,6 +292,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
 
     private val _editingMessage = MutableStateFlow<ChatMessage?>(null)
     val editingMessage: StateFlow<ChatMessage?> = _editingMessage.asStateFlow()
+
+    private val _chatError = MutableStateFlow<String?>(null)
+    /** Last error of the open chat (send failures, attachments...), cleared by the UI once shown. */
+    val chatError: StateFlow<String?> = _chatError.asStateFlow()
 
     private val _userSearchResults = MutableStateFlow<List<UserSearchHit>>(emptyList())
     val userSearchResults: StateFlow<List<UserSearchHit>> = _userSearchResults.asStateFlow()
@@ -286,13 +331,30 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             combine(manager.rooms, autoArchiveRule) { rooms, rule ->
-                AutoArchivePolicy.roomIdsToAutoArchive(rooms, rule, System.currentTimeMillis())
+                val candidates = AutoArchivePolicy.roomIdsToAutoArchive(rooms, rule, System.currentTimeMillis())
+                if (candidates.isEmpty()) emptyList() else autoArchiveTracker.select(candidates, rooms.associateBy { it.id })
             }.collect { toArchive ->
                 toArchive.forEach { roomId ->
                     manager.setRoomArchived(roomId, true)
                 }
             }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { purgeStaleChatTempFiles(app.cacheDir, System.currentTimeMillis()) }
+        }
+    }
+
+    private fun loadRestoredFromArchive(): Map<String, Long> =
+        uiPrefs.getStringSet(PREF_RESTORED_FROM_ARCHIVE, emptySet()).orEmpty().mapNotNull { entry ->
+            val sep = entry.lastIndexOf('|')
+            if (sep <= 0) return@mapNotNull null
+            val ts = entry.substring(sep + 1).toLongOrNull() ?: return@mapNotNull null
+            entry.substring(0, sep) to ts
+        }.toMap()
+
+    private fun persistRestoredFromArchive() {
+        val encoded = autoArchiveTracker.restoredSnapshot().map { (id, ts) -> "$id|$ts" }.toSet()
+        uiPrefs.edit().putStringSet(PREF_RESTORED_FROM_ARCHIVE, encoded).apply()
     }
 
     fun login(
@@ -392,8 +454,19 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleArchiveRoom(roomId: String, currentlyArchived: Boolean) {
+        val targetIds = resolveTargetRoomIds(roomId)
+        val roomsById = manager.rooms.value.associateBy { it.id }
+        targetIds.forEach { id ->
+            if (currentlyArchived) {
+                // Manual restore: auto-archive must not undo it until the chat has new activity.
+                autoArchiveTracker.markRestoredByUser(id, roomsById[id]?.lastTimestampMs ?: 0L)
+            } else {
+                autoArchiveTracker.markArchivedByUser(id)
+            }
+        }
+        persistRestoredFromArchive()
         viewModelScope.launch {
-            resolveTargetRoomIds(roomId).forEach { id ->
+            targetIds.forEach { id ->
                 manager.setRoomArchived(id, !currentlyArchived)
             }
         }
@@ -408,6 +481,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setActiveOutgoingRoom(roomId: String) {
+        outgoingSelector?.markManualChoice()
         _activeOutgoingRoomId.value = roomId
     }
 
@@ -460,25 +534,31 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openRoom(roomId: String) {
-        if (_activeRoomId.value == roomId && activeTimelineSessions.isNotEmpty()) return
+        if (_activeRoomId.value == roomId &&
+            (activeTimelineSessions.isNotEmpty() || timelineJobs.any { it.isActive })
+        ) {
+            return
+        }
         closeRoom()
+        val generation = ++openGeneration
         _activeRoomId.value = roomId
         _rawMessages.value = emptyList()
         _replyingTo.value = null
         _editingMessage.value = null
         _activeTimelineNetworkFilter.value = null
-        hasResolvedInitialOutgoing = false
 
         val groupId = extractMergedGroupId(roomId)
         val group = groupId?.let { gid -> manager.mergedPayload.value.groups.firstOrNull { it.id == gid } }
         val targetRoomIds = group?.roomIds?.distinct()?.takeIf { it.isNotEmpty() } ?: listOf(roomId)
+        openGroupDefaultRoomId = group?.defaultRoomId
+        openMemberIds = targetRoomIds.toSet()
+        outgoingSelector = if (groupId != null) MergedOutgoingSelector(openedAtMs = System.currentTimeMillis()) else null
 
-        if (group == null) {
-            _activeOutgoingRoomId.value = roomId
+        _activeOutgoingRoomId.value = if (group == null) {
+            roomId
         } else {
-            val memberSummaries = targetRoomIds.mapNotNull { id -> manager.rooms.value.firstOrNull { it.id == id } }
-            _activeOutgoingRoomId.value = resolveOutgoingRoomId(
-                memberRooms = memberSummaries,
+            resolveOutgoingRoomId(
+                memberRooms = openMemberSummaries(),
                 defaultRoomId = group.defaultRoomId,
                 latestMessage = null,
                 currentTargetRoomId = null,
@@ -487,48 +567,129 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             )
         }
 
-        viewModelScope.launch {
-            for (memberId in targetRoomIds) {
-                val roomNetwork = manager.rooms.value.firstOrNull { it.id == memberId }?.network
-                val session = manager.openTimeline(memberId, roomNetwork) { msgs ->
-                    val merged = synchronized(timelinesByRoom) {
-                        timelinesByRoom[memberId] = msgs
-                        mergeTimelines(timelinesByRoom)
+        timelineJobs += viewModelScope.launch {
+            openMemberSessions(generation, targetRoomIds)
+        }
+        if (groupId != null) {
+            timelineJobs += viewModelScope.launch {
+                manager.mergedPayload
+                    .map { payload -> payload.groups.firstOrNull { it.id == groupId } }
+                    .distinctUntilChanged { old, new ->
+                        old?.roomIds == new?.roomIds && old?.defaultRoomId == new?.defaultRoomId
                     }
-                    _rawMessages.value = merged
-                    if (group != null) {
-                        val memberSummaries = targetRoomIds.mapNotNull { id ->
-                            manager.rooms.value.firstOrNull { it.id == id }
+                    .collect { updated ->
+                        if (generation == openGeneration && updated != null) {
+                            onOpenGroupChanged(generation, updated)
                         }
-                        val nextTarget = resolveOutgoingRoomId(
-                            memberRooms = memberSummaries,
-                            defaultRoomId = group.defaultRoomId,
-                            latestMessage = merged.lastOrNull(),
-                            currentTargetRoomId = _activeOutgoingRoomId.value,
-                            isFirstResolution = !hasResolvedInitialOutgoing,
-                            nowMs = System.currentTimeMillis(),
-                        )
-                        if (nextTarget != null) {
-                            _activeOutgoingRoomId.value = nextTarget
-                        }
-                        if (merged.isNotEmpty()) {
-                            hasResolvedInitialOutgoing = true
-                        }
+                    }
+            }
+        }
+    }
+
+    /** Summaries of the member rooms of the open chat, in the current member order. */
+    private fun openMemberSummaries(): List<ChatRoomSummary> {
+        val roomsById = manager.rooms.value.associateBy { it.id }
+        return openMemberIds.mapNotNull { roomsById[it] }
+    }
+
+    /**
+     * Opens a timeline session for every id in [memberIds] that is still part of the chat opened
+     * with [generation]. Runs on the main thread; stale results are closed instead of being kept.
+     */
+    private suspend fun openMemberSessions(generation: Long, memberIds: List<String>) {
+        for (memberId in memberIds) {
+            if (generation != openGeneration) return
+            if (memberId !in openMemberIds) continue
+            if (memberId in activeTimelineSessions || !openingMemberIds.add(memberId)) continue
+            val roomNetwork = manager.rooms.value.firstOrNull { it.id == memberId }?.network
+            val session = try {
+                // Not cancellable: a session created after a cancellation must still be closed below.
+                withContext(NonCancellable) {
+                    manager.openTimeline(memberId, roomNetwork) { msgs ->
+                        onMemberTimelineUpdated(generation, memberId, msgs)
                     }
                 }
-                if (session != null) {
-                    activeTimelineSessions[memberId] = session
-                    if (timelinesByRoom[memberId].isNullOrEmpty()) {
-                        withContext(Dispatchers.IO) {
-                            runCatching { session.timeline.paginateBackwards(30u) }
-                        }
-                    }
+            } finally {
+                openingMemberIds.remove(memberId)
+            }
+            if (session == null) continue
+            if (generation != openGeneration || memberId !in openMemberIds) {
+                session.close()
+                continue
+            }
+            activeTimelineSessions[memberId] = session
+            if (timelinesByRoom[memberId].isNullOrEmpty()) {
+                withContext(Dispatchers.IO) {
+                    runCatching { session.timeline.paginateBackwards(30u) }
                 }
             }
         }
     }
 
+    /** Called by the SDK on its own thread: hop to the main thread before touching any state. */
+    private fun onMemberTimelineUpdated(generation: Long, memberId: String, msgs: List<ChatMessage>) {
+        viewModelScope.launch(Dispatchers.Main) {
+            if (generation != openGeneration || memberId !in openMemberIds) return@launch
+            timelinesByRoom[memberId] = msgs
+            publishMergedTimeline()
+        }
+    }
+
+    private fun publishMergedTimeline() {
+        val merged = mergeTimelines(timelinesByRoom.filterKeys { it in openMemberIds })
+        _rawMessages.value = merged
+        val selector = outgoingSelector ?: return
+        val nextTarget = selector.onTimelineChanged(
+            merged = merged,
+            memberRooms = openMemberSummaries(),
+            defaultRoomId = openGroupDefaultRoomId,
+            currentTargetRoomId = _activeOutgoingRoomId.value,
+            nowMs = System.currentTimeMillis(),
+        )
+        if (nextTarget != null) {
+            _activeOutgoingRoomId.value = nextTarget
+        }
+    }
+
+    /** Keeps the sessions of the open merged chat in line with its (possibly edited) member set. */
+    private fun onOpenGroupChanged(generation: Long, group: MergedChatGroup) {
+        val newIds = group.roomIds.distinct()
+        val removed = openMemberIds - newIds.toSet()
+        val added = newIds.filter { it !in openMemberIds }
+        openMemberIds = newIds.toSet()
+        openGroupDefaultRoomId = group.defaultRoomId
+        if (removed.isEmpty() && added.isEmpty()) return
+
+        removed.forEach { id ->
+            activeTimelineSessions.remove(id)?.close()
+            timelinesByRoom.remove(id)
+        }
+        if (_replyingTo.value?.roomId in removed) _replyingTo.value = null
+        if (_editingMessage.value?.roomId in removed) _editingMessage.value = null
+        publishMergedTimeline()
+
+        val currentTarget = _activeOutgoingRoomId.value
+        if (currentTarget == null || currentTarget !in openMemberIds) {
+            _activeOutgoingRoomId.value = resolveOutgoingRoomId(
+                memberRooms = openMemberSummaries(),
+                defaultRoomId = group.defaultRoomId,
+                latestMessage = _rawMessages.value.lastOrNull(),
+                currentTargetRoomId = null,
+                isFirstResolution = true,
+                nowMs = System.currentTimeMillis(),
+            ) ?: newIds.firstOrNull()
+        }
+        if (added.isNotEmpty()) {
+            timelineJobs += viewModelScope.launch {
+                openMemberSessions(generation, added)
+            }
+        }
+    }
+
     fun closeRoom() {
+        openGeneration++
+        timelineJobs.forEach { it.cancel() }
+        timelineJobs.clear()
         val closingRoomId = _activeRoomId.value
         val outgoing = _activeOutgoingRoomId.value
         if (outgoing != null) {
@@ -542,10 +703,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         }
         activeTimelineSessions.values.forEach { it.close() }
         activeTimelineSessions.clear()
-        synchronized(timelinesByRoom) {
-            timelinesByRoom.clear()
-        }
-        hasResolvedInitialOutgoing = false
+        timelinesByRoom.clear()
+        openGroupDefaultRoomId = null
+        openMemberIds = emptySet()
+        outgoingSelector = null
         _activeRoomId.value = null
         _activeOutgoingRoomId.value = null
         _activeTimelineNetworkFilter.value = null
@@ -584,24 +745,40 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun sendMessage(text: String) {
+    /**
+     * Sends [text] to the open chat. Returns false (and reports an error) when the message could
+     * not even be queued, so the caller keeps the draft. [onFailed] is invoked with the original
+     * text if the send fails later, so the caller can restore it.
+     */
+    fun sendMessage(text: String, onFailed: (String) -> Unit = {}): Boolean {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty()) return false
         val editing = _editingMessage.value
         if (editing != null && editing.eventId != null) {
-            val editRoomId = editing.roomId.takeIf { it.isNotBlank() } ?: _activeOutgoingRoomId.value ?: return
+            val editRoomId = editing.roomId.takeIf { it.isNotBlank() } ?: _activeOutgoingRoomId.value
+            if (editRoomId == null) {
+                reportChatError(ERROR_CHAT_NOT_READY)
+                return false
+            }
             _editingMessage.value = null
             viewModelScope.launch {
-                manager.editMessage(editRoomId, editing.eventId, trimmed)
+                val result = runCatching { manager.editMessage(editRoomId, editing.eventId, trimmed) }
+                if (result.isFailure) {
+                    reportChatError("Modifica non riuscita")
+                    onFailed(text)
+                }
             }
-            return
+            return true
         }
         val replyMsg = _replyingTo.value
         val targetRoomId = replyMsg?.roomId?.takeIf { it in activeTimelineSessions }
             ?: _activeOutgoingRoomId.value
             ?: activeTimelineSessions.keys.firstOrNull()
-            ?: return
-        val timeline = activeTimelineSessions[targetRoomId]?.timeline ?: return
+        val timeline = targetRoomId?.let { activeTimelineSessions[it]?.timeline }
+        if (targetRoomId == null || timeline == null) {
+            reportChatError(ERROR_CHAT_NOT_READY)
+            return false
+        }
         val replyId = if (replyMsg?.roomId == targetRoomId) replyMsg.eventId else null
         val activeRootId = _activeRoomId.value
         _replyingTo.value = null
@@ -613,8 +790,32 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                 if (activeRootId != null && activeRootId != targetRoomId) {
                     sessionStore.saveRoomDraft(activeRootId, null)
                 }
+            } else {
+                reportChatError("Messaggio non inviato")
+                if (replyMsg != null && _activeRoomId.value == activeRootId && _replyingTo.value == null) {
+                    _replyingTo.value = replyMsg
+                }
+                onFailed(text)
             }
         }
+        return true
+    }
+
+    private fun reportChatError(message: String) {
+        _chatError.value = message
+    }
+
+    fun clearChatError() {
+        _chatError.value = null
+    }
+
+    /** Room id and timeline where attachments of the open chat are sent, or null if not ready. */
+    private fun attachmentTarget(): Pair<String, Timeline>? {
+        val targetRoomId = _activeOutgoingRoomId.value
+            ?: activeTimelineSessions.keys.firstOrNull()
+            ?: return null
+        val timeline = activeTimelineSessions[targetRoomId]?.timeline ?: return null
+        return targetRoomId to timeline
     }
 
     fun saveDraft(roomId: String, text: String, replyTo: ChatMessage?) {
@@ -690,8 +891,9 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                 replyToEventId = replyToEventId,
                 scheduledAtMs = scheduledAtMs,
             )
-            val updated = sessionStore.loadScheduledMessages() + item
-            sessionStore.saveScheduledMessages(updated)
+            productivityStoreMutex.withLock {
+                sessionStore.saveScheduledMessages(sessionStore.loadScheduledMessages() + item)
+            }
             ScheduledMessageWorker.enqueue(app, item.id, item.scheduledAtMs)
             sessionStore.saveRoomDraft(roomId, null)
             _replyingTo.value = null
@@ -702,18 +904,21 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         val trimmed = newText.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            val updated = sessionStore.loadScheduledMessages().map {
-                if (it.id == id) it.copy(text = trimmed, scheduledAtMs = newScheduledAtMs) else it
+            productivityStoreMutex.withLock {
+                val updated = sessionStore.loadScheduledMessages().map {
+                    if (it.id == id) it.copy(text = trimmed, scheduledAtMs = newScheduledAtMs) else it
+                }
+                sessionStore.saveScheduledMessages(updated)
             }
-            sessionStore.saveScheduledMessages(updated)
             ScheduledMessageWorker.enqueue(app, id, newScheduledAtMs)
         }
     }
 
     fun cancelScheduledMessage(id: String) {
         viewModelScope.launch {
-            val updated = sessionStore.loadScheduledMessages().filterNot { it.id == id }
-            sessionStore.saveScheduledMessages(updated)
+            productivityStoreMutex.withLock {
+                sessionStore.saveScheduledMessages(sessionStore.loadScheduledMessages().filterNot { it.id == id })
+            }
             ScheduledMessageWorker.cancel(app, id)
         }
     }
@@ -734,16 +939,18 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                 previewText = previewText,
                 remindAtMs = remindAtMs,
             )
-            val updated = sessionStore.loadReminders() + item
-            sessionStore.saveReminders(updated)
+            productivityStoreMutex.withLock {
+                sessionStore.saveReminders(sessionStore.loadReminders() + item)
+            }
             ReminderWorker.enqueue(app, item.id, item.remindAtMs)
         }
     }
 
     fun cancelReminder(id: String) {
         viewModelScope.launch {
-            val updated = sessionStore.loadReminders().filterNot { it.id == id }
-            sessionStore.saveReminders(updated)
+            productivityStoreMutex.withLock {
+                sessionStore.saveReminders(sessionStore.loadReminders().filterNot { it.id == id })
+            }
             ReminderWorker.cancel(app, id)
         }
     }
@@ -779,18 +986,25 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun sendUriAttachment(uri: Uri, forceImage: Boolean) {
-        val targetRoomId = _activeOutgoingRoomId.value ?: activeTimelineSessions.keys.firstOrNull() ?: return
-        val timeline = activeTimelineSessions[targetRoomId]?.timeline ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val resolver = app.contentResolver
-            val mimeType = resolver.getType(uri) ?: if (forceImage) "image/jpeg" else "application/octet-stream"
-            val displayName = resolveFileName(uri) ?: "allegato_${System.currentTimeMillis()}"
-            val tempFile = File(app.cacheDir, displayName)
-            resolver.openInputStream(uri)?.use { input ->
-                tempFile.outputStream().use { output -> input.copyTo(output) }
-            }
-            if (tempFile.exists() && tempFile.length() > 0) {
+        val (_, timeline) = attachmentTarget() ?: run {
+            reportChatError(ERROR_CHAT_NOT_READY)
+            return
+        }
+        viewModelScope.launch {
+            val stagingDir = File(File(app.cacheDir, OUTGOING_ATTACHMENTS_DIR), UUID.randomUUID().toString())
+            val result = withContext(Dispatchers.IO) {
                 runCatching {
+                    val resolver = app.contentResolver
+                    val mimeType = resolver.getType(uri) ?: if (forceImage) "image/jpeg" else "application/octet-stream"
+                    val displayName = sanitizeAttachmentFileName(
+                        raw = resolveFileName(uri),
+                        fallback = "allegato_${System.currentTimeMillis()}",
+                    )
+                    check(stagingDir.mkdirs() || stagingDir.isDirectory) { "Cannot create staging dir" }
+                    val tempFile = File(stagingDir, displayName)
+                    val input = resolver.openInputStream(uri) ?: error("Cannot open attachment")
+                    input.use { inp -> tempFile.outputStream().use { out -> inp.copyTo(out) } }
+                    check(tempFile.length() > 0L) { "Empty attachment" }
                     if (forceImage || mimeType.startsWith("image/")) {
                         manager.sendImageFile(timeline, tempFile, mimeType)
                     } else {
@@ -798,18 +1012,45 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             }
+            if (result.isFailure) {
+                withContext(Dispatchers.IO) { stagingDir.deleteRecursively() }
+                reportChatError("Allegato non inviato")
+            } else {
+                deleteAfterUpload(stagingDir)
+            }
         }
     }
 
     fun sendVoiceNote(file: File, durationMs: Long) {
-        val targetRoomId = _activeOutgoingRoomId.value ?: activeTimelineSessions.keys.firstOrNull() ?: return
-        val timeline = activeTimelineSessions[targetRoomId]?.timeline ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            if (file.exists() && file.length() > 0) {
+        val (_, timeline) = attachmentTarget() ?: run {
+            reportChatError("Nota vocale non inviata: ${ERROR_CHAT_NOT_READY.replaceFirstChar { it.lowercase() }}")
+            viewModelScope.launch(Dispatchers.IO) { file.delete() }
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
                 runCatching {
+                    check(file.exists() && file.length() > 0L) { "Empty voice note" }
                     manager.sendAudioFile(timeline, file, "audio/mp4", durationMs)
                 }
             }
+            if (result.isFailure) {
+                withContext(Dispatchers.IO) { file.delete() }
+                reportChatError("Nota vocale non inviata")
+            } else {
+                deleteAfterUpload(file)
+            }
+        }
+    }
+
+    /**
+     * The SDK reads the staged file asynchronously after sendAttachment returns, so it is removed
+     * after a grace period (stale leftovers are also purged at startup).
+     */
+    private fun deleteAfterUpload(file: File) {
+        app.appScope.launch {
+            delay(UPLOAD_TEMP_FILE_GRACE_MS)
+            file.deleteRecursively()
         }
     }
 
@@ -972,7 +1213,8 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             if (wizardTimelineSession == null || wizardTimelineSession?.room?.id() != roomId) {
                 wizardTimelineSession?.close()
                 wizardTimelineSession = manager.openTimeline(roomId) { msgs ->
-                    handleWizardMessages(msgs)
+                    // SDK thread: wizard state is only mutated on the main thread.
+                    viewModelScope.launch(Dispatchers.Main) { handleWizardMessages(msgs) }
                 }
             }
 
@@ -1003,7 +1245,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                 retriedLoginAfterCancel = false
                 retriedAfterSetManagement = false
             }
-            Log.d("ConfluoWizard", "Sending '$trimmed' to ${current.bridge.network} roomId=$roomId (isNewRoom=$isNewRoom)")
+            wizardDebugLog("Sending ${describeWizardCommand(trimmed)} to ${current.bridge.network} roomId=$roomId (isNewRoom=$isNewRoom)")
             runCatching { manager.sendText(timeline, trimmed, null) }.onFailure { err ->
                 Log.w("ConfluoWizard", "sendText failed", err)
                 _wizardState.value = _wizardState.value?.copy(
@@ -1063,7 +1305,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         retriedAfterSetManagement = true
         pendingRetryAfterSetManagement = pendingCmd
         wizardStartMs = System.currentTimeMillis()
-        Log.d("ConfluoWizard", "Setting management room ($prefix set-management-room) before retrying '$pendingCmd'")
+        wizardDebugLog("Setting management room ($prefix set-management-room) before retrying ${describeWizardCommand(pendingCmd)}")
         viewModelScope.launch {
             runCatching { manager.sendText(timeline, "$prefix set-management-room", null) }.onFailure { err ->
                 Log.w("ConfluoWizard", "set-management-room failed", err)
@@ -1084,7 +1326,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         val timeline = wizardTimelineSession?.timeline ?: return
         viewModelScope.launch {
             wizardStartMs = System.currentTimeMillis()
-            Log.d("ConfluoWizard", "Retrying '$pendingCmd' after set-management-room")
+            wizardDebugLog("Retrying ${describeWizardCommand(pendingCmd)} after set-management-room")
             runCatching { manager.sendText(timeline, pendingCmd, null) }.onFailure { err ->
                 _wizardState.value = _wizardState.value?.copy(
                     step = WizardStep.ERROR,
@@ -1104,7 +1346,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         val timeline = wizardTimelineSession?.timeline ?: return
         viewModelScope.launch {
             wizardStartMs = System.currentTimeMillis()
-            Log.d("ConfluoWizard", "Retrying '$pendingCmd' after cancel")
+            wizardDebugLog("Retrying ${describeWizardCommand(pendingCmd)} after cancel")
             runCatching { manager.sendText(timeline, pendingCmd, null) }.onFailure { err ->
                 _wizardState.value = _wizardState.value?.copy(
                     step = WizardStep.ERROR,
@@ -1162,7 +1404,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         }
 
         wizardTimeoutJob?.cancel()
-        Log.d("ConfluoWizard", "Bot reply (${state.bridge.network}): kind=${latestBot.kind} body='${latestBot.body.take(120)}'")
+        wizardDebugLog("Bot reply (${state.bridge.network}): kind=${latestBot.kind} length=${latestBot.body.length}")
 
         if (isOngoingLoginMessage(bodyLower)) {
             ignoredWizardBotMsgIds.add(latestBot.id)
@@ -1180,7 +1422,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                         errorMessage = null,
                     )
                     viewModelScope.launch {
-                        Log.d("ConfluoWizard", "Cancelling previous login ($cancelCmd) and retrying '$pendingCmd'")
+                        wizardDebugLog("Cancelling previous login and retrying ${describeWizardCommand(pendingCmd)}")
                         runCatching { manager.sendText(timeline, cancelCmd, null) }
                     }
                     autoCancelFallbackJob?.cancel()

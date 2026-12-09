@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import it.farnararo.confluo.BuildConfig
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
 import it.farnararo.confluo.ui.theme.ConfluoSurface
@@ -122,6 +123,9 @@ private val SUBITO_CAPTURE_JS = """
       }
     })();
 """.trimIndent()
+
+private fun subitoUrlHost(url: String?): String? =
+    url?.let { runCatching { Uri.parse(it).host }.getOrNull() }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -238,7 +242,7 @@ fun SubitoWebViewDialog(
                                     }
                                 }.toString()
 
-                                Log.d("ConfluoWizard", "Subito Stream credentials captured (userId=${cleanUserId.ifBlank { "jwt" }})")
+                                if (BuildConfig.DEBUG) Log.d("ConfluoWizard", "Subito Stream credentials captured")
                                 wv.post {
                                     wv.stopLoading()
                                     wv.loadUrl("about:blank")
@@ -248,14 +252,26 @@ fun SubitoWebViewDialog(
                                 }
                             }
 
+                            // The interface is visible to every frame of every page: only accept calls
+                            // while the top-level page is Subito (checked on the UI thread, where
+                            // WebView.getUrl() may be read).
                             val jsBridge = object {
                                 @JavascriptInterface
                                 fun onCredentials(apiKey: String?, token: String?, userId: String?) {
-                                    completeWithCredentials(
-                                        apiKey.orEmpty(),
-                                        token.orEmpty(),
-                                        userId.orEmpty(),
-                                    )
+                                    wv.post {
+                                        if (!isSubitoHost(subitoUrlHost(wv.url))) return@post
+                                        completeWithCredentials(
+                                            apiKey.orEmpty(),
+                                            token.orEmpty(),
+                                            userId.orEmpty(),
+                                        )
+                                    }
+                                }
+                            }
+
+                            fun injectCaptureScript(view: WebView, url: String?) {
+                                if (isSubitoHost(subitoUrlHost(url))) {
+                                    view.evaluateJavascript(SUBITO_CAPTURE_JS, null)
                                 }
                             }
 
@@ -349,18 +365,33 @@ fun SubitoWebViewDialog(
                                 addJavascriptInterface(jsBridge, "ConfluoSubitoBridge")
                                 webChromeClient = WebChromeClient()
                                 webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView,
+                                        request: WebResourceRequest,
+                                    ): Boolean {
+                                        if (!request.isForMainFrame) return false
+                                        val target = request.url
+                                        val scheme = target.scheme?.lowercase()
+                                        if (scheme != "https" && scheme != "http") return true
+                                        if (isAllowedSubitoNavigationHost(target.host)) return false
+                                        // Keep the login (and the credentials bridge) on Subito and its SSO providers.
+                                        if (BuildConfig.DEBUG) Log.d("ConfluoWizard", "Subito WebView blocked navigation to ${target.host}")
+                                        statusHint = "Pagina esterna bloccata: ${target.host.orEmpty()}"
+                                        return true
+                                    }
+
                                     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                                         super.onPageStarted(view, url, favicon)
                                         pendingAutoNav?.let { view.removeCallbacks(it) }
                                         pendingAutoNav = null
                                         isLoading = true
-                                        view.evaluateJavascript(SUBITO_CAPTURE_JS, null)
+                                        injectCaptureScript(view, url)
                                     }
 
                                     override fun onPageFinished(view: WebView, url: String?) {
                                         super.onPageFinished(view, url)
                                         isLoading = false
-                                        view.evaluateJavascript(SUBITO_CAPTURE_JS, null)
+                                        injectCaptureScript(view, url)
                                         handleNavigationUrl(view, url)
                                     }
 
@@ -379,7 +410,7 @@ fun SubitoWebViewDialog(
                                     ): WebResourceResponse? {
                                         val uri: Uri = request.url
                                         val host = uri.host?.lowercase().orEmpty()
-                                        if (host.contains("stream-io-api.com")) {
+                                        if (hostMatchesDomain(host, "stream-io-api.com")) {
                                             val apiKey = uri.getQueryParameter("api_key").orEmpty()
                                             val userId = uri.getQueryParameter("user_id").orEmpty()
                                             val auth = request.requestHeaders.entries
