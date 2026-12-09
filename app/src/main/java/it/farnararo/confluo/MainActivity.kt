@@ -556,7 +556,7 @@ private fun ConfluoRoot(
                 mergedGroups.flatMap { it.roomIds }.toSet()
             }
             MergeChatsScreen(
-                allRooms = allRooms,
+                allRooms = inboxRooms,
                 mergedRoomIds = mergedIds,
                 suggestions = mergeSuggestions,
                 initialRoomId = null,
@@ -580,7 +580,7 @@ private fun ConfluoRoot(
                 mergedGroups.flatMap { it.roomIds }.toSet()
             }
             MergeChatsScreen(
-                allRooms = allRooms,
+                allRooms = inboxRooms,
                 mergedRoomIds = mergedIds,
                 suggestions = mergeSuggestions,
                 initialRoomId = initialRoomId,

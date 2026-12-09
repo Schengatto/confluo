@@ -81,8 +81,8 @@ fun MergeChatsScreen(
         mutableIntStateOf(if (initialRoomId != null) 1 else 0)
     }
 
-    val candidateRooms = remember(allRooms, mergedRoomIds) {
-        allRooms.filter { !it.isBridgeBotRoom && !it.isMerged && it.id !in mergedRoomIds }
+    val candidateRooms = remember(allRooms) {
+        allRooms.filter { !it.isBridgeBotRoom }
             .sortedByDescending { it.lastTimestampMs }
     }
     var search by remember { mutableStateOf("") }
@@ -96,9 +96,14 @@ fun MergeChatsScreen(
     val selectedRooms = remember(selectedIds, candidateRooms) {
         candidateRooms.filter { it.id in selectedIds }
     }
-    val effectiveDefaultId = remember(defaultRoomId, selectedRooms) {
-        defaultRoomId?.takeIf { id -> selectedRooms.any { it.id == id } }
-            ?: selectedRooms.firstOrNull()?.id
+    val expandedSelectedRooms = remember(selectedRooms) {
+        selectedRooms.flatMap { room ->
+            if (room.isMerged && room.mergedRooms.isNotEmpty()) room.mergedRooms else listOf(room)
+        }.distinctBy { it.id }
+    }
+    val effectiveDefaultId = remember(defaultRoomId, expandedSelectedRooms) {
+        defaultRoomId?.takeIf { id -> expandedSelectedRooms.any { it.id == id } }
+            ?: expandedSelectedRooms.firstOrNull()?.id
     }
     val filteredRooms = remember(candidateRooms, search) {
         val q = search.trim()
@@ -155,7 +160,7 @@ fun MergeChatsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            selectedRooms.take(4).forEach { r ->
+                            expandedSelectedRooms.take(4).forEach { r ->
                                 FilterChip(
                                     selected = r.id == effectiveDefaultId,
                                     onClick = { defaultRoomId = r.id },
@@ -166,7 +171,7 @@ fun MergeChatsScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         Button(
                             onClick = {
-                                onMergeManual(selectedIds.toList(), effectiveDefaultId)
+                                onMergeManual(expandedSelectedRooms.map { it.id }, effectiveDefaultId)
                                 selectedIds = emptySet()
                                 defaultRoomId = null
                                 onBack()
@@ -175,7 +180,7 @@ fun MergeChatsScreen(
                             shape = RoundedCornerShape(12.dp),
                         ) {
                             Text(
-                                text = "Unisci ${selectedIds.size} chat",
+                                text = "Unisci ${expandedSelectedRooms.size} chat",
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
@@ -413,10 +418,19 @@ fun MergeChatsScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        NetworkPill(network = room.network)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        if (room.isMerged && room.mergedRooms.isNotEmpty()) {
+                                            room.mergedRooms.map { it.network }.distinct().take(3).forEach { net ->
+                                                NetworkPill(network = net)
+                                            }
+                                        } else {
+                                            NetworkPill(network = room.network)
+                                        }
                                         if (room.lastMessage.isNotBlank()) {
-                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Spacer(modifier = Modifier.width(2.dp))
                                             Text(
                                                 text = room.lastMessage,
                                                 color = ConfluoTextSecondary,
