@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import it.farnararo.confluo.BuildConfig
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
 import it.farnararo.confluo.ui.theme.ConfluoSurface
@@ -238,7 +239,7 @@ fun SubitoWebViewDialog(
                                     }
                                 }.toString()
 
-                                Log.d("ConfluoWizard", "Subito Stream credentials captured (userId=${cleanUserId.ifBlank { "jwt" }})")
+                                if (BuildConfig.DEBUG) Log.d("ConfluoWizard", "Subito Stream credentials captured")
                                 wv.post {
                                     wv.stopLoading()
                                     wv.loadUrl("about:blank")

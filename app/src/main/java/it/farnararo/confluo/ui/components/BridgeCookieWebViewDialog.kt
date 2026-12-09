@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import it.farnararo.confluo.BuildConfig
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
 import it.farnararo.confluo.ui.theme.ConfluoSurface
@@ -228,7 +229,7 @@ fun BridgeCookieWebViewDialog(
                                 val hasLiAt = cookies.contains("li_at=")
                                 val track = capturedXLiTrack
                                 val pageInstance = capturedXLiPageInstance
-                                Log.d(
+                                if (BuildConfig.DEBUG) Log.d(
                                     "ConfluoWizard",
                                     "WebView check url=$currentUrl jsession=$hasJSession liAt=$hasLiAt track=${track != null} pageInst=${pageInstance != null}",
                                 )
@@ -273,7 +274,7 @@ fun BridgeCookieWebViewDialog(
                                     !merged["xs"].isNullOrBlank() &&
                                     !merged["datr"].isNullOrBlank() &&
                                     !merged["sb"].isNullOrBlank()
-                                Log.d(
+                                if (BuildConfig.DEBUG) Log.d(
                                     "ConfluoWizard",
                                     "Messenger WebView check url=$currentUrl c_user=${cUser.isNotBlank()} xs=${!merged["xs"].isNullOrBlank()} datr=${!merged["datr"].isNullOrBlank()} sb=${!merged["sb"].isNullOrBlank()}",
                                 )

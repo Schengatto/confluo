@@ -6,6 +6,7 @@ import android.util.Log
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import it.farnararo.confluo.BuildConfig
 import it.farnararo.confluo.ConfluoApp
 import it.farnararo.confluo.data.AppLockSettings
 import it.farnararo.confluo.data.AppLockTimeout
@@ -112,6 +113,22 @@ internal fun isOngoingLoginMessage(bodyLower: String): Boolean {
         bodyLower.contains("login in progress") ||
         bodyLower.contains("ongoing login") ||
         bodyLower.contains("already logging in")
+}
+
+/**
+ * Describes a bridge command for logging without leaking its arguments: login commands can carry
+ * cookies, JWTs, passwords or phone numbers, so only the verb and the overall length are kept.
+ */
+internal fun describeWizardCommand(command: String): String {
+    val trimmed = command.trim()
+    val tokens = trimmed.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+    val verbTokens = if (tokens.firstOrNull()?.startsWith("!") == true) tokens.take(2) else tokens.take(1)
+    val verb = verbTokens.joinToString(" ").take(40)
+    return "'$verb' (length=${trimmed.length})"
+}
+
+private fun wizardDebugLog(message: String) {
+    if (BuildConfig.DEBUG) Log.d("ConfluoWizard", message)
 }
 
 internal fun extractCancelCommand(body: String): String {
@@ -1003,7 +1020,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                 retriedLoginAfterCancel = false
                 retriedAfterSetManagement = false
             }
-            Log.d("ConfluoWizard", "Sending '$trimmed' to ${current.bridge.network} roomId=$roomId (isNewRoom=$isNewRoom)")
+            wizardDebugLog("Sending ${describeWizardCommand(trimmed)} to ${current.bridge.network} roomId=$roomId (isNewRoom=$isNewRoom)")
             runCatching { manager.sendText(timeline, trimmed, null) }.onFailure { err ->
                 Log.w("ConfluoWizard", "sendText failed", err)
                 _wizardState.value = _wizardState.value?.copy(
@@ -1063,7 +1080,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         retriedAfterSetManagement = true
         pendingRetryAfterSetManagement = pendingCmd
         wizardStartMs = System.currentTimeMillis()
-        Log.d("ConfluoWizard", "Setting management room ($prefix set-management-room) before retrying '$pendingCmd'")
+        wizardDebugLog("Setting management room ($prefix set-management-room) before retrying ${describeWizardCommand(pendingCmd)}")
         viewModelScope.launch {
             runCatching { manager.sendText(timeline, "$prefix set-management-room", null) }.onFailure { err ->
                 Log.w("ConfluoWizard", "set-management-room failed", err)
@@ -1084,7 +1101,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         val timeline = wizardTimelineSession?.timeline ?: return
         viewModelScope.launch {
             wizardStartMs = System.currentTimeMillis()
-            Log.d("ConfluoWizard", "Retrying '$pendingCmd' after set-management-room")
+            wizardDebugLog("Retrying ${describeWizardCommand(pendingCmd)} after set-management-room")
             runCatching { manager.sendText(timeline, pendingCmd, null) }.onFailure { err ->
                 _wizardState.value = _wizardState.value?.copy(
                     step = WizardStep.ERROR,
@@ -1104,7 +1121,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         val timeline = wizardTimelineSession?.timeline ?: return
         viewModelScope.launch {
             wizardStartMs = System.currentTimeMillis()
-            Log.d("ConfluoWizard", "Retrying '$pendingCmd' after cancel")
+            wizardDebugLog("Retrying ${describeWizardCommand(pendingCmd)} after cancel")
             runCatching { manager.sendText(timeline, pendingCmd, null) }.onFailure { err ->
                 _wizardState.value = _wizardState.value?.copy(
                     step = WizardStep.ERROR,
@@ -1162,7 +1179,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         }
 
         wizardTimeoutJob?.cancel()
-        Log.d("ConfluoWizard", "Bot reply (${state.bridge.network}): kind=${latestBot.kind} body='${latestBot.body.take(120)}'")
+        wizardDebugLog("Bot reply (${state.bridge.network}): kind=${latestBot.kind} length=${latestBot.body.length}")
 
         if (isOngoingLoginMessage(bodyLower)) {
             ignoredWizardBotMsgIds.add(latestBot.id)
@@ -1180,7 +1197,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                         errorMessage = null,
                     )
                     viewModelScope.launch {
-                        Log.d("ConfluoWizard", "Cancelling previous login ($cancelCmd) and retrying '$pendingCmd'")
+                        wizardDebugLog("Cancelling previous login and retrying ${describeWizardCommand(pendingCmd)}")
                         runCatching { manager.sendText(timeline, cancelCmd, null) }
                     }
                     autoCancelFallbackJob?.cancel()
