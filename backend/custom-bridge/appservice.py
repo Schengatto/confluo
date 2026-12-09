@@ -82,7 +82,17 @@ class AppserviceBridge:
     async def initialize(self) -> None:
         """Ensure bot users exist and load persisted connector sessions."""
         for connector in self.connectors.values():
-            await self.matrix.ensure_user(connector.bot_localpart, displayname=connector.display_name)
+            try:
+                await self.matrix.ensure_user(
+                    connector.bot_localpart, displayname=connector.display_name
+                )
+            except httpx.HTTPStatusError as exc:
+                log.warning(
+                    "Skipping bot registration for %s (@%s): %s",
+                    connector.name,
+                    connector.bot_localpart,
+                    exc,
+                )
             persisted = self.store.get_session(connector.name)
             if persisted:
                 await connector.configure(persisted)
