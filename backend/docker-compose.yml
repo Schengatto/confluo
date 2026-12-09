@@ -1,5 +1,7 @@
 # Confluo Self-Hosted Backend Stack
 # Copy .env.example to .env and customize all values before starting.
+# ai-bot e custom-bridge ricevono solo le variabili elencate nel loro `environment:`:
+# se aggiungi una variabile in .env per uno di questi servizi, aggiungila anche qui.
 #
 # Sliding Sync: Synapse lo implementa in modo nativo (MSC4186), non serve più il proxy.
 # Il matrix-rust-sdk usato da Confluo non supporta più il vecchio sliding-sync-proxy.

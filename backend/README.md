@@ -11,7 +11,7 @@ Prerequisiti: **Docker** (Docker Desktop su Windows/macOS, Docker Engine su Linu
   cd backend
   ./setup.sh
   ```
-- **Windows**: doppio click su `backend\setup.bat` oppure da terminale:
+- **Windows** (serve Python 3, ad es. `winget install Python.Python.3.12`): doppio click su `backend\setup.bat` oppure da terminale:
   ```cmd
   cd backend
   setup.bat
@@ -85,6 +85,8 @@ experimental_features:
 ## 3. Reverse proxy e `.well-known`
 Il dominio `example.com` deve esporre `/.well-known/matrix/client` con l'URL del homeserver: così nell'app basta scrivere `example.com` come server. Vedi [`Caddyfile.example`](Caddyfile.example).
 
+La federazione è **disattivata di default** (lo script imposta `federation_domain_whitelist: []` in `homeserver.yaml`), quindi `/.well-known/matrix/server` non serve: nel `Caddyfile.example` è commentato. Se vuoi federare con altri server togli la whitelist vuota e pubblica anche quel file.
+
 ## 4. Bridge Mautrix
 Avvia solo i bridge che ti servono usando i profili Docker Compose:
 ```bash
@@ -135,14 +137,17 @@ docker compose --profile ai up -d --build
 
 Da Confluo apri **Aggiungi Account & Bridge → Assistenti AI → Connetti**: il bot accetta l'invito e risponde. `!reset` azzera la conversazione. La cronologia sta in memoria e si perde al riavvio del servizio. Le stanze cifrate non sono supportate: Confluo crea le DM con i bot senza cifratura.
 
-## 7. Bridge custom (es. Subito.it, profilo `subito` / `custom`)
-Il servizio [`custom-bridge`](custom-bridge/) implementa un Application Service Matrix per portali senza bridge Mautrix ufficiale (a partire da `@subitobot` e `@subito_<id>`).
+## 7. Bridge custom (Subito.it, Vinted, eBay — profilo `custom`, alias `subito`)
+Il servizio [`custom-bridge`](custom-bridge/) implementa un Application Service Matrix per portali senza bridge Mautrix ufficiale (`@subitobot`, `@vintedbot`, `@ebaybot` e i ghost `@subito_<id>`, `@vinted_<id>`, `@ebay_<id>`).
 
-1. Copia [`custom-bridge/registration.yaml.example`](custom-bridge/registration.yaml.example) in `./data/bridges/custom/registration.yaml` e in `./data/synapse/appservices/custom-bridge-registration.yaml`, sostituendo `as_token` e `hs_token` con token casuali.
+1. Crea `./data/bridges/custom` di proprietà dell'utente `1000` (`sudo chown 1000:1000 data/bridges/custom`) e copia [`custom-bridge/registration.yaml.example`](custom-bridge/registration.yaml.example) in `./data/bridges/custom/registration.yaml` e in `./data/synapse/appservices/custom-bridge-registration.yaml`, sostituendo `as_token` e `hs_token` con token casuali.
 2. Aggiungi `- /data/appservices/custom-bridge-registration.yaml` sotto `app_service_config_files` in `./data/synapse/homeserver.yaml`.
-3. Imposta `ALLOWED_USERS` in `.env` e avvia:
+3. Imposta `ALLOWED_USERS` in `.env` (vuoto = nessuno può usare il bridge) e avvia:
    ```bash
-   docker compose --profile subito up -d --build
+   docker compose --profile custom up -d --build
    docker compose restart synapse
    ```
-4. Vedi [`custom-bridge/README.md`](custom-bridge/README.md) per i dettagli su login Stream Chat / cookie e su come aggiungere nuovi portali.
+4. Vedi [`custom-bridge/README.md`](custom-bridge/README.md) per i login, i limiti (un solo utente, credenziali in chiaro in `bridge.db`) e come aggiungere nuovi portali.
+
+## Versioni delle immagini
+`docker-compose.yml` usa diversi tag `:latest`. Su un server che deve restare stabile fissa le versioni delle immagini (es. `matrixdotorg/synapse:vX.Y.Z`) dopo averle provate, e aggiornale quando decidi tu.

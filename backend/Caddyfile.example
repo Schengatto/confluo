@@ -9,10 +9,14 @@ example.com {
         header Access-Control-Allow-Origin *
         respond `{"m.homeserver":{"base_url":"https://matrix.example.com"}}` 200
     }
-    handle /.well-known/matrix/server {
-        header Content-Type application/json
-        respond `{"m.server":"matrix.example.com:443"}` 200
-    }
+    # La federazione è disattivata di default (confluo_setup.py imposta
+    # `federation_domain_whitelist: []` in homeserver.yaml), quindi
+    # /.well-known/matrix/server non serve. Se abiliti la federazione, togli il
+    # commento qui sotto e la whitelist vuota da homeserver.yaml.
+    # handle /.well-known/matrix/server {
+    #     header Content-Type application/json
+    #     respond `{"m.server":"matrix.example.com:443"}` 200
+    # }
 }
 
 matrix.example.com {
