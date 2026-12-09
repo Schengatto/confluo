@@ -2,6 +2,7 @@ package it.farnararo.confluo.ui.components
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.net.Uri
 import android.util.Log
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -12,13 +13,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,10 +32,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -51,8 +46,15 @@ import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
+enum class BridgeCookieWebViewMode {
+    LINKEDIN,
+    MESSENGER,
+}
+
 private const val LINKEDIN_LOGIN_URL = "https://www.linkedin.com/login"
-private const val LINKEDIN_DESKTOP_SAFARI_UA =
+private const val FACEBOOK_LOGIN_URL = "https://www.facebook.com/login"
+private const val MESSENGER_LOGIN_URL = "https://www.messenger.com/login"
+private const val DESKTOP_SAFARI_UA =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
 private val LINKEDIN_HIDE_SSO_JS = """
@@ -82,16 +84,55 @@ private val LINKEDIN_HIDE_SSO_JS = """
     })();
 """.trimIndent()
 
+private fun parseCookieHeader(raw: String): Map<String, String> {
+    if (raw.isBlank()) return emptyMap()
+    val result = linkedMapOf<String, String>()
+    raw.split(';').forEach { part ->
+        val idx = part.indexOf('=')
+        if (idx <= 0) return@forEach
+        val name = part.substring(0, idx).trim()
+        val value = part.substring(idx + 1).trim()
+        if (name.isNotEmpty() && value.isNotEmpty()) {
+            result[name] = value
+        }
+    }
+    return result
+}
+
+private fun isMetaAuthPath(url: String): Boolean {
+    val path = runCatching { Uri.parse(url).path?.lowercase().orEmpty() }.getOrDefault("")
+    return path.startsWith("/login") ||
+        path.startsWith("/checkpoint") ||
+        path.startsWith("/two_step_verification") ||
+        path.startsWith("/recover") ||
+        path.startsWith("/r.php") ||
+        path.startsWith("/cookie")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun BridgeCookieWebViewDialog(
-    title: String = "Accedi a LinkedIn",
+    mode: BridgeCookieWebViewMode = BridgeCookieWebViewMode.LINKEDIN,
+    preferMessengerDomain: Boolean = false,
+    title: String = when (mode) {
+        BridgeCookieWebViewMode.LINKEDIN -> "Accedi a LinkedIn"
+        BridgeCookieWebViewMode.MESSENGER -> "Accedi a Messenger"
+    },
     onCapturedJson: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val initialHint = when (mode) {
+        BridgeCookieWebViewMode.LINKEDIN -> "Accedi con il tuo account LinkedIn"
+        BridgeCookieWebViewMode.MESSENGER -> "Accedi con il tuo account Facebook / Messenger"
+    }
+    val initialUrl = when (mode) {
+        BridgeCookieWebViewMode.LINKEDIN -> LINKEDIN_LOGIN_URL
+        BridgeCookieWebViewMode.MESSENGER -> if (preferMessengerDomain) MESSENGER_LOGIN_URL else FACEBOOK_LOGIN_URL
+    }
+
     var isLoading by remember { mutableStateOf(true) }
-    var statusHint by remember { mutableStateOf("Accedi con il tuo account LinkedIn") }
+    var statusHint by remember(mode) { mutableStateOf(initialHint) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     DisposableEffect(Unit) {
@@ -156,7 +197,7 @@ fun BridgeCookieWebViewDialog(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             val submitted = AtomicBoolean(false)
-                            var currentUrl = LINKEDIN_LOGIN_URL
+                            var currentUrl = initialUrl
                             var capturedXLiTrack: String? = null
                             var capturedXLiPageInstance: String? = null
 
@@ -167,8 +208,16 @@ fun BridgeCookieWebViewDialog(
 
                             lateinit var wv: WebView
 
-                            fun tryCompleteIfReady() {
-                                if (submitted.get()) return
+                            fun finishWithPayload(payload: String) {
+                                if (!submitted.compareAndSet(false, true)) return
+                                wv.stopLoading()
+                                wv.loadUrl("about:blank")
+                                cookieManager.removeAllCookies(null)
+                                cookieManager.flush()
+                                onCapturedJson(payload)
+                            }
+
+                            fun tryCompleteLinkedIn() {
                                 val onFeed = currentUrl.startsWith("https://www.linkedin.com/feed") ||
                                     currentUrl.startsWith("https://www.linkedin.com/mynetwork") ||
                                     currentUrl.startsWith("https://www.linkedin.com/messaging")
@@ -190,19 +239,58 @@ fun BridgeCookieWebViewDialog(
                                     return
                                 }
 
-                                if (!submitted.compareAndSet(false, true)) return
                                 val payload = JSONObject().apply {
                                     put("fi.mau.linkedin.login.cookie_header", cookies)
                                     put("fi.mau.linkedin.login.x_li_track", track)
                                     put("fi.mau.linkedin.login.x_li_page_instance", pageInstance)
-                                    put("fi.mau.linkedin.login.header.user-agent", LINKEDIN_DESKTOP_SAFARI_UA)
+                                    put("fi.mau.linkedin.login.header.user-agent", DESKTOP_SAFARI_UA)
                                 }.toString()
+                                finishWithPayload(payload)
+                            }
 
-                                wv.stopLoading()
-                                wv.loadUrl("about:blank")
-                                cookieManager.removeAllCookies(null)
-                                cookieManager.flush()
-                                onCapturedJson(payload)
+                            fun tryCompleteMessenger() {
+                                val host = runCatching { Uri.parse(currentUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+                                val onMetaHost = host == "www.facebook.com" ||
+                                    host.endsWith(".facebook.com") ||
+                                    host == "www.messenger.com" ||
+                                    host.endsWith(".messenger.com")
+                                if (!onMetaHost || isMetaAuthPath(currentUrl)) return
+
+                                val fbCookies = parseCookieHeader(cookieManager.getCookie("https://www.facebook.com").orEmpty())
+                                val msgCookies = parseCookieHeader(cookieManager.getCookie("https://www.messenger.com").orEmpty())
+                                val merged = linkedMapOf<String, String>().apply {
+                                    if (preferMessengerDomain) {
+                                        putAll(fbCookies)
+                                        putAll(msgCookies)
+                                    } else {
+                                        putAll(msgCookies)
+                                        putAll(fbCookies)
+                                    }
+                                }
+                                val cUser = merged["c_user"].orEmpty()
+                                val hasRequired = cUser.isNotBlank() &&
+                                    cUser != "0" &&
+                                    !merged["xs"].isNullOrBlank() &&
+                                    !merged["datr"].isNullOrBlank() &&
+                                    !merged["sb"].isNullOrBlank()
+                                Log.d(
+                                    "ConfluoWizard",
+                                    "Messenger WebView check url=$currentUrl c_user=${cUser.isNotBlank()} xs=${!merged["xs"].isNullOrBlank()} datr=${!merged["datr"].isNullOrBlank()} sb=${!merged["sb"].isNullOrBlank()}",
+                                )
+                                if (!hasRequired) return
+
+                                val payload = JSONObject().apply {
+                                    merged.forEach { (k, v) -> put(k, v) }
+                                }.toString()
+                                finishWithPayload(payload)
+                            }
+
+                            fun tryCompleteIfReady() {
+                                if (submitted.get()) return
+                                when (mode) {
+                                    BridgeCookieWebViewMode.LINKEDIN -> tryCompleteLinkedIn()
+                                    BridgeCookieWebViewMode.MESSENGER -> tryCompleteMessenger()
+                                }
                             }
 
                             wv = WebView(ctx).apply {
@@ -218,18 +306,29 @@ fun BridgeCookieWebViewDialog(
                                     allowContentAccess = true
                                     useWideViewPort = true
                                     loadWithOverviewMode = false
-                                    userAgentString = LINKEDIN_DESKTOP_SAFARI_UA
+                                    userAgentString = DESKTOP_SAFARI_UA
                                 }
                                 cookieManager.setAcceptThirdPartyCookies(this, true)
                                 webChromeClient = WebChromeClient()
                                 webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView,
+                                        request: WebResourceRequest,
+                                    ): Boolean {
+                                        val scheme = request.url.scheme?.lowercase().orEmpty()
+                                        // Block external app deep links (e.g. fb://, intent://) so login stays in WebView.
+                                        return scheme != "http" && scheme != "https"
+                                    }
+
                                     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                                         super.onPageStarted(view, url, favicon)
                                         isLoading = true
                                         if (!url.isNullOrBlank()) {
                                             currentUrl = url
                                         }
-                                        view.evaluateJavascript(LINKEDIN_HIDE_SSO_JS, null)
+                                        if (mode == BridgeCookieWebViewMode.LINKEDIN) {
+                                            view.evaluateJavascript(LINKEDIN_HIDE_SSO_JS, null)
+                                        }
                                     }
 
                                     override fun onPageFinished(view: WebView, url: String?) {
@@ -238,7 +337,9 @@ fun BridgeCookieWebViewDialog(
                                         if (!url.isNullOrBlank()) {
                                             currentUrl = url
                                         }
-                                        view.evaluateJavascript(LINKEDIN_HIDE_SSO_JS, null)
+                                        if (mode == BridgeCookieWebViewMode.LINKEDIN) {
+                                            view.evaluateJavascript(LINKEDIN_HIDE_SSO_JS, null)
+                                        }
                                         tryCompleteIfReady()
                                     }
 
@@ -258,29 +359,31 @@ fun BridgeCookieWebViewDialog(
                                         view: WebView,
                                         request: WebResourceRequest,
                                     ): WebResourceResponse? {
-                                        val host = request.url.host?.lowercase().orEmpty()
-                                        if (host == "www.linkedin.com" || host.endsWith(".linkedin.com")) {
-                                            val headers = request.requestHeaders
-                                            val track = headers.entries
-                                                .firstOrNull { it.key.equals("X-LI-Track", ignoreCase = true) }
-                                                ?.value
-                                            if (!track.isNullOrBlank() && track.contains("clientVersion")) {
-                                                capturedXLiTrack = track
-                                            }
-                                            val pageInstance = headers.entries
-                                                .firstOrNull { it.key.equals("X-LI-Page-Instance", ignoreCase = true) }
-                                                ?.value
-                                            if (!pageInstance.isNullOrBlank() && pageInstance.contains("urn:li:page")) {
-                                                capturedXLiPageInstance = pageInstance
-                                            }
-                                            if (capturedXLiTrack != null && capturedXLiPageInstance != null) {
-                                                view.post { tryCompleteIfReady() }
+                                        if (mode == BridgeCookieWebViewMode.LINKEDIN) {
+                                            val host = request.url.host?.lowercase().orEmpty()
+                                            if (host == "www.linkedin.com" || host.endsWith(".linkedin.com")) {
+                                                val headers = request.requestHeaders
+                                                val track = headers.entries
+                                                    .firstOrNull { it.key.equals("X-LI-Track", ignoreCase = true) }
+                                                    ?.value
+                                                if (!track.isNullOrBlank() && track.contains("clientVersion")) {
+                                                    capturedXLiTrack = track
+                                                }
+                                                val pageInstance = headers.entries
+                                                    .firstOrNull { it.key.equals("X-LI-Page-Instance", ignoreCase = true) }
+                                                    ?.value
+                                                if (!pageInstance.isNullOrBlank() && pageInstance.contains("urn:li:page")) {
+                                                    capturedXLiPageInstance = pageInstance
+                                                }
+                                                if (capturedXLiTrack != null && capturedXLiPageInstance != null) {
+                                                    view.post { tryCompleteIfReady() }
+                                                }
                                             }
                                         }
                                         return super.shouldInterceptRequest(view, request)
                                     }
                                 }
-                                loadUrl(LINKEDIN_LOGIN_URL)
+                                loadUrl(initialUrl)
                             }
                             webViewRef = wv
                             wv

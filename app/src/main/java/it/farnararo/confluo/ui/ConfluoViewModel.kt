@@ -15,9 +15,18 @@ import it.farnararo.confluo.model.InitialSyncState
 import it.farnararo.confluo.model.ChatMessage
 import it.farnararo.confluo.model.ChatRoomSummary
 import it.farnararo.confluo.model.InboxTab
+import it.farnararo.confluo.model.MergeSuggestion
+import it.farnararo.confluo.model.MergedChatGroup
 import it.farnararo.confluo.model.MessageKind
 import it.farnararo.confluo.model.SyncStatus
 import it.farnararo.confluo.model.UserSearchHit
+import it.farnararo.confluo.model.buildInboxEntries
+import it.farnararo.confluo.model.computeMergeSuggestions
+import it.farnararo.confluo.model.extractMergedGroupId
+import it.farnararo.confluo.model.isMergedRoomId
+import it.farnararo.confluo.model.mergeTimelines
+import it.farnararo.confluo.model.mergedRoomIdFor
+import it.farnararo.confluo.model.resolveOutgoingRoomId
 import it.farnararo.confluo.push.PushRegistrar
 import it.farnararo.confluo.push.PushSyncWorker
 import kotlinx.coroutines.Dispatchers
@@ -138,8 +147,30 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
 
     val allRooms: StateFlow<List<ChatRoomSummary>> = manager.rooms
 
-    val filteredRooms: StateFlow<List<ChatRoomSummary>> = combine(
+    val mergedGroups: StateFlow<List<MergedChatGroup>> = manager.mergedPayload
+        .combine(manager.rooms) { payload, _ -> payload.groups }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val inboxRooms: StateFlow<List<ChatRoomSummary>> = combine(
         manager.rooms,
+        manager.mergedPayload,
+    ) { rooms, payload ->
+        buildInboxEntries(rooms, payload.groups)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val mergeSuggestions: StateFlow<List<MergeSuggestion>> = combine(
+        manager.rooms,
+        manager.mergedPayload,
+    ) { rooms, payload ->
+        computeMergeSuggestions(
+            rooms = rooms,
+            existingGroups = payload.groups,
+            dismissedKeys = payload.dismissedSuggestionKeys.toSet(),
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val filteredRooms: StateFlow<List<ChatRoomSummary>> = combine(
+        inboxRooms,
         _selectedTab,
         _selectedNetwork,
         _searchQuery,
@@ -152,7 +183,9 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                 InboxTab.UNREAD -> !room.isLowPriority && (room.unreadCount > 0 || room.isMarkedUnread)
                 InboxTab.ARCHIVE -> room.isLowPriority
             }
-            val matchesNetwork = network == null || room.network == network
+            val matchesNetwork = network == null ||
+                room.network == network ||
+                room.mergedRooms.any { it.network == network }
             val matchesQuery = query.isBlank() ||
                 room.displayName.contains(query, ignoreCase = true) ||
                 room.lastMessage.contains(query, ignoreCase = true)
@@ -161,12 +194,25 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // Timeline state
-    private var activeTimelineSession: TimelineSession? = null
+    private val activeTimelineSessions = mutableMapOf<String, TimelineSession>()
+    private val timelinesByRoom = mutableMapOf<String, List<ChatMessage>>()
+    private var hasResolvedInitialOutgoing = false
     private val _activeRoomId = MutableStateFlow<String?>(null)
     val activeRoomId: StateFlow<String?> = _activeRoomId.asStateFlow()
 
-    private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
-    val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
+    private val _activeOutgoingRoomId = MutableStateFlow<String?>(null)
+    val activeOutgoingRoomId: StateFlow<String?> = _activeOutgoingRoomId.asStateFlow()
+
+    private val _activeTimelineNetworkFilter = MutableStateFlow<BridgeNetwork?>(null)
+    val activeTimelineNetworkFilter: StateFlow<BridgeNetwork?> = _activeTimelineNetworkFilter.asStateFlow()
+
+    private val _rawMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    val messages: StateFlow<List<ChatMessage>> = combine(
+        _rawMessages,
+        _activeTimelineNetworkFilter,
+    ) { msgs, netFilter ->
+        if (netFilter == null) msgs else msgs.filter { it.network == netFilter }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _replyingTo = MutableStateFlow<ChatMessage?>(null)
     val replyingTo: StateFlow<ChatMessage?> = _replyingTo.asStateFlow()
@@ -254,67 +300,186 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         _showBridgeBots.value = !_showBridgeBots.value
     }
 
+    private fun resolveTargetRoomIds(roomId: String): List<String> {
+        val groupId = extractMergedGroupId(roomId) ?: return listOf(roomId)
+        val group = manager.mergedPayload.value.groups.firstOrNull { it.id == groupId }
+        return group?.roomIds?.distinct().orEmpty()
+    }
+
     fun togglePinRoom(roomId: String, currentlyPinned: Boolean) {
         viewModelScope.launch {
-            manager.setRoomPinned(roomId, !currentlyPinned)
+            resolveTargetRoomIds(roomId).forEach { id ->
+                manager.setRoomPinned(id, !currentlyPinned)
+            }
         }
     }
 
     fun toggleArchiveRoom(roomId: String, currentlyArchived: Boolean) {
         viewModelScope.launch {
-            manager.setRoomArchived(roomId, !currentlyArchived)
+            resolveTargetRoomIds(roomId).forEach { id ->
+                manager.setRoomArchived(id, !currentlyArchived)
+            }
         }
     }
 
     fun toggleUnreadRoom(roomId: String, currentlyUnread: Boolean) {
         viewModelScope.launch {
-            manager.setRoomUnread(roomId, !currentlyUnread)
+            resolveTargetRoomIds(roomId).forEach { id ->
+                manager.setRoomUnread(id, !currentlyUnread)
+            }
+        }
+    }
+
+    fun setActiveOutgoingRoom(roomId: String) {
+        _activeOutgoingRoomId.value = roomId
+    }
+
+    fun setActiveTimelineNetworkFilter(network: BridgeNetwork?) {
+        _activeTimelineNetworkFilter.value = if (_activeTimelineNetworkFilter.value == network) null else network
+    }
+
+    fun mergeRooms(
+        roomIds: List<String>,
+        customName: String,
+        defaultRoomId: String?,
+        onMerged: ((String) -> Unit)? = null,
+    ) {
+        viewModelScope.launch {
+            val group = manager.mergeRooms(roomIds, customName, defaultRoomId)
+            if (group != null) {
+                onMerged?.invoke(mergedRoomIdFor(group.id))
+            }
+        }
+    }
+
+    fun updateMergedGroup(
+        groupId: String,
+        customName: String,
+        defaultRoomId: String?,
+        roomIds: List<String>,
+    ) {
+        viewModelScope.launch {
+            manager.updateMergedGroup(groupId, customName, defaultRoomId, roomIds)
+        }
+    }
+
+    fun unmergeGroup(groupId: String, onUnmerged: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            manager.unmergeGroup(groupId)
+            onUnmerged?.invoke()
+        }
+    }
+
+    fun dismissMergeSuggestion(key: String) {
+        viewModelScope.launch {
+            manager.dismissMergeSuggestion(key)
         }
     }
 
     fun openRoom(roomId: String) {
-        if (_activeRoomId.value == roomId && activeTimelineSession != null) return
+        if (_activeRoomId.value == roomId && activeTimelineSessions.isNotEmpty()) return
         closeRoom()
         _activeRoomId.value = roomId
-        _messages.value = emptyList()
+        _rawMessages.value = emptyList()
         _replyingTo.value = null
         _editingMessage.value = null
+        _activeTimelineNetworkFilter.value = null
+        hasResolvedInitialOutgoing = false
+
+        val groupId = extractMergedGroupId(roomId)
+        val group = groupId?.let { gid -> manager.mergedPayload.value.groups.firstOrNull { it.id == gid } }
+        val targetRoomIds = group?.roomIds?.distinct()?.takeIf { it.isNotEmpty() } ?: listOf(roomId)
+
+        if (group == null) {
+            _activeOutgoingRoomId.value = roomId
+        } else {
+            val memberSummaries = targetRoomIds.mapNotNull { id -> manager.rooms.value.firstOrNull { it.id == id } }
+            _activeOutgoingRoomId.value = resolveOutgoingRoomId(
+                memberRooms = memberSummaries,
+                defaultRoomId = group.defaultRoomId,
+                latestMessage = null,
+                currentTargetRoomId = null,
+                isFirstResolution = true,
+                nowMs = System.currentTimeMillis(),
+            )
+        }
+
         viewModelScope.launch {
-            val session = manager.openTimeline(roomId) { msgs ->
-                _messages.value = msgs
-            }
-            activeTimelineSession = session
-            if (session != null && _messages.value.isEmpty()) {
-                withContext(Dispatchers.IO) {
-                    runCatching { session.timeline.paginateBackwards(30u) }
+            for (memberId in targetRoomIds) {
+                val roomNetwork = manager.rooms.value.firstOrNull { it.id == memberId }?.network
+                val session = manager.openTimeline(memberId, roomNetwork) { msgs ->
+                    val merged = synchronized(timelinesByRoom) {
+                        timelinesByRoom[memberId] = msgs
+                        mergeTimelines(timelinesByRoom)
+                    }
+                    _rawMessages.value = merged
+                    if (group != null) {
+                        val memberSummaries = targetRoomIds.mapNotNull { id ->
+                            manager.rooms.value.firstOrNull { it.id == id }
+                        }
+                        val nextTarget = resolveOutgoingRoomId(
+                            memberRooms = memberSummaries,
+                            defaultRoomId = group.defaultRoomId,
+                            latestMessage = merged.lastOrNull(),
+                            currentTargetRoomId = _activeOutgoingRoomId.value,
+                            isFirstResolution = !hasResolvedInitialOutgoing,
+                            nowMs = System.currentTimeMillis(),
+                        )
+                        if (nextTarget != null) {
+                            _activeOutgoingRoomId.value = nextTarget
+                        }
+                        if (merged.isNotEmpty()) {
+                            hasResolvedInitialOutgoing = true
+                        }
+                    }
+                }
+                if (session != null) {
+                    activeTimelineSessions[memberId] = session
+                    if (timelinesByRoom[memberId].isNullOrEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { session.timeline.paginateBackwards(30u) }
+                        }
+                    }
                 }
             }
         }
     }
 
     fun closeRoom() {
-        val prevRoom = _activeRoomId.value
-        if (prevRoom != null) {
-            viewModelScope.launch { manager.sendTyping(prevRoom, false) }
+        val outgoing = _activeOutgoingRoomId.value
+        if (outgoing != null) {
+            viewModelScope.launch { manager.sendTyping(outgoing, false) }
         }
-        activeTimelineSession?.close()
-        activeTimelineSession = null
+        activeTimelineSessions.values.forEach { it.close() }
+        activeTimelineSessions.clear()
+        synchronized(timelinesByRoom) {
+            timelinesByRoom.clear()
+        }
+        hasResolvedInitialOutgoing = false
         _activeRoomId.value = null
-        _messages.value = emptyList()
+        _activeOutgoingRoomId.value = null
+        _activeTimelineNetworkFilter.value = null
+        _rawMessages.value = emptyList()
         _replyingTo.value = null
         _editingMessage.value = null
     }
 
     fun paginateBackwards() {
-        val timeline = activeTimelineSession?.timeline ?: return
+        val sessions = activeTimelineSessions.values.toList()
+        if (sessions.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { timeline.paginateBackwards(30u) }
+            sessions.forEach { session ->
+                runCatching { session.timeline.paginateBackwards(30u) }
+            }
         }
     }
 
     fun setReplyingTo(message: ChatMessage?) {
         _editingMessage.value = null
         _replyingTo.value = message
+        if (message != null && message.roomId in activeTimelineSessions) {
+            _activeOutgoingRoomId.value = message.roomId
+        }
     }
 
     fun setEditingMessage(message: ChatMessage?) {
@@ -323,7 +488,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onTypingChanged(isTyping: Boolean) {
-        val roomId = _activeRoomId.value ?: return
+        val roomId = _activeOutgoingRoomId.value ?: return
         viewModelScope.launch {
             manager.sendTyping(roomId, isTyping)
         }
@@ -332,27 +497,35 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     fun sendMessage(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
-        val timeline = activeTimelineSession?.timeline ?: return
-        val roomId = _activeRoomId.value
         val editing = _editingMessage.value
-        if (editing != null && editing.eventId != null && roomId != null) {
+        if (editing != null && editing.eventId != null) {
+            val editRoomId = editing.roomId.takeIf { it.isNotBlank() } ?: _activeOutgoingRoomId.value ?: return
             _editingMessage.value = null
             viewModelScope.launch {
-                manager.editMessage(roomId, editing.eventId, trimmed)
+                manager.editMessage(editRoomId, editing.eventId, trimmed)
             }
             return
         }
-        val replyId = _replyingTo.value?.eventId
+        val replyMsg = _replyingTo.value
+        val targetRoomId = replyMsg?.roomId?.takeIf { it in activeTimelineSessions }
+            ?: _activeOutgoingRoomId.value
+            ?: activeTimelineSessions.keys.firstOrNull()
+            ?: return
+        val timeline = activeTimelineSessions[targetRoomId]?.timeline ?: return
+        val replyId = if (replyMsg?.roomId == targetRoomId) replyMsg.eventId else null
         _replyingTo.value = null
         viewModelScope.launch {
-            if (roomId != null) manager.sendTyping(roomId, false)
+            manager.sendTyping(targetRoomId, false)
             runCatching { manager.sendText(timeline, trimmed, replyId) }
         }
     }
 
     fun redactMessage(eventId: String?) {
         if (eventId == null) return
-        val timeline = activeTimelineSession?.timeline ?: return
+        val msgRoomId = _rawMessages.value.firstOrNull { it.eventId == eventId }?.roomId
+        val timeline = (msgRoomId?.let { activeTimelineSessions[it] }
+            ?: _activeOutgoingRoomId.value?.let { activeTimelineSessions[it] }
+            ?: activeTimelineSessions.values.firstOrNull())?.timeline ?: return
         viewModelScope.launch {
             manager.redactMessage(timeline, eventId)
         }
@@ -360,7 +533,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleReaction(eventId: String?, emoji: String) {
         if (eventId == null) return
-        val timeline = activeTimelineSession?.timeline ?: return
+        val msgRoomId = _rawMessages.value.firstOrNull { it.eventId == eventId }?.roomId
+        val timeline = (msgRoomId?.let { activeTimelineSessions[it] }
+            ?: _activeOutgoingRoomId.value?.let { activeTimelineSessions[it] }
+            ?: activeTimelineSessions.values.firstOrNull())?.timeline ?: return
         viewModelScope.launch {
             manager.toggleReaction(timeline, eventId, emoji)
         }
@@ -375,7 +551,8 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun sendUriAttachment(uri: Uri, forceImage: Boolean) {
-        val timeline = activeTimelineSession?.timeline ?: return
+        val targetRoomId = _activeOutgoingRoomId.value ?: activeTimelineSessions.keys.firstOrNull() ?: return
+        val timeline = activeTimelineSessions[targetRoomId]?.timeline ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val resolver = app.contentResolver
             val mimeType = resolver.getType(uri) ?: if (forceImage) "image/jpeg" else "application/octet-stream"
@@ -397,7 +574,8 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun sendVoiceNote(file: File, durationMs: Long) {
-        val timeline = activeTimelineSession?.timeline ?: return
+        val targetRoomId = _activeOutgoingRoomId.value ?: activeTimelineSessions.keys.firstOrNull() ?: return
+        val timeline = activeTimelineSessions[targetRoomId]?.timeline ?: return
         viewModelScope.launch(Dispatchers.IO) {
             if (file.exists() && file.length() > 0) {
                 runCatching {

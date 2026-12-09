@@ -1,0 +1,326 @@
+package it.farnararo.confluo.ui.components
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.net.Uri
+import android.util.Log
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import it.farnararo.confluo.ui.theme.ConfluoBackground
+import it.farnararo.confluo.ui.theme.ConfluoPrimary
+import it.farnararo.confluo.ui.theme.ConfluoSurface
+import it.farnararo.confluo.ui.theme.ConfluoTextPrimary
+import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
+import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
+
+private const val SUBITO_CHAT_URL = "https://areariservata.subito.it/chat"
+private const val SUBITO_MOBILE_UA =
+    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+private val SUBITO_CAPTURE_JS = """
+    (function () {
+      if (window.__confluoSubitoHooked) return;
+      window.__confluoSubitoHooked = true;
+
+      function emit(apiKey, token, userId) {
+        if (!apiKey || !token) return;
+        try {
+          if (window.ConfluoSubitoBridge && window.ConfluoSubitoBridge.onCredentials) {
+            window.ConfluoSubitoBridge.onCredentials(String(apiKey), String(token), String(userId || ''));
+          }
+        } catch (e) {}
+      }
+
+      var OrigWS = window.WebSocket;
+      if (OrigWS) {
+        window.WebSocket = function (url, protocols) {
+          try {
+            var u = new URL(String(url));
+            if (u.hostname.indexOf('stream-io-api.com') !== -1) {
+              var apiKey = u.searchParams.get('api_key') || '';
+              var rawJson = u.searchParams.get('json');
+              var token = u.searchParams.get('authorization') || '';
+              var userId = u.searchParams.get('user_id') || '';
+              if (rawJson) {
+                var parsed = JSON.parse(rawJson);
+                token = token || parsed.user_token || parsed.token || '';
+                userId = userId || (parsed.user_details && parsed.user_details.id) || parsed.user_id || '';
+              }
+              emit(apiKey, token, userId);
+            }
+          } catch (e) {}
+          return protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+        };
+        window.WebSocket.prototype = OrigWS.prototype;
+      }
+
+      var origFetch = window.fetch;
+      if (origFetch) {
+        window.fetch = function (input, init) {
+          try {
+            var urlStr = typeof input === 'string' ? input : (input && input.url) || '';
+            var u = new URL(urlStr, location.href);
+            if (u.hostname.indexOf('stream-io-api.com') !== -1) {
+              var headers = (init && init.headers) || (input && input.headers) || {};
+              var auth = '';
+              if (typeof headers.get === 'function') {
+                auth = headers.get('Authorization') || headers.get('authorization') || '';
+              } else {
+                auth = headers.Authorization || headers.authorization || '';
+              }
+              auth = String(auth).replace(/^Bearer\s+/i, '').trim();
+              emit(u.searchParams.get('api_key') || '', auth, u.searchParams.get('user_id') || '');
+            }
+          } catch (e) {}
+          return origFetch.apply(this, arguments).then(function (resp) {
+            try {
+              var respUrl = resp && resp.url ? resp.url : '';
+              if (respUrl.indexOf('hades.subito.it') !== -1 && respUrl.indexOf('chat') !== -1) {
+                resp.clone().json().then(function (data) {
+                  if (data && (data.token || data.jwt)) {
+                    emit(data.api_key || data.apiKey || '', data.token || data.jwt || '', data.user_id || data.userId || '');
+                  }
+                }).catch(function () {});
+              }
+            } catch (e) {}
+            return resp;
+          });
+        };
+      }
+    })();
+""".trimIndent()
+
+@OptIn(ExperimentalMaterial3Api::class)
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun SubitoWebViewDialog(
+    title: String = "Accedi a Subito.it",
+    onCapturedJson: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var isLoading by remember { mutableStateOf(true) }
+    var statusHint by remember { mutableStateOf("Accedi e apri i Messaggi su Subito.it") }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.apply {
+                stopLoading()
+                destroy()
+            }
+            webViewRef = null
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Scaffold(
+            containerColor = ConfluoBackground,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = ConfluoSurface),
+                    title = {
+                        Column {
+                            Text(
+                                text = title,
+                                color = ConfluoTextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
+                            )
+                            Text(
+                                text = statusHint,
+                                color = ConfluoTextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onDismiss) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Chiudi",
+                                tint = ConfluoTextPrimary,
+                            )
+                        }
+                    },
+                )
+            },
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+            ) {
+                if (isLoading) {
+                    LinearProgressIndicator(
+                        color = ConfluoPrimary,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            val submitted = AtomicBoolean(false)
+                            val cookieManager = CookieManager.getInstance()
+                            cookieManager.setAcceptCookie(true)
+                            cookieManager.removeAllCookies(null)
+                            cookieManager.flush()
+
+                            lateinit var wv: WebView
+
+                            fun completeWithCredentials(
+                                apiKey: String,
+                                rawToken: String,
+                                userId: String,
+                            ) {
+                                val cleanApiKey = apiKey.trim()
+                                val cleanToken = rawToken.removePrefix("Bearer ").trim()
+                                val cleanUserId = userId.trim()
+                                if (cleanApiKey.isBlank() || cleanToken.count { it == '.' } < 2) {
+                                    return
+                                }
+                                if (!submitted.compareAndSet(false, true)) return
+
+                                val areaCookies = cookieManager.getCookie("https://areariservata.subito.it").orEmpty()
+                                val wwwCookies = cookieManager.getCookie("https://www.subito.it").orEmpty()
+                                val cookies = listOf(areaCookies, wwwCookies)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString("; ")
+
+                                val payload = JSONObject().apply {
+                                    put("api_key", cleanApiKey)
+                                    put("token", cleanToken)
+                                    if (cleanUserId.isNotBlank()) {
+                                        put("user_id", cleanUserId)
+                                    }
+                                    if (cookies.isNotBlank()) {
+                                        put("cookies", cookies)
+                                    }
+                                }.toString()
+
+                                Log.d("ConfluoWizard", "Subito Stream credentials captured (userId=${cleanUserId.ifBlank { "jwt" }})")
+                                wv.post {
+                                    wv.stopLoading()
+                                    wv.loadUrl("about:blank")
+                                    cookieManager.removeAllCookies(null)
+                                    cookieManager.flush()
+                                    onCapturedJson(payload)
+                                }
+                            }
+
+                            val jsBridge = object {
+                                @JavascriptInterface
+                                fun onCredentials(apiKey: String?, token: String?, userId: String?) {
+                                    completeWithCredentials(
+                                        apiKey.orEmpty(),
+                                        token.orEmpty(),
+                                        userId.orEmpty(),
+                                    )
+                                }
+                            }
+
+                            wv = WebView(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                settings.apply {
+                                    javaScriptEnabled = true
+                                    javaScriptCanOpenWindowsAutomatically = true
+                                    domStorageEnabled = true
+                                    databaseEnabled = false
+                                    allowContentAccess = true
+                                    useWideViewPort = true
+                                    loadWithOverviewMode = false
+                                    userAgentString = SUBITO_MOBILE_UA
+                                }
+                                cookieManager.setAcceptThirdPartyCookies(this, true)
+                                addJavascriptInterface(jsBridge, "ConfluoSubitoBridge")
+                                webChromeClient = WebChromeClient()
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                                        super.onPageStarted(view, url, favicon)
+                                        isLoading = true
+                                        view.evaluateJavascript(SUBITO_CAPTURE_JS, null)
+                                    }
+
+                                    override fun onPageFinished(view: WebView, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        isLoading = false
+                                        view.evaluateJavascript(SUBITO_CAPTURE_JS, null)
+                                        val lowerUrl = url.orEmpty().lowercase()
+                                        if (lowerUrl.contains("areariservata.subito.it/chat") ||
+                                            lowerUrl.contains("subito.it/messaggi")
+                                        ) {
+                                            statusHint = "Lettura sessione chat Subito.it..."
+                                        }
+                                    }
+
+                                    override fun shouldInterceptRequest(
+                                        view: WebView,
+                                        request: WebResourceRequest,
+                                    ): WebResourceResponse? {
+                                        val uri: Uri = request.url
+                                        val host = uri.host?.lowercase().orEmpty()
+                                        if (host.contains("stream-io-api.com")) {
+                                            val apiKey = uri.getQueryParameter("api_key").orEmpty()
+                                            val userId = uri.getQueryParameter("user_id").orEmpty()
+                                            val auth = request.requestHeaders.entries
+                                                .firstOrNull { it.key.equals("Authorization", ignoreCase = true) }
+                                                ?.value
+                                                .orEmpty()
+                                            if (apiKey.isNotBlank() && auth.isNotBlank()) {
+                                                completeWithCredentials(apiKey, auth, userId)
+                                            }
+                                        }
+                                        return super.shouldInterceptRequest(view, request)
+                                    }
+                                }
+                                loadUrl(SUBITO_CHAT_URL)
+                            }
+                            webViewRef = wv
+                            wv
+                        },
+                    )
+                }
+            }
+        }
+    }
+}

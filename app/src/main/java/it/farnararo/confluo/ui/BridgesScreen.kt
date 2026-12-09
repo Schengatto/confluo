@@ -75,6 +75,8 @@ import it.farnararo.confluo.model.InitialSyncState
 import it.farnararo.confluo.model.CountryDialCode
 import it.farnararo.confluo.model.PhoneCountryCodes
 import it.farnararo.confluo.ui.components.BridgeCookieWebViewDialog
+import it.farnararo.confluo.ui.components.BridgeCookieWebViewMode
+import it.farnararo.confluo.ui.components.SubitoWebViewDialog
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoError
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
@@ -617,6 +619,15 @@ private fun BridgeWizardDialog(
                             ) {
                                 Text("Accedi con LinkedIn (browser integrato)")
                             }
+                        } else if (network == BridgeNetwork.MESSENGER) {
+                            Button(
+                                onClick = { onSendCommand("login") },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Accedi con Messenger (browser integrato)")
+                            }
                         } else {
                             Surface(
                                 color = ConfluoError.copy(alpha = 0.12f),
@@ -730,6 +741,15 @@ private fun BridgeWizardDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("Accedi con LinkedIn (browser integrato)")
+                            }
+                        } else if (network == BridgeNetwork.MESSENGER) {
+                            Button(
+                                onClick = { onSendCommand("login") },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Accedi con Messenger (browser integrato)")
                             }
                         } else {
                             Button(
@@ -866,6 +886,16 @@ private fun BridgeWizardDialog(
                         val isBrowserFallbackChoice = remember(botLower) {
                             botLower.contains("continue in browser")
                         }
+                        val isMessengerFlowChoice = remember(network, botLower) {
+                            network == BridgeNetwork.MESSENGER && botLower.contains("specify a login flow")
+                        }
+                        val messengerFlowOptions = remember(isMessengerFlowChoice, botLower) {
+                            if (!isMessengerFlowChoice) {
+                                emptyList()
+                            } else {
+                                listOf("facebook", "messenger").filter { botLower.contains(it) }
+                            }
+                        }
                         val isCookiePrompt = remember(botLower) {
                             !botLower.contains("specify a login flow") && (
                                 botLower.contains("cookie") ||
@@ -951,23 +981,59 @@ private fun BridgeWizardDialog(
                                     onDismiss = { showCountryPicker = false },
                                 )
                             }
-                        } else if (isCookiePrompt && network == BridgeNetwork.LINKEDIN) {
-                            var showLinkedInWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
+                        } else if (messengerFlowOptions.isNotEmpty()) {
+                            messengerFlowOptions.forEach { flow ->
+                                Button(
+                                    onClick = { onSendCommand("login $flow") },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Continua con $flow")
+                                }
+                            }
+                        } else if (isCookiePrompt && (network == BridgeNetwork.LINKEDIN || network == BridgeNetwork.MESSENGER)) {
+                            var showCookieWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
                             Button(
-                                onClick = { showLinkedInWebView = true },
+                                onClick = { showCookieWebView = true },
                                 colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Apri browser LinkedIn")
+                                Text("Apri browser ${network.displayName}")
                             }
-                            if (showLinkedInWebView) {
+                            if (showCookieWebView) {
                                 BridgeCookieWebViewDialog(
+                                    mode = if (network == BridgeNetwork.MESSENGER) {
+                                        BridgeCookieWebViewMode.MESSENGER
+                                    } else {
+                                        BridgeCookieWebViewMode.LINKEDIN
+                                    },
+                                    preferMessengerDomain = botLower.contains("messenger.com"),
                                     onCapturedJson = { json ->
-                                        showLinkedInWebView = false
+                                        showCookieWebView = false
                                         onSendCommand(json)
                                     },
-                                    onDismiss = { showLinkedInWebView = false },
+                                    onDismiss = { showCookieWebView = false },
+                                )
+                            }
+                        } else if (isCookiePrompt && network == BridgeNetwork.SUBITO) {
+                            var showSubitoWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
+                            Button(
+                                onClick = { showSubitoWebView = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Apri browser Subito.it")
+                            }
+                            if (showSubitoWebView) {
+                                SubitoWebViewDialog(
+                                    onCapturedJson = { json ->
+                                        showSubitoWebView = false
+                                        onSendCommand("login $json")
+                                    },
+                                    onDismiss = { showSubitoWebView = false },
                                 )
                             }
                         } else if (isCookiePrompt) {
@@ -1041,6 +1107,15 @@ private fun BridgeWizardDialog(
                             ) {
                                 Text("Accedi con LinkedIn (browser integrato)")
                             }
+                        } else if (network == BridgeNetwork.MESSENGER) {
+                            Button(
+                                onClick = { onSendCommand("login") },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Accedi con Messenger (browser integrato)")
+                            }
                         } else {
                             OutlinedTextField(
                                 value = inputText,
@@ -1050,7 +1125,11 @@ private fun BridgeWizardDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        if (!isBrowserFallbackChoice && !(isCookiePrompt && network == BridgeNetwork.LINKEDIN)) {
+                        if (
+                            !isBrowserFallbackChoice &&
+                            messengerFlowOptions.isEmpty() &&
+                            !(isCookiePrompt && (network == BridgeNetwork.LINKEDIN || network == BridgeNetwork.MESSENGER))
+                        ) {
                             Button(
                                 onClick = {
                                     val payload = if (isPhonePrompt) {

@@ -144,7 +144,9 @@ class AppserviceBridge:
 
         mgmt_connector_name = self.store.get_management_connector(room_id)
         if mgmt_connector_name and mgmt_connector_name in self.connectors:
-            await self._handle_bot_command(self.connectors[mgmt_connector_name], room_id, body)
+            await self._handle_bot_command(
+                self.connectors[mgmt_connector_name], room_id, sender.lower(), body
+            )
             return
 
         ext = self.store.get_external_thread(room_id)
@@ -166,7 +168,7 @@ class AppserviceBridge:
                 )
 
     async def _handle_bot_command(
-        self, connector: BaseConnector, room_id: str, raw_body: str
+        self, connector: BaseConnector, room_id: str, sender: str, raw_body: str
     ) -> None:
         bot_mxid = f"@{connector.bot_localpart}:{self.domain}"
         cmd_text = raw_body.strip()
@@ -184,6 +186,21 @@ class AppserviceBridge:
                 "- `sync` — sincronizza subito le chat\n"
                 "- `logout` — scollega sessione\n\n"
                 f"{connector.login_help}",
+            )
+            return
+
+        if lower == "set-management-room":
+            self.store.save_management_room(connector.name, sender, room_id)
+            st = await connector.status()
+            status_line = (
+                f"Connesso come `{st.account_label}`."
+                if st.connected
+                else "Usa `login` per collegare il tuo account."
+            )
+            await self.matrix.send_text(
+                bot_mxid,
+                room_id,
+                f"Stanza impostata come management room per {connector.display_name}. {status_line}",
             )
             return
 

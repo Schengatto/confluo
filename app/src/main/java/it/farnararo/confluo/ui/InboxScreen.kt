@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CallMerge
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Hub
@@ -72,9 +73,14 @@ import it.farnararo.confluo.model.BridgeNetwork
 import it.farnararo.confluo.model.ChatRoomSummary
 import it.farnararo.confluo.model.InboxTab
 import it.farnararo.confluo.model.InitialSyncState
+import it.farnararo.confluo.model.MergeSuggestion
+import it.farnararo.confluo.model.MergedChatGroup
 import it.farnararo.confluo.model.SyncStatus
 import it.farnararo.confluo.model.UserSearchHit
 import it.farnararo.confluo.ui.components.AvatarWithNetworkBadge
+import it.farnararo.confluo.ui.components.MergeChatsDialog
+import it.farnararo.confluo.ui.components.NetworkPill
+import it.farnararo.confluo.ui.components.UnmergeConfirmDialog
 import it.farnararo.confluo.ui.components.UserAvatar
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoDivider
@@ -96,6 +102,8 @@ import java.util.Locale
 fun InboxScreen(
     rooms: List<ChatRoomSummary>,
     allRooms: List<ChatRoomSummary>,
+    mergeSuggestions: List<MergeSuggestion> = emptyList(),
+    mergedGroups: List<MergedChatGroup> = emptyList(),
     selectedTab: InboxTab,
     selectedNetwork: BridgeNetwork?,
     searchQuery: String,
@@ -117,10 +125,18 @@ fun InboxScreen(
     onCreateGroupChat: (name: String, inviteIds: List<String>) -> Unit,
     onOpenBridges: () -> Unit,
     onOpenSettings: () -> Unit,
+    onMergeRooms: (roomIds: List<String>, customName: String, defaultRoomId: String?) -> Unit = { _, _, _ -> },
+    onUpdateMergedGroup: (groupId: String, customName: String, defaultRoomId: String?, roomIds: List<String>) -> Unit = { _, _, _, _ -> },
+    onUnmergeGroup: (groupId: String) -> Unit = {},
+    onDismissMergeSuggestion: (String) -> Unit = {},
     onLoadAvatar: suspend (String) -> ByteArray? = { null },
 ) {
     var searchExpanded by remember { mutableStateOf(false) }
     var showNewChatDialog by remember { mutableStateOf(false) }
+    var showMergeDialog by remember { mutableStateOf(false) }
+    var mergeInitialRoomIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var editingGroup by remember { mutableStateOf<MergedChatGroup?>(null) }
+    var unmergeTargetGroupId by remember { mutableStateOf<String?>(null) }
     var dismissedWaitingKey by remember { mutableStateOf<String?>(null) }
     var contactsBannerDismissed by remember { mutableStateOf(false) }
     val waitingKey = remember(initialSyncState.waitingNetworks) {
@@ -154,6 +170,28 @@ fun InboxScreen(
                             contentDescription = "Cerca",
                             tint = ConfluoTextPrimary,
                         )
+                    }
+                    IconButton(onClick = {
+                        mergeInitialRoomIds = emptySet()
+                        editingGroup = null
+                        showMergeDialog = true
+                    }) {
+                        Box {
+                            Icon(
+                                imageVector = Icons.Default.CallMerge,
+                                contentDescription = "Unisci chat",
+                                tint = ConfluoTextPrimary,
+                            )
+                            if (mergeSuggestions.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(ConfluoPrimary),
+                                )
+                            }
+                        }
                     }
                     IconButton(onClick = onOpenBridges) {
                         Icon(
@@ -308,6 +346,32 @@ fun InboxScreen(
                             onToggleUnread = {
                                 onToggleUnread(room.id, room.unreadCount > 0 || room.isMarkedUnread)
                             },
+                            onStartMerge = if (!room.isMerged && !room.isBridgeBotRoom) {
+                                {
+                                    mergeInitialRoomIds = setOf(room.id)
+                                    editingGroup = null
+                                    showMergeDialog = true
+                                }
+                            } else {
+                                null
+                            },
+                            onManageMerge = if (room.isMerged && room.mergedGroupId != null) {
+                                {
+                                    val g = mergedGroups.firstOrNull { it.id == room.mergedGroupId }
+                                    if (g != null) {
+                                        editingGroup = g
+                                        mergeInitialRoomIds = emptySet()
+                                        showMergeDialog = true
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            onUnmerge = if (room.isMerged && room.mergedGroupId != null) {
+                                { unmergeTargetGroupId = room.mergedGroupId }
+                            } else {
+                                null
+                            },
                             onLoadAvatar = onLoadAvatar,
                         )
                     }
@@ -334,6 +398,43 @@ fun InboxScreen(
                 onClearUserSearch()
                 showNewChatDialog = false
                 onCreateGroupChat(name, invites)
+            },
+        )
+    }
+
+    if (showMergeDialog) {
+        MergeChatsDialog(
+            allRooms = allRooms,
+            suggestions = mergeSuggestions,
+            initialSelectedRoomIds = mergeInitialRoomIds,
+            editingGroup = editingGroup,
+            onDismiss = {
+                showMergeDialog = false
+                editingGroup = null
+                mergeInitialRoomIds = emptySet()
+            },
+            onDismissSuggestion = onDismissMergeSuggestion,
+            onConfirm = { roomIds, customName, defaultRoomId ->
+                val editing = editingGroup
+                if (editing != null) {
+                    onUpdateMergedGroup(editing.id, customName, defaultRoomId, roomIds)
+                } else {
+                    onMergeRooms(roomIds, customName, defaultRoomId)
+                }
+                showMergeDialog = false
+                editingGroup = null
+                mergeInitialRoomIds = emptySet()
+            },
+        )
+    }
+
+    val pendingUnmergeId = unmergeTargetGroupId
+    if (pendingUnmergeId != null) {
+        UnmergeConfirmDialog(
+            onDismiss = { unmergeTargetGroupId = null },
+            onConfirm = {
+                onUnmergeGroup(pendingUnmergeId)
+                unmergeTargetGroupId = null
             },
         )
     }
@@ -689,6 +790,9 @@ private fun RoomRow(
     onTogglePin: () -> Unit,
     onToggleArchive: () -> Unit,
     onToggleUnread: () -> Unit,
+    onStartMerge: (() -> Unit)? = null,
+    onManageMerge: (() -> Unit)? = null,
+    onUnmerge: (() -> Unit)? = null,
     onLoadAvatar: suspend (String) -> ByteArray?,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -729,6 +833,16 @@ private fun RoomRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (room.isMerged) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(end = 6.dp),
+                        ) {
+                            room.mergedRooms.map { it.network }.distinct().take(3).forEach { net ->
+                                NetworkPill(network = net)
+                            }
+                        }
+                    }
                     if (room.isPinned) {
                         Icon(
                             imageVector = Icons.Default.PushPin,
@@ -824,6 +938,33 @@ private fun RoomRow(
                     onToggleArchive()
                 },
             )
+            if (onStartMerge != null) {
+                DropdownMenuItem(
+                    text = { Text("Unisci con altre chat...") },
+                    onClick = {
+                        menuExpanded = false
+                        onStartMerge()
+                    },
+                )
+            }
+            if (onManageMerge != null) {
+                DropdownMenuItem(
+                    text = { Text("Gestisci chat unita") },
+                    onClick = {
+                        menuExpanded = false
+                        onManageMerge()
+                    },
+                )
+            }
+            if (onUnmerge != null) {
+                DropdownMenuItem(
+                    text = { Text("Dividi chat", color = ConfluoError) },
+                    onClick = {
+                        menuExpanded = false
+                        onUnmerge()
+                    },
+                )
+            }
         }
     }
 }

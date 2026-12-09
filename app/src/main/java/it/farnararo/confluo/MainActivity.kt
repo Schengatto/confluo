@@ -172,7 +172,10 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
 
     val navController = rememberNavController()
     val rooms by vm.filteredRooms.collectAsState()
+    val inboxRooms by vm.inboxRooms.collectAsState()
     val allRooms by vm.allRooms.collectAsState()
+    val mergeSuggestions by vm.mergeSuggestions.collectAsState()
+    val mergedGroups by vm.mergedGroups.collectAsState()
     val selectedTab by vm.selectedTab.collectAsState()
     val selectedNetwork by vm.selectedNetwork.collectAsState()
     val searchQuery by vm.searchQuery.collectAsState()
@@ -181,6 +184,8 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
     val messages by vm.messages.collectAsState()
     val replyingTo by vm.replyingTo.collectAsState()
     val editingMessage by vm.editingMessage.collectAsState()
+    val activeOutgoingRoomId by vm.activeOutgoingRoomId.collectAsState()
+    val activeTimelineNetworkFilter by vm.activeTimelineNetworkFilter.collectAsState()
     val bridgeStatuses by vm.bridgeStatuses.collectAsState()
     val wizardState by vm.wizardState.collectAsState()
     val currentUserId by vm.currentUserId.collectAsState()
@@ -200,6 +205,8 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
             InboxScreen(
                 rooms = rooms,
                 allRooms = allRooms,
+                mergeSuggestions = mergeSuggestions,
+                mergedGroups = mergedGroups,
                 selectedTab = selectedTab,
                 selectedNetwork = selectedNetwork,
                 searchQuery = searchQuery,
@@ -225,6 +232,12 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 },
                 onOpenBridges = { navController.navigate("bridges") },
                 onOpenSettings = { navController.navigate("settings") },
+                onMergeRooms = { roomIds, customName, defaultRoomId ->
+                    vm.mergeRooms(roomIds, customName, defaultRoomId, ::navigateToRoom)
+                },
+                onUpdateMergedGroup = vm::updateMergedGroup,
+                onUnmergeGroup = { gid -> vm.unmergeGroup(gid) },
+                onDismissMergeSuggestion = vm::dismissMergeSuggestion,
                 onLoadAvatar = vm::loadAvatar,
             )
         }
@@ -232,7 +245,11 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
         composable("chat/{roomId}") { backStackEntry ->
             val encodedId = backStackEntry.arguments?.getString("roomId") ?: return@composable
             val roomId = URLDecoder.decode(encodedId, StandardCharsets.UTF_8.name())
-            val roomSummary = allRooms.firstOrNull { it.id == roomId }
+            val roomSummary = inboxRooms.firstOrNull { it.id == roomId }
+                ?: allRooms.firstOrNull { it.id == roomId }
+            val editingGroup = roomSummary?.mergedGroupId?.let { gid ->
+                mergedGroups.firstOrNull { it.id == gid }
+            }
 
             LaunchedEffect(roomId) {
                 vm.openRoom(roomId)
@@ -243,6 +260,10 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 messages = messages,
                 replyingTo = replyingTo,
                 editingMessage = editingMessage,
+                activeOutgoingRoomId = activeOutgoingRoomId,
+                activeNetworkFilter = activeTimelineNetworkFilter,
+                allRooms = allRooms,
+                editingGroup = editingGroup,
                 onBack = {
                     vm.closeRoom()
                     navController.popBackStack()
@@ -257,6 +278,15 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 onRedactMessage = vm::redactMessage,
                 onToggleReaction = vm::toggleReaction,
                 onTypingChanged = vm::onTypingChanged,
+                onSelectOutgoingRoom = vm::setActiveOutgoingRoom,
+                onToggleNetworkFilter = vm::setActiveTimelineNetworkFilter,
+                onUpdateMergedGroup = vm::updateMergedGroup,
+                onUnmergeGroup = { gid ->
+                    vm.unmergeGroup(gid) {
+                        vm.closeRoom()
+                        navController.popBackStack()
+                    }
+                },
                 onLoadMedia = vm::loadMedia,
                 onLoadAvatar = vm::loadAvatar,
             )

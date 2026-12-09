@@ -44,6 +44,7 @@ class SessionStore(private val context: Context) {
         private val KEY_REGISTERED_GATEWAY = stringPreferencesKey("pusher_gateway")
         private val KEY_LAST_NOTIFIED_EVENT = stringPreferencesKey("last_notified_event")
         private val KEY_DISCONNECTED_BRIDGES = stringSetPreferencesKey("disconnected_bridges")
+        private val KEY_MERGED_CHATS_JSON = stringPreferencesKey("merged_chats_json")
     }
 
     val pushSettingsFlow: Flow<PushSettings> = context.dataStore.data.map { prefs ->
@@ -106,6 +107,7 @@ class SessionStore(private val context: Context) {
             prefs.remove(KEY_OAUTH_DATA)
             prefs.remove(KEY_SLIDING_SYNC_VERSION)
             prefs.remove(KEY_DISCONNECTED_BRIDGES)
+            prefs.remove(KEY_MERGED_CHATS_JSON)
         }
     }
 
@@ -154,6 +156,19 @@ class SessionStore(private val context: Context) {
                 prefs.remove(KEY_DISCONNECTED_BRIDGES)
             } else {
                 prefs[KEY_DISCONNECTED_BRIDGES] = updated
+            }
+        }
+    }
+
+    suspend fun loadMergedChatsJson(): String? =
+        context.dataStore.data.first()[KEY_MERGED_CHATS_JSON]
+
+    suspend fun saveMergedChatsJson(json: String?) {
+        context.dataStore.edit { prefs ->
+            if (json.isNullOrBlank()) {
+                prefs.remove(KEY_MERGED_CHATS_JSON)
+            } else {
+                prefs[KEY_MERGED_CHATS_JSON] = json
             }
         }
     }
