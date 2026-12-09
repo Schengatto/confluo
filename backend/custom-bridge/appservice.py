@@ -15,7 +15,6 @@ from aiohttp import web
 from connectors.base import BaseConnector, ExternalMessage, ExternalThread, sanitize_localpart_suffix
 from connectors.ebay import EbayConnector
 from connectors.subito import SubitoConnector
-from connectors.temu import TemuConnector
 from connectors.vinted import VintedConnector
 from matrix_api import MatrixAppserviceClient
 from store import BridgeStore
@@ -540,7 +539,6 @@ async def main() -> None:
         SubitoConnector(),
         VintedConnector(),
         EbayConnector(),
-        TemuConnector(),
     ]
 
     bridge = AppserviceBridge(
