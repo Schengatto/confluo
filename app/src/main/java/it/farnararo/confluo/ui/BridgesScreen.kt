@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -534,6 +535,7 @@ private fun BridgeWizardDialog(
 ) {
     var inputText by remember(state.step, state.botMessage) { mutableStateOf("") }
     var confirmDisconnect by remember(state.step, state.bridge.network) { mutableStateOf(false) }
+    var syncSent by remember(state.step, state.bridge.network) { mutableStateOf(false) }
     val network = state.bridge.network
     val titleText = when (state.step) {
         WizardStep.MANAGE_CONNECTED, WizardStep.SELECT_LOGOUT_LOGIN -> "Gestisci ${network.displayName}"
@@ -591,6 +593,20 @@ private fun BridgeWizardDialog(
                                 Icon(Icons.Default.LinkOff, contentDescription = null, tint = Color.White)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Scollega account", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                            if (network.category != BridgeCategory.AI && network != BridgeNetwork.MATRIX) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onSendCommand("sync")
+                                        syncSent = true
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(if (syncSent) "Sincronizzazione inviata" else "Sincronizza chat")
+                                }
                             }
                             if (state.roomId != null) {
                                 OutlinedButton(
