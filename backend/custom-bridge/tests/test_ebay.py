@@ -196,6 +196,8 @@ def test_ebay_user_query_and_bridging(tmp_path):
             ]
         )
 
+        # La prima sync dopo il login gira in background.
+        await bridge.drain_background()
         bridged_room = store.get_matrix_room("ebay", "v1|2500001|0001")
         assert bridged_room == "!ebayroom1:example.com"
 

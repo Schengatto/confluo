@@ -194,6 +194,8 @@ def test_vinted_invite_login_inbound_and_outbound(vinted_env):
         assert vinted.user_id == "777"
         assert vinted.csrf_token == "csrf-tok-123"
 
+        # La prima sync dopo il login gira in background.
+        await bridge.drain_background()
         bridged_room = store.get_matrix_room("vinted", "98765")
         assert bridged_room == "!vroom1:example.com"
 

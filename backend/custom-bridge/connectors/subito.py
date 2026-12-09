@@ -15,7 +15,10 @@ from connectors.base import (
     ExternalMessage,
     ExternalSender,
     ExternalThread,
+    RateLimitedError,
+    SessionExpiredError,
     parse_iso_ms as _parse_iso_ms,
+    parse_retry_after,
     sanitize_localpart_suffix,
 )
 
@@ -195,6 +198,15 @@ class SubitoConnector(BaseConnector):
             headers=self._stream_headers(),
             json=payload,
         )
+        if resp.status_code == 429:
+            raise RateLimitedError(
+                "Stream Chat ha limitato le richieste (HTTP 429)",
+                retry_after_s=parse_retry_after(resp),
+            )
+        if resp.status_code in (401, 403):
+            raise SessionExpiredError(
+                f"Token chat Subito.it scaduto o non valido (HTTP {resp.status_code})"
+            )
         resp.raise_for_status()
         data = resp.json()
         return self.parse_channels_response(data)

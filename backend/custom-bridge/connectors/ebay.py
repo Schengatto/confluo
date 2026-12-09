@@ -18,7 +18,13 @@ from connectors.base import (
     ExternalMessage,
     ExternalSender,
     ExternalThread,
+    RateLimitedError,
+    SessionExpiredError,
+    cookie_domain_for,
+    load_cookie_header,
     parse_iso_ms,
+    parse_retry_after,
+    validate_portal_base_url,
 )
 
 EBAY_PROD_API_BASE = "https://api.ebay.com"
@@ -52,6 +58,11 @@ def _normalize_web_base(raw: str | None) -> str:
     if not value.startswith(("http://", "https://")):
         value = f"https://{value}"
     return value.rstrip("/")
+
+
+def _validated_web_base(raw: str) -> str:
+    """`base_url` scelto dall'utente: solo https://(www.)ebay.<tld>."""
+    return validate_portal_base_url(raw, "ebay")
 
 
 def _normalize_cookies(raw: str) -> str:
@@ -92,6 +103,9 @@ class EbayConnector(BaseConnector):
         ).rstrip("/")
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(timeout=20.0)
+        # Marcatore "ultimo aggiornamento" per conversazione: evita di riscaricare
+        # il dettaglio delle conversazioni che non sono cambiate dal poll precedente.
+        self._conv_markers: dict[str, str] = {}
 
         self.access_token: str = os.getenv("EBAY_ACCESS_TOKEN", "").strip()
         self.refresh_token: str = os.getenv("EBAY_REFRESH_TOKEN", "").strip()
@@ -103,6 +117,29 @@ class EbayConnector(BaseConnector):
         self.web_base_url: str = _normalize_web_base(os.getenv("EBAY_WEB_BASE_URL"))
         self.csrf_token: str = os.getenv("EBAY_CSRF_TOKEN", "").strip()
         self.sandbox: bool = sandbox
+        self._sync_cookie_jar()
+
+    def _sync_cookie_jar(self) -> None:
+        """I cookie web stanno nel jar del client, così sopravvivono ai redirect di httpx."""
+        load_cookie_header(self._client.cookies, self.cookies, cookie_domain_for(self.web_base_url))
+
+    def invalidate_thread(self, thread_id: str) -> None:
+        self._conv_markers.pop(thread_id, None)
+
+    @staticmethod
+    def _conversation_marker(conv: dict[str, Any]) -> str:
+        """Valore che cambia quando la conversazione riceve nuovi messaggi."""
+        for key in ("lastModifiedDate", "lastMessageDate", "updatedAt", "lastUpdated"):
+            value = conv.get(key)
+            if value:
+                return f"{key}:{value}"
+        for key in ("latestMessage", "lastMessage"):
+            last_msg = conv.get(key)
+            if isinstance(last_msg, dict):
+                msg_id = last_msg.get("messageId") or last_msg.get("id")
+                if msg_id:
+                    return f"{key}:{msg_id}"
+        return ""
 
     def oauth_authorize_url(self) -> str | None:
         """Build the eBay OAuth 2.0 authorization URL when client_id and redirect_uri are configured."""
@@ -176,11 +213,16 @@ class EbayConnector(BaseConnector):
         if session_data.get("cookies"):
             self.cookies = _normalize_cookies(str(session_data["cookies"]))
         if session_data.get("web_base_url") or session_data.get("base_url"):
-            self.web_base_url = _normalize_web_base(
-                str(session_data.get("web_base_url") or session_data.get("base_url"))
-            )
+            try:
+                self.web_base_url = _validated_web_base(
+                    str(session_data.get("web_base_url") or session_data.get("base_url"))
+                )
+            except ValueError:
+                self.web_base_url = DEFAULT_EBAY_WEB_BASE
         if session_data.get("csrf_token"):
             self.csrf_token = str(session_data["csrf_token"]).strip()
+        self._conv_markers.clear()
+        self._sync_cookie_jar()
         if "sandbox" in session_data:
             self.sandbox = _as_bool(session_data.get("sandbox"))
             if not os.getenv("EBAY_API_BASE_URL"):
@@ -203,9 +245,11 @@ class EbayConnector(BaseConnector):
                 self.cookies = _normalize_cookies(raw_cookies)
                 self.access_token = ""
                 if data.get("base_url") or data.get("web_base_url"):
-                    self.web_base_url = _normalize_web_base(
+                    self.web_base_url = _validated_web_base(
                         str(data.get("base_url") or data.get("web_base_url"))
                     )
+                self._conv_markers.clear()
+                self._sync_cookie_jar()
                 if data.get("csrf_token") or data.get("srt"):
                     self.csrf_token = str(data.get("csrf_token") or data.get("srt")).strip()
                 if data.get("username"):
@@ -238,6 +282,8 @@ class EbayConnector(BaseConnector):
         elif _looks_like_cookie_header(text):
             self.cookies = _normalize_cookies(text)
             self.access_token = ""
+            self._conv_markers.clear()
+            self._sync_cookie_jar()
             await self._validate_web_session()
             return self._session_payload()
         else:
@@ -256,6 +302,8 @@ class EbayConnector(BaseConnector):
         self.cookies = ""
         self.csrf_token = ""
         self.username = ""
+        self._conv_markers.clear()
+        self._client.cookies.clear()
 
     async def status(self) -> ConnectorStatus:
         if self.cookies and not self.access_token:
@@ -357,6 +405,13 @@ class EbayConnector(BaseConnector):
                 params=params,
                 json=json_body,
             )
+        if resp.status_code == 429:
+            raise RateLimitedError(
+                "eBay API ha limitato le richieste (HTTP 429)",
+                retry_after_s=parse_retry_after(resp),
+            )
+        if resp.status_code == 401:
+            raise SessionExpiredError("Token OAuth eBay scaduto o revocato (HTTP 401)")
         if resp.status_code >= 400:
             raise RuntimeError(f"eBay API {resp.status_code}: {resp.text[:250]}")
         if not resp.content:
@@ -374,7 +429,6 @@ class EbayConnector(BaseConnector):
 
     def _web_headers(self, *, accept: str = "application/json", content_type: str | None = None) -> dict[str, str]:
         headers = {
-            "Cookie": self.cookies,
             "User-Agent": DEFAULT_EBAY_USER_AGENT,
             "Accept": accept,
             "Origin": self.web_base_url,
@@ -497,19 +551,24 @@ class EbayConnector(BaseConnector):
             follow_redirects=True,
         )
         raw_threads: list[dict[str, Any]] = []
+        if resp.status_code == 429:
+            raise RateLimitedError(
+                "eBay ha limitato le richieste (HTTP 429)",
+                retry_after_s=parse_retry_after(resp),
+            )
         if resp.status_code == 200 and "application/json" in resp.headers.get("content-type", "").lower():
             payload = resp.json()
             raw_threads = list(payload.get("threads") or payload.get("conversations") or [])
         else:
             if resp.status_code in (401, 403):
-                raise RuntimeError("Sessione web eBay scaduta (401/403). Ripeti il login.")
+                raise SessionExpiredError("Sessione web eBay scaduta (401/403). Ripeti il login.")
             inbox_resp = await self._client.get(
                 f"{self.web_base_url}/mesg/inbox",
                 headers=self._web_headers(accept="text/html,application/xhtml+xml,application/json"),
                 follow_redirects=True,
             )
             if inbox_resp.status_code in (401, 403) or "signin.ebay" in str(getattr(inbox_resp, "url", "")).lower():
-                raise RuntimeError("Sessione web eBay scaduta. Ripeti il login.")
+                raise SessionExpiredError("Sessione web eBay scaduta. Ripeti il login.")
             if inbox_resp.status_code >= 400:
                 raise RuntimeError(f"eBay Web {inbox_resp.status_code}: {inbox_resp.text[:250]}")
             self._extract_web_metadata(inbox_resp.text)
@@ -526,15 +585,28 @@ class EbayConnector(BaseConnector):
             if not thread:
                 continue
             threads.append(thread)
+            marker = self._conversation_marker(raw)
+            if marker and self._conv_markers.get(thread.id) == marker:
+                # Nessuna novità dal poll precedente.
+                continue
             if not thread_msgs:
                 detail_resp = await self._client.get(
                     f"{self.web_base_url}/mesg/api/threads/{thread.id}",
                     headers=self._web_headers(),
                     follow_redirects=True,
                 )
+                if detail_resp.status_code in (401, 403):
+                    raise SessionExpiredError("Sessione web eBay scaduta (401/403). Ripeti il login.")
+                if detail_resp.status_code == 429:
+                    raise RateLimitedError(
+                        "eBay ha limitato le richieste (HTTP 429)",
+                        retry_after_s=parse_retry_after(detail_resp),
+                    )
                 if detail_resp.status_code == 200:
                     detail_data = detail_resp.json()
                     _, thread_msgs = self._parse_web_thread({**raw, "messages": detail_data.get("messages") or []})
+            if marker:
+                self._conv_markers[thread.id] = marker
             messages.extend(thread_msgs)
 
         messages.sort(key=lambda m: m.timestamp_ms)
@@ -613,11 +685,17 @@ class EbayConnector(BaseConnector):
                 )
             )
 
+            marker = self._conversation_marker(conv)
+            if marker and self._conv_markers.get(conv_id) == marker:
+                # Nessuna novità dal poll precedente: niente richiesta di dettaglio.
+                continue
             detail = await self._request(
                 "GET",
                 f"/commerce/message/v1/conversation/{conv_id}",
                 params={"conversation_type": "FROM_MEMBERS"},
             )
+            if marker:
+                self._conv_markers[conv_id] = marker
             for msg in detail.get("messages") or []:
                 msg_id = str(msg.get("messageId") or "").strip()
                 body = str(msg.get("messageText") or "").strip()
