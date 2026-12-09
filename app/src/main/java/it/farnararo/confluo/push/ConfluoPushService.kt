@@ -18,7 +18,11 @@ class ConfluoPushService : PushService() {
             val store = app.sessionStore
             val old = store.pushSettings().endpoint
             if (old.isNotBlank() && old != endpoint.url) {
+                // A freddo il client non è ancora in memoria: senza sessione il vecchio pusher
+                // resterebbe registrato sul homeserver.
+                PushRegistrar.ensureSession(app)
                 app.matrixManager.unregisterPusher(old)
+                    .onFailure { Log.w(TAG, "Failed to remove old pusher", it) }
             }
             store.setPushEndpoint(endpoint.url)
             PushRegistrar.syncPusher(app)
@@ -42,7 +46,10 @@ class ConfluoPushService : PushService() {
     override fun onUnregistered(instance: String) {
         app.appScope.launch {
             val endpoint = app.sessionStore.pushSettings().endpoint
-            if (endpoint.isNotBlank()) app.matrixManager.unregisterPusher(endpoint)
+            if (endpoint.isNotBlank()) {
+                PushRegistrar.ensureSession(app)
+                app.matrixManager.unregisterPusher(endpoint)
+            }
             app.sessionStore.setPushEndpoint(null)
             app.sessionStore.setRegisteredGateway(null)
         }

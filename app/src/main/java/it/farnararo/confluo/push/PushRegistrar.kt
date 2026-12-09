@@ -55,10 +55,18 @@ object PushRegistrar {
         val store = app.sessionStore
         val old = store.pushSettings().endpoint
         if (old.isNotBlank() && old != token) {
+            ensureSession(app)
             app.matrixManager.unregisterPusher(old)
+                .onFailure { Log.w(TAG, "Failed to remove old pusher", it) }
         }
         store.setPushEndpoint(token)
         syncPusher(app)
+    }
+
+    /** Ripristina la sessione Matrix se non è in memoria (es. servizio avviato a freddo). */
+    suspend fun ensureSession(app: ConfluoApp): Boolean {
+        val manager = app.matrixManager
+        return manager.isLoggedIn.value || manager.tryRestoreSession()
     }
 
     /** Toglie la registrazione UnifiedPush e il pusher dal homeserver (se il client è connesso). */
