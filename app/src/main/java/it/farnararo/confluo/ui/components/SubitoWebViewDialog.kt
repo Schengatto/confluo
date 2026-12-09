@@ -47,9 +47,8 @@ import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
+private const val SUBITO_ENTRY_URL = "https://www.subito.it/"
 private const val SUBITO_CHAT_URL = "https://areariservata.subito.it/chat"
-private const val SUBITO_MOBILE_UA =
-    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 private val SUBITO_CAPTURE_JS = """
     (function () {
@@ -133,7 +132,7 @@ fun SubitoWebViewDialog(
     onDismiss: () -> Unit,
 ) {
     var isLoading by remember { mutableStateOf(true) }
-    var statusHint by remember { mutableStateOf("Accedi e apri i Messaggi su Subito.it") }
+    var statusHint by remember { mutableStateOf("Inizializzazione Subito.it...") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     DisposableEffect(Unit) {
@@ -198,6 +197,9 @@ fun SubitoWebViewDialog(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             val submitted = AtomicBoolean(false)
+                            var sawLoginPage = false
+                            var homeAutoNavCount = 0
+                            var pendingAutoNav: Runnable? = null
                             val cookieManager = CookieManager.getInstance()
                             cookieManager.setAcceptCookie(true)
                             cookieManager.removeAllCookies(null)
@@ -269,7 +271,6 @@ fun SubitoWebViewDialog(
                                     allowContentAccess = true
                                     useWideViewPort = true
                                     loadWithOverviewMode = false
-                                    userAgentString = SUBITO_MOBILE_UA
                                 }
                                 cookieManager.setAcceptThirdPartyCookies(this, true)
                                 addJavascriptInterface(jsBridge, "ConfluoSubitoBridge")
@@ -277,6 +278,8 @@ fun SubitoWebViewDialog(
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                                         super.onPageStarted(view, url, favicon)
+                                        pendingAutoNav?.let { view.removeCallbacks(it) }
+                                        pendingAutoNav = null
                                         isLoading = true
                                         view.evaluateJavascript(SUBITO_CAPTURE_JS, null)
                                     }
@@ -286,10 +289,60 @@ fun SubitoWebViewDialog(
                                         isLoading = false
                                         view.evaluateJavascript(SUBITO_CAPTURE_JS, null)
                                         val lowerUrl = url.orEmpty().lowercase()
-                                        if (lowerUrl.contains("areariservata.subito.it/chat") ||
+                                        val isChatPage = lowerUrl.contains("areariservata.subito.it/chat") ||
                                             lowerUrl.contains("subito.it/messaggi")
-                                        ) {
-                                            statusHint = "Lettura sessione chat Subito.it..."
+                                        val isLoginPage = lowerUrl.contains("areariservata.subito.it/login") ||
+                                            lowerUrl.contains("/login") ||
+                                            lowerUrl.contains("auth.subito.it") ||
+                                            lowerUrl.contains("signin")
+                                        val isHomePage = lowerUrl == "https://www.subito.it/" ||
+                                            lowerUrl == "https://www.subito.it" ||
+                                            lowerUrl.startsWith("https://www.subito.it/?")
+
+                                        when {
+                                            isChatPage -> {
+                                                statusHint = "Lettura sessione chat Subito.it..."
+                                            }
+                                            isLoginPage -> {
+                                                sawLoginPage = true
+                                                statusHint = "Accedi al tuo account Subito.it"
+                                            }
+                                            isHomePage && !submitted.get() && homeAutoNavCount < 3 -> {
+                                                homeAutoNavCount += 1
+                                                val shouldGoToChat = sawLoginPage
+                                                statusHint = if (shouldGoToChat) {
+                                                    "Apertura chat Subito.it..."
+                                                } else {
+                                                    "Apertura accesso Subito.it..."
+                                                }
+                                                val task = Runnable {
+                                                    if (submitted.get()) return@Runnable
+                                                    if (shouldGoToChat) {
+                                                        view.loadUrl(SUBITO_CHAT_URL)
+                                                    } else {
+                                                        view.evaluateJavascript(
+                                                            """
+                                                            (function() {
+                                                              var loginLink = document.querySelector('a[href*="areariservata.subito.it/login"], a[href*="/login"]');
+                                                              if (loginLink) { loginLink.click(); return; }
+                                                              var candidates = document.querySelectorAll('a, button');
+                                                              for (var i = 0; i < candidates.length; i++) {
+                                                                var t = (candidates[i].innerText || '').trim().toLowerCase();
+                                                                if (t === 'accedi' || t === 'accedi o registrati') {
+                                                                  candidates[i].click();
+                                                                  return;
+                                                                }
+                                                              }
+                                                              window.location.href = '$SUBITO_CHAT_URL';
+                                                            })();
+                                                            """.trimIndent(),
+                                                            null,
+                                                        )
+                                                    }
+                                                }
+                                                pendingAutoNav = task
+                                                view.postDelayed(task, 1000L)
+                                            }
                                         }
                                     }
 
@@ -313,7 +366,7 @@ fun SubitoWebViewDialog(
                                         return super.shouldInterceptRequest(view, request)
                                     }
                                 }
-                                loadUrl(SUBITO_CHAT_URL)
+                                loadUrl(SUBITO_ENTRY_URL)
                             }
                             webViewRef = wv
                             wv
