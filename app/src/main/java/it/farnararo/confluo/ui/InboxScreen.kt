@@ -441,6 +441,7 @@ fun InboxScreen(
             suggestions = mergeSuggestions,
             initialSelectedRoomIds = mergeInitialRoomIds,
             editingGroup = editingGroup,
+            mergedGroups = mergedGroups,
             onDismiss = {
                 showMergeDialog = false
                 editingGroup = null

@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -120,6 +122,16 @@ private fun ConfluoRoot(
     var lastBackgroundAtMs by rememberSaveable { mutableLongStateOf(0L) }
     var lockInitialized by rememberSaveable { mutableStateOf(false) }
     var lockError by remember { mutableStateOf<String?>(null) }
+
+    // With app lock on, keep chat content out of screenshots and the recent-apps thumbnail.
+    LaunchedEffect(appLockSettings.enabled) {
+        val window = (context as? Activity)?.window ?: return@LaunchedEffect
+        if (appLockSettings.enabled) {
+            window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 
     LaunchedEffect(appLockSettings.enabled, isLoggedIn) {
         if (!appLockSettings.enabled || !isLoggedIn) {
@@ -395,6 +407,17 @@ private fun ConfluoRoot(
     val autoArchiveRule by vm.autoArchiveRule.collectAsState()
     val scheduledMessages by vm.scheduledMessages.collectAsState()
     val userSearchResults by vm.userSearchResults.collectAsState()
+    val chatError by vm.chatError.collectAsState()
+
+    fun mergeManually(roomIds: List<String>, defaultRoomId: String?, existingGroupId: String?) {
+        val existing = existingGroupId?.let { gid -> mergedGroups.firstOrNull { it.id == gid } }
+        if (existing != null) {
+            // Extend the existing merged chat: same id, same custom name.
+            vm.updateMergedGroup(existing.id, existing.customName, defaultRoomId, roomIds)
+        } else {
+            vm.mergeRooms(roomIds, "", defaultRoomId)
+        }
+    }
 
     fun navigateToRoom(roomId: String) {
         val encoded = URLEncoder.encode(roomId, StandardCharsets.UTF_8.name())
@@ -481,6 +504,16 @@ private fun ConfluoRoot(
             LaunchedEffect(roomId) {
                 vm.openRoom(roomId)
             }
+            val leaveChat: () -> Unit = {
+                vm.closeRoom()
+                navController.popBackStack()
+            }
+            // System back must run the same cleanup as the toolbar back arrow.
+            BackHandler(onBack = leaveChat)
+            // Scheduled messages of a merged chat are stored with the member room they go to.
+            val scheduledRoomIds = remember(editingGroup, roomId) {
+                editingGroup?.roomIds?.toSet().orEmpty() + roomId
+            }
 
             ChatScreen(
                 room = roomSummary,
@@ -491,7 +524,10 @@ private fun ConfluoRoot(
                 activeNetworkFilter = activeTimelineNetworkFilter,
                 allRooms = allRooms,
                 editingGroup = editingGroup,
+                mergedGroups = mergedGroups,
                 initialDraft = roomDrafts[roomId],
+                errorMessage = chatError,
+                onErrorShown = vm::clearChatError,
                 onDraftChanged = { text, reply -> vm.saveDraft(roomId, text, reply) },
                 bookmarkedEventIds = remember(bookmarks, roomId) {
                     bookmarks.filter { it.roomId == roomId }.map { it.eventId }.toSet()
@@ -499,8 +535,8 @@ private fun ConfluoRoot(
                 onToggleBookmark = { msg ->
                     vm.toggleBookmark(roomId, roomSummary?.displayName ?: roomId, msg)
                 },
-                scheduledMessages = remember(scheduledMessages, roomId) {
-                    scheduledMessages.filter { it.roomId == roomId }.sortedBy { it.scheduledAtMs }
+                scheduledMessages = remember(scheduledMessages, scheduledRoomIds) {
+                    scheduledMessages.filter { it.roomId in scheduledRoomIds }.sortedBy { it.scheduledAtMs }
                 },
                 onScheduleMessage = { text, scheduledAtMs ->
                     val targetOut = activeOutgoingRoomId ?: roomId
@@ -523,12 +559,9 @@ private fun ConfluoRoot(
                         remindAtMs = remindAtMs,
                     )
                 },
-                onBack = {
-                    vm.closeRoom()
-                    navController.popBackStack()
-                },
+                onBack = leaveChat,
                 onPaginateBackwards = vm::paginateBackwards,
-                onSendMessage = vm::sendMessage,
+                onSendMessage = { text, onFailed -> vm.sendMessage(text, onFailed) },
                 onSendImage = vm::sendImageFromUri,
                 onSendFile = vm::sendFileFromUri,
                 onSendVoiceNote = vm::sendVoiceNote,
@@ -566,9 +599,7 @@ private fun ConfluoRoot(
                     vm.mergeRooms(ids, "", ids.firstOrNull())
                 },
                 onDismissSuggestion = vm::dismissMergeSuggestion,
-                onMergeManual = { roomIds, defaultRoomId ->
-                    vm.mergeRooms(roomIds, "", defaultRoomId)
-                },
+                onMergeManual = ::mergeManually,
                 onLoadAvatar = vm::loadAvatar,
             )
         }
@@ -590,22 +621,22 @@ private fun ConfluoRoot(
                     vm.mergeRooms(ids, "", ids.firstOrNull())
                 },
                 onDismissSuggestion = vm::dismissMergeSuggestion,
-                onMergeManual = { roomIds, defaultRoomId ->
-                    vm.mergeRooms(roomIds, "", defaultRoomId)
-                },
+                onMergeManual = ::mergeManually,
                 onLoadAvatar = vm::loadAvatar,
             )
         }
 
         composable("bridges") {
+            val leaveBridges: () -> Unit = {
+                vm.closeBridgeWizard()
+                navController.popBackStack()
+            }
+            BackHandler(onBack = leaveBridges)
             BridgesScreen(
                 bridges = bridgeStatuses,
                 initialSyncState = initialSyncState,
                 wizardState = wizardState,
-                onBack = {
-                    vm.closeBridgeWizard()
-                    navController.popBackStack()
-                },
+                onBack = leaveBridges,
                 onOpenBotRoom = ::navigateToRoom,
                 onConnectAiBot = { botUserId, displayName ->
                     vm.openOrCreateDirectChat(botUserId, displayName, encrypted = false, onRoomReady = ::navigateToRoom)
