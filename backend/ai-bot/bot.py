@@ -71,19 +71,27 @@ class Bot:
         await self.login()
         # Prima sync senza callback: non rispondere ai messaggi vecchi.
         await self.client.sync(timeout=30000, full_state=True)
+        await self.handle_pending_invites()
         self.client.add_event_callback(self.on_invite, InviteMemberEvent)
         self.client.add_event_callback(self.on_message, RoomMessageText)
         await self.client.sync_forever(timeout=30000)
 
+    async def handle_pending_invites(self) -> None:
+        for room in list(self.client.invited_rooms.values()):
+            await self.handle_invite(room.room_id, room.inviter)
+
     async def on_invite(self, room: MatrixRoom, event: InviteMemberEvent) -> None:
         if event.state_key != self.client.user_id or event.membership != "invite":
             return
-        if event.sender not in ALLOWED_USERS:
-            log.info("%s: invito da %s rifiutato", self.localpart, event.sender)
-            await self.client.room_leave(room.room_id)
+        await self.handle_invite(room.room_id, event.sender)
+
+    async def handle_invite(self, room_id: str, inviter: str | None) -> None:
+        if inviter not in ALLOWED_USERS:
+            log.info("%s: invito da %s rifiutato", self.localpart, inviter)
+            await self.client.room_leave(room_id)
             return
-        await self.client.join(room.room_id)
-        log.info("%s: entrato in %s su invito di %s", self.localpart, room.room_id, event.sender)
+        await self.client.join(room_id)
+        log.info("%s: entrato in %s su invito di %s", self.localpart, room_id, inviter)
 
     def _addressed(self, room: MatrixRoom, body: str) -> bool:
         if room.member_count <= 2:
