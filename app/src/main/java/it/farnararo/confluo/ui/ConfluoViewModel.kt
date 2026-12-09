@@ -184,8 +184,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     val wizardState: StateFlow<BridgeWizardState?> = _wizardState.asStateFlow()
     private var lastWizardCommand: String? = null
     private var retriedLoginAfterCancel = false
+    private var retriedAfterSetManagement = false
     private var handledLoginInProgressMsgId: String? = null
     private var pendingRetryAfterCancel: String? = null
+    private var pendingRetryAfterSetManagement: String? = null
     private var autoCancelFallbackJob: Job? = null
     private val ignoredWizardBotMsgIds = mutableSetOf<String>()
 
@@ -564,6 +566,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             lastWizardCommand = trimmed
             if (trimmed.lowercase().startsWith("login")) {
                 retriedLoginAfterCancel = false
+                retriedAfterSetManagement = false
             }
             Log.d("ConfluoWizard", "Sending '$trimmed' to ${current.bridge.network} roomId=$roomId (isNewRoom=$isNewRoom)")
             runCatching { manager.sendText(timeline, trimmed, null) }.onFailure { err ->
@@ -585,12 +588,73 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             delay(12_000)
             val latest = _wizardState.value
             if (latest != null && latest.step == WizardStep.WAITING_BOT) {
+                val pendingCmd = lastWizardCommand
+                if (!retriedAfterSetManagement &&
+                    pendingCmd != null &&
+                    !pendingCmd.startsWith("!") &&
+                    bridgeCommandPrefix(latest.bridge.network) != null
+                ) {
+                    trySetManagementRoomAndRetry(latest.bridge.network, pendingCmd)
+                    return@launch
+                }
                 Log.w("ConfluoWizard", "Timeout waiting bot reply for ${latest.bridge.botUserId} in ${latest.roomId}")
                 _wizardState.value = latest.copy(
                     step = WizardStep.ERROR,
                     errorMessage = "Nessuna risposta da ${latest.bridge.botUserId}. Verifica che il bridge ${latest.bridge.network.displayName} sia attivo sul server o apri la chat diretta.",
                 )
             }
+        }
+    }
+
+    private fun bridgeCommandPrefix(network: BridgeNetwork): String? = when (network) {
+        BridgeNetwork.WHATSAPP -> "!wa"
+        BridgeNetwork.TELEGRAM -> "!tg"
+        BridgeNetwork.SIGNAL -> "!signal"
+        BridgeNetwork.MESSENGER -> "!meta"
+        BridgeNetwork.INSTAGRAM -> "!ig"
+        BridgeNetwork.GOOGLE_MESSAGES -> "!gm"
+        BridgeNetwork.DISCORD -> "!discord"
+        BridgeNetwork.SLACK -> "!slack"
+        BridgeNetwork.LINKEDIN -> "!linkedin"
+        else -> null
+    }
+
+    private fun trySetManagementRoomAndRetry(network: BridgeNetwork, pendingCmd: String) {
+        val prefix = bridgeCommandPrefix(network) ?: return
+        val timeline = wizardTimelineSession?.timeline ?: return
+        retriedAfterSetManagement = true
+        pendingRetryAfterSetManagement = pendingCmd
+        wizardStartMs = System.currentTimeMillis()
+        Log.d("ConfluoWizard", "Setting management room ($prefix set-management-room) before retrying '$pendingCmd'")
+        viewModelScope.launch {
+            runCatching { manager.sendText(timeline, "$prefix set-management-room", null) }.onFailure { err ->
+                Log.w("ConfluoWizard", "set-management-room failed", err)
+                pendingRetryAfterSetManagement = null
+                _wizardState.value = _wizardState.value?.copy(
+                    step = WizardStep.ERROR,
+                    errorMessage = err.localizedMessage ?: "Errore invio comando",
+                )
+                return@launch
+            }
+            startWizardTimeout()
+        }
+    }
+
+    private fun sendPendingRetryAfterSetManagement() {
+        val pendingCmd = pendingRetryAfterSetManagement ?: return
+        pendingRetryAfterSetManagement = null
+        val timeline = wizardTimelineSession?.timeline ?: return
+        viewModelScope.launch {
+            wizardStartMs = System.currentTimeMillis()
+            Log.d("ConfluoWizard", "Retrying '$pendingCmd' after set-management-room")
+            runCatching { manager.sendText(timeline, pendingCmd, null) }.onFailure { err ->
+                _wizardState.value = _wizardState.value?.copy(
+                    step = WizardStep.ERROR,
+                    errorMessage = err.localizedMessage ?: "Errore invio comando",
+                )
+                return@launch
+            }
+            startWizardTimeout()
         }
     }
 
@@ -624,6 +688,27 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         }
         val latestBot = recentBotMsgs.lastOrNull() ?: return
         val bodyLower = latestBot.body.lowercase()
+
+        if (pendingRetryAfterSetManagement != null) {
+            if (bodyLower.contains("management room updated") ||
+                (bodyLower.contains("management room") && !bodyLower.contains("not your management room"))
+            ) {
+                ignoredWizardBotMsgIds.add(latestBot.id)
+                wizardTimeoutJob?.cancel()
+                sendPendingRetryAfterSetManagement()
+            }
+            return
+        }
+
+        if (bodyLower.contains("not your management room")) {
+            val pendingCmd = lastWizardCommand
+            if (!retriedAfterSetManagement && pendingCmd != null && bridgeCommandPrefix(state.bridge.network) != null) {
+                ignoredWizardBotMsgIds.add(latestBot.id)
+                wizardTimeoutJob?.cancel()
+                trySetManagementRoomAndRetry(state.bridge.network, pendingCmd)
+                return
+            }
+        }
 
         if (pendingRetryAfterCancel != null) {
             if (bodyLower.contains("cancelled") ||
@@ -752,9 +837,19 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
+        val displayBotBody = if (
+            bodyLower.trimStart().startsWith("login url:") &&
+            !state.botMessage.isNullOrBlank() &&
+            !state.botMessage.contains(latestBot.body)
+        ) {
+            "${state.botMessage}\n\n${latestBot.body}"
+        } else {
+            latestBot.body
+        }
+
         _wizardState.value = state.copy(
             step = WizardStep.BOT_PROMPT,
-            botMessage = latestBot.body,
+            botMessage = displayBotBody,
         )
     }
 
@@ -767,8 +862,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         wizardTimelineSession = null
         lastWizardCommand = null
         retriedLoginAfterCancel = false
+        retriedAfterSetManagement = false
         handledLoginInProgressMsgId = null
         pendingRetryAfterCancel = null
+        pendingRetryAfterSetManagement = null
         ignoredWizardBotMsgIds.clear()
         _wizardState.value = null
     }

@@ -84,6 +84,8 @@ import java.time.Duration
 
 /** app_id dei pusher Matrix registrati da Confluo. */
 const val PUSHER_APP_ID = "it.farnararo.confluo"
+private const val ROOM_PAGE_SIZE = 80
+private const val MAX_ROOM_PAGES = 10
 
 class MatrixClientManager(
     private val context: Context,
@@ -103,6 +105,12 @@ class MatrixClientManager(
     private var roomListService: RoomListService? = null
     private var allRoomsList: RoomList? = null
     private var roomListController: RoomListDynamicEntriesController? = null
+    private var loadedRoomPages = 1
+
+    private companion object {
+        const val ROOM_PAGE_SIZE = 150
+        const val MAX_ROOM_PAGES = 10
+    }
     private var syncStateHandle: TaskHandle? = null
     private var roomEntriesHandle: TaskHandle? = null
     private val attemptedAutoJoinRooms = mutableSetOf<String>()
@@ -207,6 +215,7 @@ class MatrixClientManager(
             syncStateHandle = null
             roomEntriesHandle = null
             roomListController = null
+            loadedRoomPages = 1
             allRoomsList = null
             roomListService = null
             syncService = null
@@ -313,8 +322,9 @@ class MatrixClientManager(
         val roomsList = rls.allRooms()
         allRoomsList = roomsList
 
+        loadedRoomPages = 1
         val result = roomsList.entriesWithDynamicAdapters(
-            pageSize = 80u,
+            pageSize = ROOM_PAGE_SIZE.toUInt(),
             listener = object : RoomListEntriesListener {
                 override fun onUpdate(roomEntriesUpdate: List<RoomListEntriesUpdate>) {
                     applyRoomListUpdates(roomEntriesUpdate)
@@ -422,6 +432,20 @@ class MatrixClientManager(
                     }
                     is RoomListEntriesUpdate.Clear -> rawRooms.clear()
                 }
+            }
+        }
+        val shouldLoadNextPage = synchronized(rawRooms) {
+            if (rawRooms.size >= loadedRoomPages * ROOM_PAGE_SIZE && loadedRoomPages < MAX_ROOM_PAGES) {
+                loadedRoomPages++
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldLoadNextPage) {
+            scope.launch {
+                runCatching { roomListController?.addOnePage() }
+                    .onFailure { Log.w("ConfluoMatrix", "addOnePage failed", it) }
             }
         }
         scheduleRoomRefresh()
@@ -539,6 +563,9 @@ class MatrixClientManager(
                     delay(2000L * attempt)
                 }
                 synchronized(attemptedAutoJoinRooms) {
+                    if (!joined) {
+                        attemptedAutoJoinRooms.remove(roomId)
+                    }
                     autoJoinCompletedCount++
                     pendingAutoJoinNetworks.remove(roomId)
                 }
@@ -968,10 +995,11 @@ class MatrixClientManager(
             is EventOrTransactionId.EventId -> id.eventId
             is EventOrTransactionId.TransactionId -> null
         }
-        val senderName = when (val p = event.senderProfile) {
+        val rawSenderName = when (val p = event.senderProfile) {
             is ProfileDetails.Ready -> p.displayName ?: event.sender
             else -> event.sender
         }
+        val senderName = contactNameResolver.resolveSenderDisplayName(rawSenderName, event.sender)
         val sendStatus = when (event.localSendState) {
             is EventSendState.NotSentYet -> SendStatus.SENDING
             is EventSendState.SendingFailed -> SendStatus.FAILED
@@ -1084,10 +1112,11 @@ class MatrixClientManager(
         if (inReplyTo == null) return null to null
         val details = runCatching { inReplyTo.event() }.getOrNull()
         if (details is EmbeddedEventDetails.Ready) {
-            val sender = when (val p = details.senderProfile) {
+            val rawSender = when (val p = details.senderProfile) {
                 is ProfileDetails.Ready -> p.displayName ?: details.sender
                 else -> details.sender
             }
+            val sender = contactNameResolver.resolveSenderDisplayName(rawSender, details.sender)
             val body = when (val c = details.content) {
                 is TimelineItemContent.MsgLike -> when (val k = c.content.kind) {
                     is MsgLikeKind.Message -> k.content.body

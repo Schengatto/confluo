@@ -55,6 +55,9 @@ fun SettingsScreen(
     verificationState: String,
     pushSettings: PushSettings,
     hasPushDistributor: Boolean,
+    hasContactsPermission: Boolean = true,
+    onRequestContactsPermission: () -> Unit = {},
+    onRefreshContacts: () -> Unit = {},
     showBridgeBots: Boolean,
     onToggleShowBridgeBots: () -> Unit,
     onRecoverEncryption: (String, (Result<Unit>) -> Unit) -> Unit,
@@ -156,6 +159,41 @@ fun SettingsScreen(
                             onSavePushSettings(pushEnabled, gatewayUrl)
                         },
                     )
+                }
+            }
+
+            Surface(
+                color = ConfluoSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Rubrica contatti", color = ConfluoTextPrimary, fontSize = 15.sp)
+                        Text(
+                            if (hasContactsPermission) {
+                                "Nomi dalla rubrica attivi"
+                            } else {
+                                "Consenti l'accesso per mostrare i nomi invece dei numeri"
+                            },
+                            color = ConfluoTextSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    androidx.compose.material3.TextButton(
+                        onClick = if (hasContactsPermission) onRefreshContacts else onRequestContactsPermission,
+                    ) {
+                        Text(
+                            text = if (hasContactsPermission) "Ricarica" else "Attiva",
+                            color = ConfluoPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
 

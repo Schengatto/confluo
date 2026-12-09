@@ -74,6 +74,7 @@ import it.farnararo.confluo.model.BridgeStatus
 import it.farnararo.confluo.model.InitialSyncState
 import it.farnararo.confluo.model.CountryDialCode
 import it.farnararo.confluo.model.PhoneCountryCodes
+import it.farnararo.confluo.ui.components.BridgeCookieWebViewDialog
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoError
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
@@ -602,6 +603,15 @@ private fun BridgeWizardDialog(
                                     fontSize = 12.sp,
                                 )
                             }
+                        } else if (network == BridgeNetwork.LINKEDIN) {
+                            Button(
+                                onClick = { onSendCommand("login cookies") },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Accedi con LinkedIn (browser integrato)")
+                            }
                         } else {
                             Surface(
                                 color = ConfluoError.copy(alpha = 0.12f),
@@ -706,6 +716,15 @@ private fun BridgeWizardDialog(
                                     color = ConfluoTextSecondary,
                                     fontSize = 12.sp,
                                 )
+                            }
+                        } else if (network == BridgeNetwork.LINKEDIN) {
+                            Button(
+                                onClick = { onSendCommand("login cookies") },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Accedi con LinkedIn (browser integrato)")
                             }
                         } else {
                             Button(
@@ -838,14 +857,54 @@ private fun BridgeWizardDialog(
                                 )
                             }
                         }
-                        val isPhonePrompt = remember(botText) { PhoneCountryCodes.isPhoneNumberPrompt(botText) }
-                        val isCodePrompt = remember(botText) { PhoneCountryCodes.isVerificationCodePrompt(botText) }
-                        val isPasswordPrompt = remember(botText) { PhoneCountryCodes.isPasswordPrompt(botText) }
+                        val botLower = remember(botText) { botText.lowercase() }
+                        val isBrowserFallbackChoice = remember(botLower) {
+                            botLower.contains("continue in browser")
+                        }
+                        val isCookiePrompt = remember(botLower) {
+                            !botLower.contains("specify a login flow") && (
+                                botLower.contains("cookie") ||
+                                    botLower.contains("li_at") ||
+                                    botLower.contains("jsessionid") ||
+                                    botLower.contains("curl") ||
+                                    botLower.contains("json")
+                                )
+                        }
+                        val isEmailPrompt = remember(botLower) {
+                            !isCookiePrompt && (
+                                botLower.contains("email") ||
+                                    botLower.contains("username")
+                                )
+                        }
+                        val isPhonePrompt = remember(botText, isCookiePrompt, isEmailPrompt) {
+                            !isCookiePrompt && !isEmailPrompt && PhoneCountryCodes.isPhoneNumberPrompt(botText)
+                        }
+                        val isCodePrompt = remember(botText, isCookiePrompt) {
+                            !isCookiePrompt && PhoneCountryCodes.isVerificationCodePrompt(botText)
+                        }
+                        val isPasswordPrompt = remember(botText, isCookiePrompt) {
+                            !isCookiePrompt && PhoneCountryCodes.isPasswordPrompt(botText)
+                        }
                         val context = LocalContext.current
                         var selectedCountry by remember { mutableStateOf(PhoneCountryCodes.inferDefaultCountry(context)) }
                         var showCountryPicker by remember { mutableStateOf(false) }
 
-                        if (isPhonePrompt) {
+                        if (isBrowserFallbackChoice) {
+                            Button(
+                                onClick = { onSendCommand("Continue in browser") },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Continua nel browser")
+                            }
+                            TextButton(
+                                onClick = { onSendCommand("Try email and password again") },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Riprova email e password", color = ConfluoTextSecondary, fontSize = 12.sp)
+                            }
+                        } else if (isPhonePrompt) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -887,11 +946,55 @@ private fun BridgeWizardDialog(
                                     onDismiss = { showCountryPicker = false },
                                 )
                             }
-                        } else if (isPasswordPrompt) {
+                        } else if (isCookiePrompt && network == BridgeNetwork.LINKEDIN) {
+                            var showLinkedInWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
+                            Button(
+                                onClick = { showLinkedInWebView = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Apri browser LinkedIn")
+                            }
+                            if (showLinkedInWebView) {
+                                BridgeCookieWebViewDialog(
+                                    onCapturedJson = { json ->
+                                        showLinkedInWebView = false
+                                        onSendCommand(json)
+                                    },
+                                    onDismiss = { showLinkedInWebView = false },
+                                )
+                            }
+                        } else if (isCookiePrompt) {
                             OutlinedTextField(
                                 value = inputText,
                                 onValueChange = { inputText = it },
-                                label = { Text("Password 2FA") },
+                                label = { Text("Cookie / cURL / JSON") },
+                                minLines = 3,
+                                maxLines = 6,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else if (isEmailPrompt) {
+                            OutlinedTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                label = { Text("Email o username") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else if (isPasswordPrompt) {
+                            val passwordLabel = if (
+                                botLower.contains("2fa") || botLower.contains("two-factor")
+                            ) {
+                                "Password 2FA"
+                            } else {
+                                "Password"
+                            }
+                            OutlinedTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                label = { Text(passwordLabel) },
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -924,6 +1027,15 @@ private fun BridgeWizardDialog(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                        } else if (network == BridgeNetwork.LINKEDIN) {
+                            Button(
+                                onClick = { onSendCommand("login cookies") },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Accedi con LinkedIn (browser integrato)")
+                            }
                         } else {
                             OutlinedTextField(
                                 value = inputText,
@@ -933,29 +1045,32 @@ private fun BridgeWizardDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        Button(
-                            onClick = {
-                                val payload = if (isPhonePrompt) {
-                                    PhoneCountryCodes.composePhoneNumber(selectedCountry.dialCode, inputText)
-                                } else {
-                                    inputText.trim()
-                                }
-                                if (payload.isNotBlank()) {
-                                    onSendCommand(payload)
-                                    inputText = ""
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                when {
-                                    isPasswordPrompt -> "Invia password"
-                                    isCodePrompt -> "Invia codice"
-                                    else -> "Invia"
+                        if (!isBrowserFallbackChoice && !(isCookiePrompt && network == BridgeNetwork.LINKEDIN)) {
+                            Button(
+                                onClick = {
+                                    val payload = if (isPhonePrompt) {
+                                        PhoneCountryCodes.composePhoneNumber(selectedCountry.dialCode, inputText)
+                                    } else {
+                                        inputText.trim()
+                                    }
+                                    if (payload.isNotBlank()) {
+                                        onSendCommand(payload)
+                                        inputText = ""
+                                    }
                                 },
-                            )
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    when {
+                                        isCookiePrompt -> "Invia cookie"
+                                        isPasswordPrompt -> "Invia password"
+                                        isCodePrompt -> "Invia codice"
+                                        else -> "Invia"
+                                    },
+                                )
+                            }
                         }
                     }
 

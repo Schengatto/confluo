@@ -101,6 +101,8 @@ fun InboxScreen(
     syncStatus: SyncStatus,
     initialSyncState: InitialSyncState,
     userSearchResults: List<UserSearchHit>,
+    hasContactsPermission: Boolean = true,
+    onRequestContactsPermission: () -> Unit = {},
     onSelectTab: (InboxTab) -> Unit,
     onSelectNetwork: (BridgeNetwork?) -> Unit,
     onSearchChange: (String) -> Unit,
@@ -118,6 +120,7 @@ fun InboxScreen(
     var searchExpanded by remember { mutableStateOf(false) }
     var showNewChatDialog by remember { mutableStateOf(false) }
     var dismissedWaitingKey by remember { mutableStateOf<String?>(null) }
+    var contactsBannerDismissed by remember { mutableStateOf(false) }
     val waitingKey = remember(initialSyncState.waitingNetworks) {
         initialSyncState.waitingNetworks.joinToString(",") { it.name }
     }
@@ -236,6 +239,13 @@ fun InboxScreen(
                     state = initialSyncState,
                     canDismiss = !initialSyncState.isMatrixSyncing && !initialSyncState.isAutoJoining,
                     onDismiss = { dismissedWaitingKey = waitingKey },
+                )
+            }
+
+            if (!hasContactsPermission && !contactsBannerDismissed) {
+                ContactsPermissionBanner(
+                    onGrant = onRequestContactsPermission,
+                    onDismiss = { contactsBannerDismissed = true },
                 )
             }
 
@@ -455,6 +465,54 @@ private fun SyncStatusPill(
         }
         Spacer(modifier = Modifier.width(5.dp))
         Text(text = label, color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun ContactsPermissionBanner(
+    onGrant: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        color = ConfluoPrimary.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, ConfluoPrimary.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Accesso alla rubrica disattivato",
+                    color = ConfluoTextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Attivalo per mostrare i nomi dei contatti al posto dei numeri",
+                    color = ConfluoTextSecondary,
+                    fontSize = 12.sp,
+                )
+            }
+            TextButton(onClick = onGrant) {
+                Text("Attiva", color = ConfluoPrimary, fontWeight = FontWeight.SemiBold)
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Chiudi",
+                    tint = ConfluoTextSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
     }
 }
 

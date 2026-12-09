@@ -39,4 +39,30 @@ class ContactNameResolverTest {
             ),
         )
     }
+
+    @Test
+    fun extractsPhoneForFallbackRoomNamesAndWaSuffix() {
+        assertEquals(
+            "+393339283949",
+            ContactNameResolver.extractPhoneCandidate(
+                "Empty Room",
+                listOf("@whatsapp_393339283949:example.org"),
+            ),
+        )
+        assertEquals(
+            "+393339283949",
+            ContactNameResolver.extractPhoneCandidate(
+                "~",
+                listOf("@whatsapp_393339283949:example.org"),
+            ),
+        )
+        assertEquals(
+            "+393331234567",
+            ContactNameResolver.extractPhoneCandidate("+39 333 123 4567 (WA)", emptyList()),
+        )
+        assertEquals(
+            "+393339283949",
+            ContactNameResolver.extractPhoneCandidate("whatsapp_393339283949", emptyList()),
+        )
+    }
 }

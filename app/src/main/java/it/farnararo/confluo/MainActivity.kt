@@ -1,9 +1,13 @@
 package it.farnararo.confluo
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -14,13 +18,21 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -57,32 +69,83 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
     val isLoggingIn by vm.isLoggingIn.collectAsState()
     val loginError by vm.loginError.collectAsState()
 
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) {}
-    val contactsPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) vm.refreshContacts()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasContactsPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CONTACTS,
+            ) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    var contactsPromptedThisSession by remember { mutableStateOf(false) }
+
+    val permissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val contactsNowGranted = results[Manifest.permission.READ_CONTACTS] == true ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CONTACTS,
+            ) == PackageManager.PERMISSION_GRANTED
+        hasContactsPermission = contactsNowGranted
+        if (contactsNowGranted) vm.refreshContacts()
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val grantedNow = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.READ_CONTACTS,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (grantedNow != hasContactsPermission) {
+                    hasContactsPermission = grantedNow
+                    if (grantedNow) vm.refreshContacts()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val requestContactsPermission: () -> Unit = {
+        val activity = context as? Activity
+        val canAskSystem = activity == null ||
+            !contactsPromptedThisSession ||
+            ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.READ_CONTACTS)
+        if (canAskSystem) {
+            contactsPromptedThisSession = true
+            permissionsLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+        } else {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null),
+            )
+            context.startActivity(intent)
+        }
     }
 
     LaunchedEffect(isLoggedIn) {
         if (!isLoggedIn) return@LaunchedEffect
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                vm.getApplication(),
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val missing = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val notifGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!notifGranted) add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (!hasContactsPermission) {
+                add(Manifest.permission.READ_CONTACTS)
             }
         }
-        val contactsGranted = ContextCompat.checkSelfPermission(
-            vm.getApplication(),
-            Manifest.permission.READ_CONTACTS,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!contactsGranted) {
-            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+        if (missing.isNotEmpty()) {
+            if (Manifest.permission.READ_CONTACTS in missing) {
+                contactsPromptedThisSession = true
+            }
+            permissionsLauncher.launch(missing.toTypedArray())
         }
     }
 
@@ -143,6 +206,8 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 syncStatus = syncStatus,
                 initialSyncState = initialSyncState,
                 userSearchResults = userSearchResults,
+                hasContactsPermission = hasContactsPermission,
+                onRequestContactsPermission = requestContactsPermission,
                 onSelectTab = vm::selectTab,
                 onSelectNetwork = vm::selectNetworkFilter,
                 onSearchChange = vm::updateSearchQuery,
@@ -224,6 +289,9 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 verificationState = verificationState,
                 pushSettings = pushSettings,
                 hasPushDistributor = remember { vm.hasPushDistributor() },
+                hasContactsPermission = hasContactsPermission,
+                onRequestContactsPermission = requestContactsPermission,
+                onRefreshContacts = vm::refreshContacts,
                 showBridgeBots = showBridgeBots,
                 onToggleShowBridgeBots = vm::toggleShowBridgeBots,
                 onRecoverEncryption = vm::recoverEncryption,
