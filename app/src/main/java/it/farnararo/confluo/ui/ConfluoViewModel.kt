@@ -226,12 +226,14 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     val mergeSuggestions: StateFlow<List<MergeSuggestion>> = combine(
         manager.rooms,
         manager.mergedPayload,
-    ) { rooms, payload ->
+        manager.deviceContactsFlow,
+    ) { rooms, payload, loadedContacts ->
         computeMergeSuggestions(
             rooms = rooms,
             existingGroups = payload.groups,
             dismissedKeys = payload.dismissedSuggestionKeys.toSet(),
-            deviceContacts = manager.deviceContacts,
+            // manager.deviceContacts avvia il caricamento in background se la rubrica non è ancora in cache.
+            deviceContacts = loadedContacts.ifEmpty { manager.deviceContacts },
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
