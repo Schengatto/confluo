@@ -132,6 +132,15 @@ class MatrixAppserviceClient:
             json_body={},
         )
 
+    async def invite_user(self, inviter_mxid: str, room_id: str, target_mxid: str) -> None:
+        """Invite a managed user to an existing room."""
+        await self._request(
+            "POST",
+            f"/_matrix/client/v3/rooms/{quote(room_id)}/invite",
+            user_id=inviter_mxid,
+            json_body={"user_id": target_mxid},
+        )
+
     async def send_text(
         self,
         sender_mxid: str,

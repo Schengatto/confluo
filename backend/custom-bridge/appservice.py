@@ -299,6 +299,33 @@ class AppserviceBridge:
             return None
         return next(iter(sorted(self.allowed_users)))
 
+    def _thread_creator_mxid(
+        self, connector: BaseConnector, thread: ExternalThread
+    ) -> str:
+        peers = [p for p in thread.participants if not p.is_self]
+        if peers:
+            localpart = f"{connector.ghost_prefix}{sanitize_localpart_suffix(peers[0].id)}"
+            return f"@{localpart}:{self.domain}"
+        return f"@{connector.bot_localpart}:{self.domain}"
+
+    async def _ensure_joined_and_send(
+        self,
+        ghost_mxid: str,
+        creator_mxid: str,
+        room_id: str,
+        text: str,
+    ) -> None:
+        if ghost_mxid != creator_mxid:
+            try:
+                await self.matrix.invite_user(creator_mxid, room_id, ghost_mxid)
+            except Exception:
+                pass
+        try:
+            await self.matrix.join_room(ghost_mxid, room_id)
+        except Exception:
+            pass
+        await self.matrix.send_text(ghost_mxid, room_id, text)
+
     async def _ensure_bridged_room(
         self,
         connector: BaseConnector,
@@ -376,12 +403,14 @@ class AppserviceBridge:
             ghost_mxid = await self.matrix.ensure_user(
                 ghost_localpart, displayname=msg.sender.display_name
             )
+            thread = thread_map.get(msg.thread_id) or ExternalThread(
+                id=msg.thread_id,
+                title=msg.sender.display_name,
+                participants=[msg.sender],
+            )
+            creator_mxid = self._thread_creator_mxid(connector, thread)
             try:
-                await self.matrix.join_room(ghost_mxid, room_id)
-            except Exception:
-                pass
-            try:
-                await self.matrix.send_text(ghost_mxid, room_id, msg.text)
+                await self._ensure_joined_and_send(ghost_mxid, creator_mxid, room_id, msg.text)
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code not in (403, 404):
                     log.warning(
@@ -399,18 +428,15 @@ class AppserviceBridge:
                     room_id,
                     msg.thread_id,
                 )
-                thread = thread_map.get(msg.thread_id) or ExternalThread(
-                    id=msg.thread_id,
-                    title=msg.sender.display_name,
-                    participants=[msg.sender],
-                )
                 room_id = await self._ensure_bridged_room(
                     connector, thread, force_recreate=True
                 )
                 if not room_id:
                     continue
                 try:
-                    await self.matrix.send_text(ghost_mxid, room_id, msg.text)
+                    await self._ensure_joined_and_send(
+                        ghost_mxid, creator_mxid, room_id, msg.text
+                    )
                 except Exception as retry_exc:
                     log.warning(
                         "Retry failed for %s message %s in %s: %s",
