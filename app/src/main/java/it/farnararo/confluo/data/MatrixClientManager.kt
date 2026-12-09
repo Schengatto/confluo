@@ -125,6 +125,7 @@ class MatrixClientManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val clientMutex = Mutex()
     private val contactNameResolver = ContactNameResolver(context)
+    private val roomCacheStore = RoomCacheStore(context)
 
     fun refreshContacts() {
         contactNameResolver.clearCache()
@@ -284,6 +285,7 @@ class MatrixClientManager(
             _recoveryState.value = "UNKNOWN"
             _verificationState.value = "UNKNOWN"
             sessionStore.clearSession()
+            roomCacheStore.clear()
             clearLocalMatrixStores()
         }
     }
@@ -318,6 +320,10 @@ class MatrixClientManager(
         _isLoggedIn.value = true
         _syncStatus.value = SyncStatus.CONNECTING
         hasCompletedInitialRoomRefresh = false
+        val cachedRooms = roomCacheStore.loadRooms()
+        if (cachedRooms.isNotEmpty()) {
+            _rooms.value = cachedRooms
+        }
         refreshInitialSyncState()
 
         refreshEncryptionStatus(builtClient)
@@ -325,7 +331,7 @@ class MatrixClientManager(
         disconnectedBridges.value = sessionStore.loadDisconnectedBridges()
             .mapNotNull { name -> BridgeNetwork.entries.firstOrNull { it.name == name } }
             .toSet()
-        updateBridgeStatuses(emptyList())
+        updateBridgeStatuses(cachedRooms)
 
         val sync = builtClient.syncService().finish()
         syncService = sync
@@ -562,6 +568,7 @@ class MatrixClientManager(
             )
             _rooms.value = sorted
             hasCompletedInitialRoomRefresh = true
+            roomCacheStore.saveRooms(sorted)
             updateBridgeStatuses(sorted)
             runAutoMergeIfEnabled(sorted)
             if (pendingBridgeInvites.isNotEmpty()) {
@@ -886,7 +893,8 @@ class MatrixClientManager(
 
     private fun refreshInitialSyncState(statuses: List<BridgeStatus> = _bridgeStatuses.value) {
         val status = _syncStatus.value
-        val isMatrixSyncing = _isLoggedIn.value && (
+        val isMatrixSyncing = _isLoggedIn.value &&
+            _rooms.value.isEmpty() && (
             status == SyncStatus.CONNECTING ||
                 (status == SyncStatus.RUNNING && !hasCompletedInitialRoomRefresh)
             )
