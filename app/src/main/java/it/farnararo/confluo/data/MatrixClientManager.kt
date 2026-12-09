@@ -25,6 +25,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -159,7 +160,9 @@ class MatrixClientManager(
 
     private val rawRooms = mutableListOf<Room>()
     private val hiddenLeavingRoomIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val refreshLock = Any()
     private var refreshJob: Job? = null
+    private var refreshDirty = false
     private var syncRetryJob: Job? = null
     private var syncRetryCount = 0
 
@@ -490,8 +493,28 @@ class MatrixClientManager(
     }
 
     private fun scheduleRoomRefresh() {
-        refreshJob?.cancel()
-        refreshJob = scope.launch {
+        synchronized(refreshLock) {
+            refreshDirty = true
+            if (refreshJob?.isActive == true) return
+            refreshJob = scope.launch {
+                while (true) {
+                    synchronized(refreshLock) {
+                        if (!refreshDirty) {
+                            refreshJob = null
+                            return@launch
+                        }
+                    }
+                    delay(250)
+                    synchronized(refreshLock) {
+                        refreshDirty = false
+                    }
+                    refreshRoomsOnce()
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshRoomsOnce() {
             val snapshot = synchronized(rawRooms) { rawRooms.toList() }
             val joinedRooms = mutableListOf<Room>()
             val pendingBridgeInvites = mutableListOf<Pair<Room, BridgeNetwork>>()
@@ -522,9 +545,8 @@ class MatrixClientManager(
             for (room in joinedRooms) {
                 runCatching { mapRoomSummary(room) }
                     .onFailure { err ->
-                        if (err !is kotlinx.coroutines.CancellationException) {
-                            Log.w("ConfluoMatrix", "mapRoomSummary failed for ${room.id()}", err)
-                        }
+                        if (err is kotlinx.coroutines.CancellationException) throw err
+                        Log.w("ConfluoMatrix", "mapRoomSummary failed for ${room.id()}", err)
                     }
                     .getOrNull()
                     ?.let { summaries.add(it) }
@@ -542,7 +564,6 @@ class MatrixClientManager(
             if (pendingBridgeInvites.isNotEmpty()) {
                 enqueueBridgeAutoJoins(pendingBridgeInvites)
             }
-        }
     }
 
     private suspend fun detectBridgeInviteNetwork(room: Room, homeserverDomain: String): BridgeNetwork? {
@@ -840,6 +861,7 @@ class MatrixClientManager(
         BridgeNetwork.SLACK,
         BridgeNetwork.LINKEDIN,
         BridgeNetwork.SUBITO,
+        BridgeNetwork.VINTED,
         BridgeNetwork.MUSE,
     )
 
