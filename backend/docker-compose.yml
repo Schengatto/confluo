@@ -73,6 +73,15 @@ services:
     volumes:
       - ./data/bridges/meta:/data
 
+  mautrix-instagram:
+    image: dock.mau.dev/mautrix/meta:ig-latest
+    profiles: ["instagram"]
+    restart: unless-stopped
+    depends_on:
+      - synapse
+    volumes:
+      - ./data/bridges/instagram:/data
+
   mautrix-discord:
     image: dock.mau.dev/mautrix/discord:latest
     profiles: ["discord"]

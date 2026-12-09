@@ -108,17 +108,34 @@ object PhoneCountryCodes {
         return byIso["IT"] ?: all.first()
     }
 
+    fun isVerificationCodePrompt(botMessage: String): Boolean {
+        val lower = botMessage.lowercase(Locale.US)
+        if (lower.isBlank()) return false
+        return lower.contains("verification code") ||
+            lower.contains("login code") ||
+            lower.contains("enter your code") ||
+            lower.contains("your code") ||
+            lower.contains("send the code") ||
+            lower.contains("the code was sent") ||
+            lower.contains("one-time") ||
+            lower.contains("otp") ||
+            lower.contains("pairing code") ||
+            lower.contains("token")
+    }
+
+    fun isPasswordPrompt(botMessage: String): Boolean {
+        val lower = botMessage.lowercase(Locale.US)
+        if (lower.isBlank()) return false
+        return lower.contains("password") ||
+            lower.contains("passcode") ||
+            lower.contains("2fa") ||
+            lower.contains("two-factor")
+    }
+
     fun isPhoneNumberPrompt(botMessage: String): Boolean {
         val lower = botMessage.lowercase(Locale.US)
         if (lower.isBlank()) return false
-        val isCodePrompt = lower.contains("verification code") ||
-            lower.contains("login code") ||
-            lower.contains("2fa") ||
-            lower.contains("two-factor") ||
-            lower.contains("one-time") ||
-            lower.contains("otp") ||
-            lower.contains("pairing code")
-        if (isCodePrompt) return false
+        if (isVerificationCodePrompt(botMessage) || isPasswordPrompt(botMessage)) return false
 
         return lower.contains("phone number") ||
             lower.contains("numero di telefono") ||

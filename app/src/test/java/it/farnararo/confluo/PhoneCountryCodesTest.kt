@@ -12,8 +12,21 @@ class PhoneCountryCodesTest {
     fun `detects phone prompts and ignores verification code prompts`() {
         assertTrue(PhoneCountryCodes.isPhoneNumberPrompt("Please enter your phone number in E.164 format"))
         assertTrue(PhoneCountryCodes.isPhoneNumberPrompt("Enter your phone number"))
+        assertTrue(PhoneCountryCodes.isPhoneNumberPrompt("Please enter your Phone number\nInclude the country code with +"))
         assertFalse(PhoneCountryCodes.isPhoneNumberPrompt("Please enter the verification code you received"))
         assertFalse(PhoneCountryCodes.isPhoneNumberPrompt("Your pairing code is: ABCD-1234"))
+        assertFalse(
+            PhoneCountryCodes.isPhoneNumberPrompt(
+                "Please enter your Code\nThe code was sent to the Telegram app on your phone",
+            ),
+        )
+        assertTrue(
+            PhoneCountryCodes.isVerificationCodePrompt(
+                "Please enter your Code\nThe code was sent to the Telegram app on your phone",
+            ),
+        )
+        assertTrue(PhoneCountryCodes.isPasswordPrompt("Please enter your 2FA password"))
+        assertFalse(PhoneCountryCodes.isPhoneNumberPrompt("Please enter your 2FA password"))
     }
 
     @Test

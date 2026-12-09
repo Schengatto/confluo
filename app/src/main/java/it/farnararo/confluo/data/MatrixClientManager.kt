@@ -8,6 +8,7 @@ import it.farnararo.confluo.model.BridgeNetworkDetector
 import it.farnararo.confluo.model.BridgeStatus
 import it.farnararo.confluo.model.ChatMessage
 import it.farnararo.confluo.model.ChatRoomSummary
+import it.farnararo.confluo.model.InitialSyncState
 import it.farnararo.confluo.model.MessageKind
 import it.farnararo.confluo.model.ReactionCount
 import it.farnararo.confluo.model.SendStatus
@@ -17,13 +18,18 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.AttachmentKind
 import org.matrix.rustcomponents.sdk.AudioInfo
@@ -85,6 +91,12 @@ class MatrixClientManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val clientMutex = Mutex()
+    private val contactNameResolver = ContactNameResolver(context)
+
+    fun refreshContacts() {
+        contactNameResolver.clearCache()
+        scheduleRoomRefresh()
+    }
 
     private var client: Client? = null
     private var syncService: SyncService? = null
@@ -95,9 +107,14 @@ class MatrixClientManager(
     private var roomEntriesHandle: TaskHandle? = null
     private val attemptedAutoJoinRooms = mutableSetOf<String>()
     private val pendingAutoJoinQueue = ArrayDeque<Room>()
+    private val pendingAutoJoinNetworks = mutableMapOf<String, BridgeNetwork>()
+    private var autoJoinTotalCount = 0
+    private var autoJoinCompletedCount = 0
     private var autoJoinJob: Job? = null
+    private var hasCompletedInitialRoomRefresh = false
 
     private val rawRooms = mutableListOf<Room>()
+    private val hiddenLeavingRoomIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private var refreshJob: Job? = null
     private var syncRetryJob: Job? = null
     private var syncRetryCount = 0
@@ -120,6 +137,11 @@ class MatrixClientManager(
     private val _bridgeStatuses = MutableStateFlow<List<BridgeStatus>>(emptyList())
     val bridgeStatuses: StateFlow<List<BridgeStatus>> = _bridgeStatuses.asStateFlow()
 
+    private val _initialSyncState = MutableStateFlow(InitialSyncState())
+    val initialSyncState: StateFlow<InitialSyncState> = _initialSyncState.asStateFlow()
+
+    private val disconnectedBridges = MutableStateFlow<Set<BridgeNetwork>>(emptySet())
+
     private val _recoveryState = MutableStateFlow("UNKNOWN")
     val recoveryState: StateFlow<String> = _recoveryState.asStateFlow()
 
@@ -134,7 +156,8 @@ class MatrixClientManager(
                 builtClient.restoreSession(saved)
                 attachClient(builtClient)
                 true
-            } catch (_: Exception) {
+            } catch (err: Exception) {
+                Log.w("ConfluoMatrix", "tryRestoreSession failed", err)
                 false
             }
         }
@@ -152,6 +175,9 @@ class MatrixClientManager(
             runCatching {
                 val server = homeserverUrl.trim().removeSuffix("/")
                 require(server.isNotEmpty()) { "Inserisci il server Matrix" }
+                // Un nuovo login crea una nuova sessione/device: rimuovi eventuali residui
+                // dello store SQLite precedente che farebbero fallire builtClient.login().
+                clearLocalMatrixStores()
                 val builtClient = buildClient(server)
                 builtClient.login(
                     username = username.trim(),
@@ -161,6 +187,8 @@ class MatrixClientManager(
                 )
                 sessionStore.saveSession(builtClient.session())
                 attachClient(builtClient)
+            }.onFailure { err ->
+                Log.e("ConfluoMatrix", "Login failed", err)
             }
         }
     }
@@ -184,23 +212,34 @@ class MatrixClientManager(
             syncService = null
             client = null
             rawRooms.clear()
+            hiddenLeavingRoomIds.clear()
             autoJoinJob?.cancel()
             autoJoinJob = null
             synchronized(attemptedAutoJoinRooms) {
                 attemptedAutoJoinRooms.clear()
                 pendingAutoJoinQueue.clear()
+                pendingAutoJoinNetworks.clear()
+                autoJoinTotalCount = 0
+                autoJoinCompletedCount = 0
             }
+            hasCompletedInitialRoomRefresh = false
             _rooms.value = emptyList()
+            disconnectedBridges.value = emptySet()
             _bridgeStatuses.value = emptyList()
             _currentUserId.value = null
             _syncStatus.value = SyncStatus.DISCONNECTED
             _isLoggedIn.value = false
+            _initialSyncState.value = InitialSyncState()
             _recoveryState.value = "UNKNOWN"
             _verificationState.value = "UNKNOWN"
             sessionStore.clearSession()
-            File(context.filesDir, "matrix_data").deleteRecursively()
-            File(context.cacheDir, "matrix_cache").deleteRecursively()
+            clearLocalMatrixStores()
         }
+    }
+
+    private fun clearLocalMatrixStores() {
+        File(context.filesDir, "matrix_data").deleteRecursively()
+        File(context.cacheDir, "matrix_cache").deleteRecursively()
     }
 
     /**
@@ -227,8 +266,13 @@ class MatrixClientManager(
             ?: uid?.substringAfter(":", "").orEmpty()
         _isLoggedIn.value = true
         _syncStatus.value = SyncStatus.CONNECTING
+        hasCompletedInitialRoomRefresh = false
+        refreshInitialSyncState()
 
         refreshEncryptionStatus(builtClient)
+        disconnectedBridges.value = sessionStore.loadDisconnectedBridges()
+            .mapNotNull { name -> BridgeNetwork.entries.firstOrNull { it.name == name } }
+            .toSet()
         updateBridgeStatuses(emptyList())
 
         val sync = builtClient.syncService().finish()
@@ -245,6 +289,7 @@ class MatrixClientManager(
                     SyncServiceState.OFFLINE -> SyncStatus.OFFLINE
                 }
                 _syncStatus.value = mapped
+                refreshInitialSyncState()
                 if (state == SyncServiceState.RUNNING) {
                     syncRetryCount = 0
                     syncRetryJob?.cancel()
@@ -351,6 +396,7 @@ class MatrixClientManager(
                 when (update) {
                     is RoomListEntriesUpdate.Reset -> {
                         rawRooms.clear()
+            hiddenLeavingRoomIds.clear()
                         rawRooms.addAll(update.values)
                     }
                     is RoomListEntriesUpdate.Append -> rawRooms.addAll(update.values)
@@ -386,13 +432,21 @@ class MatrixClientManager(
         refreshJob = scope.launch {
             val snapshot = synchronized(rawRooms) { rawRooms.toList() }
             val summaries = mutableListOf<ChatRoomSummary>()
-            val pendingBridgeInvites = mutableListOf<Room>()
+            val pendingBridgeInvites = mutableListOf<Pair<Room, BridgeNetwork>>()
             val domain = _homeserverDomain.value
             for (room in snapshot) {
+                val roomId = room.id()
                 val membership = runCatching { room.membership() }.getOrNull()
+                if (roomId in hiddenLeavingRoomIds) {
+                    if (membership != null && membership != Membership.JOINED) {
+                        hiddenLeavingRoomIds.remove(roomId)
+                    }
+                    continue
+                }
                 if (membership == Membership.INVITED) {
-                    if (isBridgeInvite(room, domain)) {
-                        pendingBridgeInvites.add(room)
+                    val inviteNetwork = detectBridgeInviteNetwork(room, domain)
+                    if (inviteNetwork != null) {
+                        pendingBridgeInvites.add(room to inviteNetwork)
                     }
                     continue
                 }
@@ -416,6 +470,7 @@ class MatrixClientManager(
                     .thenByDescending { it.lastTimestampMs },
             )
             _rooms.value = sorted
+            hasCompletedInitialRoomRefresh = true
             updateBridgeStatuses(sorted)
             if (pendingBridgeInvites.isNotEmpty()) {
                 enqueueBridgeAutoJoins(pendingBridgeInvites)
@@ -423,29 +478,39 @@ class MatrixClientManager(
         }
     }
 
-    private suspend fun isBridgeInvite(room: Room, homeserverDomain: String): Boolean {
-        val info = runCatching { room.roomInfo() }.getOrNull() ?: return false
+    private suspend fun detectBridgeInviteNetwork(room: Room, homeserverDomain: String): BridgeNetwork? {
+        val info = runCatching { room.roomInfo() }.getOrNull() ?: return null
         val inviterId = runCatching { room.inviter()?.userId }.getOrNull()
         val candidateIds = buildList {
             if (!inviterId.isNullOrBlank()) add(inviterId)
             info.serviceMembers.forEach { add(it) }
             info.heroes.forEach { add(it.userId) }
         }
-        return candidateIds.any { BridgeNetworkDetector.isBridgeUserId(it, homeserverDomain) }
+        return candidateIds.firstNotNullOfOrNull {
+            BridgeNetworkDetector.detectBridgeNetworkFromUserId(it, homeserverDomain)
+        }
     }
 
-    private fun enqueueBridgeAutoJoins(rooms: List<Room>) {
+    private fun enqueueBridgeAutoJoins(rooms: List<Pair<Room, BridgeNetwork>>) {
         val shouldStart = synchronized(attemptedAutoJoinRooms) {
+            if (autoJoinJob?.isActive != true && pendingAutoJoinQueue.isEmpty()) {
+                autoJoinTotalCount = 0
+                autoJoinCompletedCount = 0
+            }
             var added = false
-            for (room in rooms) {
+            for ((room, network) in rooms) {
                 val id = room.id()
                 if (attemptedAutoJoinRooms.add(id)) {
                     pendingAutoJoinQueue.addLast(room)
+                    pendingAutoJoinNetworks[id] = network
+                    autoJoinTotalCount++
                     added = true
                 }
             }
             added && autoJoinJob?.isActive != true
         }
+        refreshInitialSyncState()
+        updateBridgeStatuses(_rooms.value)
         if (!shouldStart) return
 
         autoJoinJob = scope.launch {
@@ -473,10 +538,24 @@ class MatrixClientManager(
                     }
                     delay(2000L * attempt)
                 }
+                synchronized(attemptedAutoJoinRooms) {
+                    autoJoinCompletedCount++
+                    pendingAutoJoinNetworks.remove(roomId)
+                }
+                refreshInitialSyncState()
                 if (joined) {
                     delay(300L)
                 }
             }
+            synchronized(attemptedAutoJoinRooms) {
+                if (pendingAutoJoinQueue.isEmpty()) {
+                    autoJoinTotalCount = 0
+                    autoJoinCompletedCount = 0
+                    pendingAutoJoinNetworks.clear()
+                }
+            }
+            refreshInitialSyncState()
+            updateBridgeStatuses(_rooms.value)
             if (joinedAny) {
                 scheduleRoomRefresh()
             }
@@ -491,7 +570,8 @@ class MatrixClientManager(
             info.serviceMembers.forEach { add(it) }
             info.heroes.forEach { add(it.userId) }
         }
-        val displayName = info.displayName ?: info.rawName ?: info.id
+        val rawDisplayName = info.displayName ?: info.rawName ?: info.id
+        val displayName = contactNameResolver.resolveRoomDisplayName(rawDisplayName, memberIds)
         val network = BridgeNetworkDetector.detectNetwork(
             displayName = displayName,
             topic = info.topic,
@@ -520,6 +600,7 @@ class MatrixClientManager(
             avatarUrl = info.avatarUrl,
             isBridgeBotRoom = isBotRoom,
             memberUserIds = memberIds,
+            joinedMembersCount = info.joinedMembersCount.toInt(),
         )
     }
 
@@ -561,11 +642,113 @@ class MatrixClientManager(
     )
 
     private fun updateBridgeStatuses(summaries: List<ChatRoomSummary>) {
-        _bridgeStatuses.value = buildBridgeStatuses(
+        val activeAutoJoinNetworks = synchronized(attemptedAutoJoinRooms) {
+            pendingAutoJoinNetworks.values.toSet()
+        }
+        val statuses = buildBridgeStatuses(
             summaries = summaries,
             domain = _homeserverDomain.value,
             readyNetworks = readyNetworks,
+            disconnectedNetworks = disconnectedBridges.value,
+            autoJoiningNetworks = activeAutoJoinNetworks,
         )
+        _bridgeStatuses.value = statuses
+        refreshInitialSyncState(statuses)
+    }
+
+    private fun refreshInitialSyncState(statuses: List<BridgeStatus> = _bridgeStatuses.value) {
+        val status = _syncStatus.value
+        val isMatrixSyncing = _isLoggedIn.value && (
+            status == SyncStatus.CONNECTING ||
+                (status == SyncStatus.RUNNING && !hasCompletedInitialRoomRefresh)
+            )
+        val (total, completed, joinNetworks) = synchronized(attemptedAutoJoinRooms) {
+            Triple(
+                autoJoinTotalCount,
+                autoJoinCompletedCount,
+                pendingAutoJoinNetworks.values.distinct(),
+            )
+        }
+        val waitingNetworks = if (_isLoggedIn.value && status != SyncStatus.DISCONNECTED) {
+            statuses
+                .filter { it.isConnected && it.isSyncing && it.network !in joinNetworks }
+                .map { it.network }
+        } else {
+            emptyList()
+        }
+        _initialSyncState.value = InitialSyncState(
+            isMatrixSyncing = isMatrixSyncing,
+            autoJoinTotal = total,
+            autoJoinCompleted = completed,
+            autoJoinNetworks = joinNetworks,
+            waitingNetworks = waitingNetworks,
+        )
+    }
+
+    suspend fun markBridgeDisconnected(network: BridgeNetwork, disconnected: Boolean) {
+        disconnectedBridges.value = if (disconnected) {
+            disconnectedBridges.value + network
+        } else {
+            hiddenLeavingRoomIds.clear()
+            disconnectedBridges.value - network
+        }
+        sessionStore.setBridgeDisconnected(network.name, disconnected)
+        updateBridgeStatuses(_rooms.value)
+    }
+
+    private suspend fun leaveAndForgetRoom(room: Room) {
+        val roomId = room.id()
+        hiddenLeavingRoomIds.add(roomId)
+        runCatching { room.leave() }
+            .onFailure { err -> Log.w("ConfluoMatrix", "leave failed for $roomId", err) }
+        runCatching { room.forget() }
+            .onFailure { err -> Log.w("ConfluoMatrix", "forget failed for $roomId", err) }
+    }
+
+    suspend fun clearNetworkChats(
+        network: BridgeNetwork,
+        extraRoomIds: Set<String> = emptySet(),
+    ): Int = withContext(Dispatchers.IO) {
+        val matchingIds = _rooms.value
+            .filter { room ->
+                room.network == network &&
+                    (network.category == BridgeCategory.AI || !room.isBridgeBotRoom)
+            }
+            .map { it.id }
+            .toSet() + extraRoomIds
+
+        if (matchingIds.isEmpty()) return@withContext 0
+
+        hiddenLeavingRoomIds.addAll(matchingIds)
+        val remaining = _rooms.value.filterNot { it.id in matchingIds }
+        _rooms.value = remaining
+        updateBridgeStatuses(remaining)
+
+        val roomsToLeave = matchingIds.mapNotNull { getRoom(it) }
+        val semaphore = Semaphore(4)
+        coroutineScope {
+            roomsToLeave.map { room ->
+                async {
+                    semaphore.withPermit {
+                        leaveAndForgetRoom(room)
+                    }
+                }
+            }.awaitAll()
+        }
+        scheduleRoomRefresh()
+        roomsToLeave.size
+    }
+
+    suspend fun leaveRoom(roomId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val room = getRoom(roomId)
+            ?: return@withContext Result.failure(IllegalStateException("Stanza non trovata"))
+        runCatching {
+            leaveAndForgetRoom(room)
+            val remaining = _rooms.value.filterNot { it.id == roomId }
+            _rooms.value = remaining
+            updateBridgeStatuses(remaining)
+            scheduleRoomRefresh()
+        }
     }
 
     fun getRoom(roomId: String): Room? {
@@ -656,25 +839,32 @@ class MatrixClientManager(
     private suspend fun findExistingDirectRoomId(c: Client, targetUserId: String): String? {
         if (targetUserId.isEmpty()) return null
         val matchingSummaries = _rooms.value.filter { summary ->
-            summary.isDirect && (
-                summary.memberUserIds.any { it.equals(targetUserId, ignoreCase = true) } ||
-                    summary.displayName.equals(targetUserId, ignoreCase = true) ||
-                    summary.id == targetUserId
-                )
+            summary.isDirect &&
+                summary.joinedMembersCount >= 2 && (
+                    summary.memberUserIds.any { it.equals(targetUserId, ignoreCase = true) } ||
+                        summary.displayName.equals(targetUserId, ignoreCase = true) ||
+                        summary.id == targetUserId
+                    )
         }
         if (matchingSummaries.isNotEmpty()) {
             val preferred = matchingSummaries.firstOrNull {
-                !it.lastMessage.lowercase().contains("not your management room")
-            } ?: matchingSummaries.first()
+                val msg = it.lastMessage.trim().lowercase()
+                !msg.contains("not your management room") && msg != "login" && msg != "login instagram"
+            } ?: return null
             return preferred.id
         }
 
-        runCatching { c.getDmRoom(targetUserId)?.use { it.id() } }.getOrNull()?.let { return it }
+        runCatching {
+            c.getDmRoom(targetUserId)?.use { dmRoom ->
+                val info = dmRoom.roomInfo()
+                if (info.joinedMembersCount >= 2u) info.id else null
+            }
+        }.getOrNull()?.let { return it }
 
         val snapshot = synchronized(rawRooms) { rawRooms.toList() }
         for (room in snapshot) {
             val info = runCatching { room.roomInfo() }.getOrNull() ?: continue
-            if (!info.isDirect && !info.isDm) continue
+            if ((!info.isDirect && !info.isDm) || info.joinedMembersCount < 2u) continue
             val matches = info.heroes.any { it.userId.equals(targetUserId, ignoreCase = true) } ||
                 info.serviceMembers.any { it.equals(targetUserId, ignoreCase = true) }
             if (matches) return info.id
@@ -1034,76 +1224,67 @@ class TimelineSession(
 
 /**
  * Calcola lo stato dei bridge a partire dalle stanze sincronizzate.
- * Per Instagram usa @metabot come fallback condiviso con mautrix-meta quando non esiste un @instagrambot dedicato.
  */
 internal fun buildBridgeStatuses(
     summaries: List<ChatRoomSummary>,
     domain: String,
     readyNetworks: Set<BridgeNetwork>,
+    disconnectedNetworks: Set<BridgeNetwork> = emptySet(),
+    autoJoiningNetworks: Set<BridgeNetwork> = emptySet(),
 ): List<BridgeStatus> {
     val botRooms = summaries.filter { it.isBridgeBotRoom || it.network.category == BridgeCategory.AI }
     return BridgeNetwork.entries
         .filter { it != BridgeNetwork.MATRIX }
         .map { net ->
-            val dedicatedBots = botRooms
-                .filter { it.network == net }
-                .sortedByDescending { it.lastTimestampMs }
-            val activeDedicatedInstagramBots = if (net == BridgeNetwork.INSTAGRAM) {
-                dedicatedBots.filter { bot ->
-                    val msg = bot.lastMessage.trim().lowercase()
-                    msg.isNotEmpty() && msg != "login" && msg != "login instagram"
+            val matchingBots = botRooms
+                .filter { bot ->
+                    bot.network == net &&
+                        (net.category == BridgeCategory.AI || bot.joinedMembersCount >= 2)
                 }
-            } else {
-                dedicatedBots
-            }
-            val sharedMetaBots = if (net == BridgeNetwork.INSTAGRAM) {
-                botRooms
-                    .filter { bot ->
-                        bot.memberUserIds.any { uid ->
-                            uid.removePrefix("@").substringBefore(":").equals("metabot", ignoreCase = true)
-                        }
-                    }
-                    .sortedByDescending { it.lastTimestampMs }
-            } else {
-                emptyList()
-            }
-            val useSharedMetaBot = net == BridgeNetwork.INSTAGRAM &&
-                (sharedMetaBots.isNotEmpty() || activeDedicatedInstagramBots.isEmpty())
-            val matchingBots = if (useSharedMetaBot) sharedMetaBots else activeDedicatedInstagramBots
+                .sortedByDescending { it.lastTimestampMs }
             val matchingBot = matchingBots.firstOrNull { bot ->
-                !bot.lastMessage.lowercase().contains("not your management room")
-            } ?: matchingBots.firstOrNull()
-            val isSharedMetaBot = useSharedMetaBot && sharedMetaBots.isNotEmpty()
+                val msg = bot.lastMessage.trim().lowercase()
+                !msg.contains("not your management room") && msg != "login" && msg != "login instagram"
+            }
             val hasBotConfirmedLogin = matchingBots.any { bot ->
                 val msg = bot.lastMessage.lowercase()
-                val loginConfirmed = msg.contains("successfully logged in") || msg.contains("logged in as")
-                if (isSharedMetaBot) {
-                    loginConfirmed && msg.contains("instagram")
-                } else {
-                    loginConfirmed
-                }
+                msg.contains("successfully logged in") || msg.contains("logged in as")
+            }
+            val hasBotConfirmedLogout = matchingBots.any { bot ->
+                val msg = bot.lastMessage.lowercase()
+                msg.contains("successfully logged out") ||
+                    msg.contains("you have been logged out") ||
+                    msg.contains("not logged in") ||
+                    msg.contains("no logins") ||
+                    msg.contains("no active logins") ||
+                    msg.contains("logged out")
             }
             val hasBridgedChats = summaries.any { !it.isBridgeBotRoom && it.network == net }
+            val isExplicitlyDisconnected = hasBotConfirmedLogout ||
+                (net in disconnectedNetworks && !hasBotConfirmedLogin)
             val isLinked = if (net.category == BridgeCategory.AI) {
                 matchingBot != null
             } else {
-                hasBridgedChats || hasBotConfirmedLogin
+                !isExplicitlyDisconnected && (hasBridgedChats || hasBotConfirmedLogin)
             }
             val isPresent = matchingBot != null || hasBridgedChats
             val isWip = !isPresent && net !in readyNetworks
-            val defaultBotName = when {
-                useSharedMetaBot -> "metabot"
-                else -> net.botLocalpartPrefixes.firstOrNull() ?: "${net.name.lowercase()}bot"
-            }
+            val isAutoJoining = net in autoJoiningNetworks
+            val isBridgeSyncing = isLinked && net.category != BridgeCategory.AI && (isAutoJoining || (hasBotConfirmedLogin && !hasBridgedChats))
+            val defaultBotName = net.botLocalpartPrefixes.firstOrNull() ?: "${net.name.lowercase()}bot"
             BridgeStatus(
                 network = net,
                 botUserId = "@$defaultBotName:$domain",
                 roomId = matchingBot?.id,
                 isConnected = isLinked,
                 isWorkInProgress = isWip,
+                isSyncing = isBridgeSyncing,
                 summary = when {
+                    isExplicitlyDisconnected && matchingBot != null -> "Scollegato • tocca Collega"
+                    isExplicitlyDisconnected -> "Scollegato • pronto per il pairing"
+                    isAutoJoining -> "Sincronizzazione chat in corso..."
                     hasBridgedChats -> "Attivo • chat sincronizzate"
-                    hasBotConfirmedLogin -> "Collegato • in attesa di chat"
+                    hasBotConfirmedLogin -> "Collegato • sincronizzazione iniziale..."
                     matchingBot != null && net.category == BridgeCategory.AI -> "Assistente pronto"
                     matchingBot != null -> "Non collegato • tocca Collega"
                     isWip -> "Work in progress"

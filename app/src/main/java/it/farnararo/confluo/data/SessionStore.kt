@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -42,6 +43,7 @@ class SessionStore(private val context: Context) {
         private val KEY_UP_ENDPOINT = stringPreferencesKey("unifiedpush_endpoint")
         private val KEY_REGISTERED_GATEWAY = stringPreferencesKey("pusher_gateway")
         private val KEY_LAST_NOTIFIED_EVENT = stringPreferencesKey("last_notified_event")
+        private val KEY_DISCONNECTED_BRIDGES = stringSetPreferencesKey("disconnected_bridges")
     }
 
     val pushSettingsFlow: Flow<PushSettings> = context.dataStore.data.map { prefs ->
@@ -103,6 +105,7 @@ class SessionStore(private val context: Context) {
             prefs.remove(KEY_HOMESERVER_URL)
             prefs.remove(KEY_OAUTH_DATA)
             prefs.remove(KEY_SLIDING_SYNC_VERSION)
+            prefs.remove(KEY_DISCONNECTED_BRIDGES)
         }
     }
 
@@ -137,6 +140,21 @@ class SessionStore(private val context: Context) {
     suspend fun setLastNotifiedEventId(eventId: String) {
         context.dataStore.edit { prefs ->
             prefs[KEY_LAST_NOTIFIED_EVENT] = eventId
+        }
+    }
+
+    suspend fun loadDisconnectedBridges(): Set<String> =
+        context.dataStore.data.first()[KEY_DISCONNECTED_BRIDGES] ?: emptySet()
+
+    suspend fun setBridgeDisconnected(networkName: String, disconnected: Boolean) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[KEY_DISCONNECTED_BRIDGES] ?: emptySet()
+            val updated = if (disconnected) current + networkName else current - networkName
+            if (updated.isEmpty()) {
+                prefs.remove(KEY_DISCONNECTED_BRIDGES)
+            } else {
+                prefs[KEY_DISCONNECTED_BRIDGES] = updated
+            }
         }
     }
 }

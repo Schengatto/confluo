@@ -19,7 +19,7 @@ Before running any installation commands, ask the user for the following (in a s
    - Homeserver subdomain (e.g. `matrix.example.com`)
    - Push subdomain if enabling UnifiedPush (e.g. `ntfy.example.com`)
 2. **Initial Matrix admin username** (e.g. `alice`) and whether federation should be **disabled** (recommended for personal/family servers) or enabled.
-3. **Bridges to enable** from `docker-compose.yml` profiles: `whatsapp`, `telegram`, `signal`, `meta` (Messenger + Instagram), `discord`.
+3. **Bridges to enable** from `docker-compose.yml` profiles: `whatsapp`, `telegram`, `signal`, `meta` (Messenger), `instagram` (Instagram DM), `discord`.
    - If `telegram` is selected, the user will need a Telegram `api_id` and `api_hash` from <https://my.telegram.org>.
 4. **Push notifications** (`push` profile using `ntfy` as UnifiedPush + Matrix push gateway): yes/no (recommended: yes).
 5. **AI Assistants** (`ai` profile): which bots to enable (`claudebot`, `chatgptbot`, `grokbot`, `musebot`) and their API keys or local OpenAI-compatible URL (e.g. Ollama).
@@ -177,6 +177,7 @@ Repeat for **each** requested bridge `<name>`:
      - `telegram`: `http://mautrix-telegram:29317`
      - `signal`: `http://mautrix-signal:29328`
      - `meta`: `http://mautrix-meta:29319`
+     - `instagram`: `http://mautrix-instagram:29330`
      - `discord`: `http://mautrix-discord:29334`
    - Restrict `bridge.permissions` (remove any `"*": ...` wildcard):
      ```yaml
@@ -184,6 +185,12 @@ Repeat for **each** requested bridge `<name>`:
        permissions:
          "<MATRIX_DOMAIN>": user
          "@<admin_user>:<MATRIX_DOMAIN>": admin
+     ```
+   - Enable initial chat/history import on login:
+     ```yaml
+     backfill:
+       enabled: true
+       max_initial_messages: 50
      ```
    - For **`telegram`**: set `telegram.api_id` and `telegram.api_hash` in `config.yaml`.
 

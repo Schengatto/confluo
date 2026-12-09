@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
@@ -64,11 +65,13 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import it.farnararo.confluo.model.BridgeCategory
 import it.farnararo.confluo.model.BridgeNetwork
 import it.farnararo.confluo.model.BridgeStatus
+import it.farnararo.confluo.model.InitialSyncState
 import it.farnararo.confluo.model.CountryDialCode
 import it.farnararo.confluo.model.PhoneCountryCodes
 import it.farnararo.confluo.ui.theme.ConfluoBackground
@@ -85,15 +88,19 @@ import it.farnararo.confluo.ui.theme.ConfluoWarning
 @Composable
 fun BridgesScreen(
     bridges: List<BridgeStatus>,
+    initialSyncState: InitialSyncState,
     wizardState: BridgeWizardState?,
     onBack: () -> Unit,
     onOpenBotRoom: (String) -> Unit,
     onConnectAiBot: (botUserId: String, displayName: String) -> Unit,
+    onDisconnectAiBot: (BridgeStatus) -> Unit,
     onStartWizard: (BridgeStatus) -> Unit,
+    onSwitchWizardToLink: () -> Unit,
     onSendWizardCommand: (String) -> Unit,
     onCloseWizard: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    var aiDisconnectTarget by remember { mutableStateOf<BridgeStatus?>(null) }
     val filtered = remember(bridges, query) {
         if (query.isBlank()) bridges
         else bridges.filter {
@@ -169,6 +176,45 @@ fun BridgesScreen(
                 )
             }
 
+            val syncingBridges = remember(bridges, initialSyncState) {
+                bridges.filter { it.isConnected && it.isSyncing }
+            }
+            if (syncingBridges.isNotEmpty() || initialSyncState.isAutoJoining) {
+                val names = (syncingBridges.map { it.network } + initialSyncState.autoJoinNetworks)
+                    .distinct()
+                    .joinToString(", ") { it.displayName }
+                Surface(
+                    color = ConfluoWarning.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ConfluoWarning.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            color = ConfluoWarning,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = if (initialSyncState.isAutoJoining) {
+                                "Sync iniziale in corso (${initialSyncState.autoJoinCompleted}/${initialSyncState.autoJoinTotal}): $names"
+                            } else {
+                                "Sync iniziale in corso per $names..."
+                            },
+                            color = ConfluoTextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -189,6 +235,7 @@ fun BridgesScreen(
                             bridge = bridge,
                             onOpenBotRoom = onOpenBotRoom,
                             onConnectAiBot = onConnectAiBot,
+                            onDisconnectAiBot = { aiDisconnectTarget = it },
                             onStartWizard = onStartWizard,
                         )
                     }
@@ -201,11 +248,47 @@ fun BridgesScreen(
         BridgeWizardDialog(
             state = wizardState,
             onSendCommand = onSendWizardCommand,
+            onSwitchToLink = onSwitchWizardToLink,
             onOpenBotChat = { roomId ->
                 onCloseWizard()
                 onOpenBotRoom(roomId)
             },
             onDismiss = onCloseWizard,
+        )
+    }
+
+    aiDisconnectTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { aiDisconnectTarget = null },
+            containerColor = ConfluoSurface,
+            titleContentColor = ConfluoTextPrimary,
+            textContentColor = ConfluoTextPrimary,
+            title = {
+                Text("Scollega ${target.network.displayName}", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    text = "Vuoi scollegare l'assistente ${target.network.displayName} e uscire dalla chat?",
+                    color = ConfluoTextSecondary,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDisconnectAiBot(target)
+                        aiDisconnectTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ConfluoError),
+                ) {
+                    Text("Scollega", color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { aiDisconnectTarget = null }) {
+                    Text("Annulla", color = ConfluoTextSecondary)
+                }
+            },
         )
     }
 }
@@ -232,6 +315,7 @@ private fun BridgeAccountCard(
     bridge: BridgeStatus,
     onOpenBotRoom: (String) -> Unit,
     onConnectAiBot: (botUserId: String, displayName: String) -> Unit,
+    onDisconnectAiBot: (BridgeStatus) -> Unit,
     onStartWizard: (BridgeStatus) -> Unit,
 ) {
     val border = when {
@@ -282,6 +366,30 @@ private fun BridgeAccountCard(
                 )
                 Spacer(modifier = Modifier.height(3.dp))
                 when {
+                    bridge.isConnected && bridge.isSyncing -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(ConfluoWarning.copy(alpha = 0.18f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                color = ConfluoWarning,
+                                strokeWidth = 1.6.dp,
+                                modifier = Modifier.size(10.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Sync iniziale",
+                                color = ConfluoWarning,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                     bridge.isConnected -> {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -353,11 +461,27 @@ private fun BridgeAccountCard(
                 }
                 bridge.network.category == BridgeCategory.AI -> {
                     if (bridge.isConnected && bridge.roomId != null) {
-                        OutlinedButton(
-                            onClick = { onOpenBotRoom(bridge.roomId) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text("Apri", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            OutlinedButton(
+                                onClick = { onOpenBotRoom(bridge.roomId) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text("Apri", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            IconButton(
+                                onClick = { onDisconnectAiBot(bridge) },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.LinkOff,
+                                    contentDescription = "Scollega ${bridge.network.displayName}",
+                                    tint = ConfluoError,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     } else {
                         Button(
@@ -395,11 +519,18 @@ private fun BridgeAccountCard(
 private fun BridgeWizardDialog(
     state: BridgeWizardState,
     onSendCommand: (String) -> Unit,
+    onSwitchToLink: () -> Unit,
     onOpenBotChat: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var inputText by remember(state.step, state.botMessage) { mutableStateOf("") }
+    var confirmDisconnect by remember(state.step, state.bridge.network) { mutableStateOf(false) }
     val network = state.bridge.network
+    val titleText = when (state.step) {
+        WizardStep.MANAGE_CONNECTED, WizardStep.SELECT_LOGOUT_LOGIN -> "Gestisci ${network.displayName}"
+        WizardStep.DISCONNECT_SUCCESS -> "${network.displayName} scollegato"
+        else -> "Collega ${network.displayName}"
+    }
     val supportsQrAndPhone = network in setOf(
         BridgeNetwork.WHATSAPP,
         BridgeNetwork.TELEGRAM,
@@ -424,7 +555,7 @@ private fun BridgeWizardDialog(
                     Text(network.shortLabel, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                 }
                 Spacer(modifier = Modifier.width(10.dp))
-                Text("Collega ${network.displayName}", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text(titleText, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             }
         },
         text = {
@@ -434,6 +565,99 @@ private fun BridgeWizardDialog(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 when (state.step) {
+                    WizardStep.MANAGE_CONNECTED -> {
+                        Text(
+                            text = state.bridge.summary,
+                            color = ConfluoTextSecondary,
+                            fontSize = 13.sp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (!confirmDisconnect) {
+                            Button(
+                                onClick = { confirmDisconnect = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoError),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Default.LinkOff, contentDescription = null, tint = Color.White)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Scollega account", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                            if (state.roomId != null) {
+                                OutlinedButton(
+                                    onClick = { onOpenBotChat(state.roomId) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Apri chat con il bot")
+                                }
+                            }
+                            TextButton(
+                                onClick = onSwitchToLink,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    "Ricollega o aggiungi un altro account",
+                                    color = ConfluoTextSecondary,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        } else {
+                            Surface(
+                                color = ConfluoError.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, ConfluoError.copy(alpha = 0.4f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "Vuoi davvero scollegare ${network.displayName}? Non riceverai più nuovi messaggi da questa rete finché non la ricolleghi.",
+                                    color = ConfluoTextPrimary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                OutlinedButton(
+                                    onClick = { confirmDisconnect = false },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Annulla")
+                                }
+                                Button(
+                                    onClick = { onSendCommand("logout") },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ConfluoError),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Conferma", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+
+                    WizardStep.SELECT_LOGOUT_LOGIN -> {
+                        Text(
+                            text = "Seleziona l'account ${network.displayName} da scollegare:",
+                            color = ConfluoTextSecondary,
+                            fontSize = 13.sp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        state.logoutLogins.forEach { login ->
+                            Button(
+                                onClick = { onSendCommand("logout ${login.id}") },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoError),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Scollega ${login.label}", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+
                     WizardStep.CHOOSING_METHOD -> {
                         Text(
                             text = "Scegli come collegare il tuo account ${network.displayName}:",
@@ -464,21 +688,21 @@ private fun BridgeWizardDialog(
                                     fontSize = 12.sp,
                                 )
                             }
-                        } else if (network == BridgeNetwork.INSTAGRAM && state.bridge.botUserId.startsWith("@metabot:", ignoreCase = true)) {
+                        } else if (network == BridgeNetwork.INSTAGRAM) {
                             Button(
-                                onClick = { onSendCommand("login instagram") },
+                                onClick = { onSendCommand("login android") },
                                 colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Collega Instagram")
+                                Text("Accedi con username e password")
                             }
                             TextButton(
                                 onClick = { onSendCommand("login") },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    "Mostra tutti i metodi di accesso",
+                                    "Altri metodi (cookie / web)",
                                     color = ConfluoTextSecondary,
                                     fontSize = 12.sp,
                                 )
@@ -615,6 +839,8 @@ private fun BridgeWizardDialog(
                             }
                         }
                         val isPhonePrompt = remember(botText) { PhoneCountryCodes.isPhoneNumberPrompt(botText) }
+                        val isCodePrompt = remember(botText) { PhoneCountryCodes.isVerificationCodePrompt(botText) }
+                        val isPasswordPrompt = remember(botText) { PhoneCountryCodes.isPasswordPrompt(botText) }
                         val context = LocalContext.current
                         var selectedCountry by remember { mutableStateOf(PhoneCountryCodes.inferDefaultCountry(context)) }
                         var showCountryPicker by remember { mutableStateOf(false) }
@@ -661,6 +887,43 @@ private fun BridgeWizardDialog(
                                     onDismiss = { showCountryPicker = false },
                                 )
                             }
+                        } else if (isPasswordPrompt) {
+                            OutlinedTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                label = { Text("Password 2FA") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else if (isCodePrompt) {
+                            if (network == BridgeNetwork.TELEGRAM) {
+                                Surface(
+                                    color = ConfluoPrimary.copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, ConfluoPrimary.copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "Apri l'app Telegram sul telefono: troverai un messaggio di servizio con il codice/token di accesso. Inseriscilo qui sotto.",
+                                        color = ConfluoTextPrimary,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(12.dp),
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                label = {
+                                    Text(
+                                        if (network == BridgeNetwork.TELEGRAM) "Codice / Token Telegram" else "Codice / Token",
+                                    )
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         } else {
                             OutlinedTextField(
                                 value = inputText,
@@ -686,7 +949,13 @@ private fun BridgeWizardDialog(
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Invia")
+                            Text(
+                                when {
+                                    isPasswordPrompt -> "Invia password"
+                                    isCodePrompt -> "Invia codice"
+                                    else -> "Invia"
+                                },
+                            )
                         }
                     }
 
@@ -711,6 +980,27 @@ private fun BridgeWizardDialog(
                         }
                     }
 
+                    WizardStep.DISCONNECT_SUCCESS -> {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = ConfluoSuccess,
+                            modifier = Modifier.size(48.dp),
+                        )
+                        Text(
+                            text = "${network.displayName} scollegato!",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                        )
+                        if (!state.botMessage.isNullOrBlank()) {
+                            Text(
+                                text = state.botMessage,
+                                color = ConfluoTextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+
                     WizardStep.ERROR -> {
                         Text(
                             text = state.errorMessage ?: "Errore durante il collegamento",
@@ -722,7 +1012,7 @@ private fun BridgeWizardDialog(
             }
         },
         confirmButton = {
-            if (state.step == WizardStep.SUCCESS) {
+            if (state.step == WizardStep.SUCCESS || state.step == WizardStep.DISCONNECT_SUCCESS) {
                 TextButton(onClick = onDismiss) {
                     Text("Fatto", color = ConfluoPrimary, fontWeight = FontWeight.Bold)
                 }

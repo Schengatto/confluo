@@ -42,8 +42,8 @@ enum class BridgeNetwork(
         shortLabel = "FB",
         badgeColor = Color(0xFF0084FF),
         category = BridgeCategory.MESSAGING,
-        botLocalpartPrefixes = listOf("metabot", "facebookbot", "messengerbot"),
-        userIdMarkers = listOf("@meta_", "@facebook_", "@fb_", "metabot", "messenger"),
+        botLocalpartPrefixes = listOf("facebookbot", "metabot", "messengerbot"),
+        userIdMarkers = listOf("@meta_", "@facebook_", "@fb_", "facebookbot", "metabot", "messenger"),
     ),
     TELEGRAM(
         displayName = "Telegram",
@@ -332,12 +332,16 @@ object BridgeNetworkDetector {
     }
 
     fun isBridgeUserId(userId: String, homeserverDomain: String): Boolean {
+        return detectBridgeNetworkFromUserId(userId, homeserverDomain) != null
+    }
+
+    fun detectBridgeNetworkFromUserId(userId: String, homeserverDomain: String): BridgeNetwork? {
         val clean = userId.trim().lowercase()
-        if (!clean.startsWith("@") || !clean.contains(":")) return false
+        if (!clean.startsWith("@") || !clean.contains(":")) return null
         val domain = homeserverDomain.trim().lowercase()
-        if (domain.isNotEmpty() && !clean.endsWith(":$domain")) return false
+        if (domain.isNotEmpty() && !clean.endsWith(":$domain")) return null
         val localpart = clean.removePrefix("@").substringBefore(":")
-        return BridgeNetwork.entries.any { net ->
+        return BridgeNetwork.entries.firstOrNull { net ->
             net != BridgeNetwork.MATRIX && (
                 net.botLocalpartPrefixes.any { localpart == it } ||
                     net.userIdMarkers.any { marker -> marker.startsWith("@") && clean.contains(marker) }
@@ -361,6 +365,7 @@ data class ChatRoomSummary(
     val avatarUrl: String?,
     val isBridgeBotRoom: Boolean,
     val memberUserIds: List<String> = emptyList(),
+    val joinedMembersCount: Int = 2,
 )
 
 enum class MessageKind {
@@ -411,8 +416,22 @@ data class BridgeStatus(
     val roomId: String?,
     val isConnected: Boolean,
     val isWorkInProgress: Boolean = false,
+    val isSyncing: Boolean = false,
     val summary: String,
 )
+
+data class InitialSyncState(
+    val isMatrixSyncing: Boolean = false,
+    val autoJoinTotal: Int = 0,
+    val autoJoinCompleted: Int = 0,
+    val autoJoinNetworks: List<BridgeNetwork> = emptyList(),
+    val waitingNetworks: List<BridgeNetwork> = emptyList(),
+) {
+    val isAutoJoining: Boolean get() = autoJoinTotal > autoJoinCompleted
+    val isActive: Boolean get() = isMatrixSyncing || isAutoJoining || waitingNetworks.isNotEmpty()
+    val activeNetworks: List<BridgeNetwork>
+        get() = (autoJoinNetworks + waitingNetworks).distinct()
+}
 
 data class UserSearchHit(
     val userId: String,

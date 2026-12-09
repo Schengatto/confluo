@@ -1,5 +1,6 @@
 package it.farnararo.confluo.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,8 +42,10 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
@@ -60,12 +64,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import it.farnararo.confluo.model.BridgeNetwork
 import it.farnararo.confluo.model.ChatRoomSummary
 import it.farnararo.confluo.model.InboxTab
+import it.farnararo.confluo.model.InitialSyncState
 import it.farnararo.confluo.model.SyncStatus
 import it.farnararo.confluo.model.UserSearchHit
 import it.farnararo.confluo.ui.components.AvatarWithNetworkBadge
@@ -93,6 +99,7 @@ fun InboxScreen(
     selectedNetwork: BridgeNetwork?,
     searchQuery: String,
     syncStatus: SyncStatus,
+    initialSyncState: InitialSyncState,
     userSearchResults: List<UserSearchHit>,
     onSelectTab: (InboxTab) -> Unit,
     onSelectNetwork: (BridgeNetwork?) -> Unit,
@@ -110,6 +117,10 @@ fun InboxScreen(
 ) {
     var searchExpanded by remember { mutableStateOf(false) }
     var showNewChatDialog by remember { mutableStateOf(false) }
+    var dismissedWaitingKey by remember { mutableStateOf<String?>(null) }
+    val waitingKey = remember(initialSyncState.waitingNetworks) {
+        initialSyncState.waitingNetworks.joinToString(",") { it.name }
+    }
 
     Scaffold(
         containerColor = ConfluoBackground,
@@ -125,7 +136,7 @@ fun InboxScreen(
                             color = ConfluoTextPrimary,
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        SyncStatusPill(syncStatus)
+                        SyncStatusPill(syncStatus, initialSyncState)
                     }
                 },
                 actions = {
@@ -217,19 +228,59 @@ fun InboxScreen(
 
             HorizontalDivider(color = ConfluoDivider)
 
+            val showBanner = initialSyncState.isMatrixSyncing ||
+                initialSyncState.isAutoJoining ||
+                (initialSyncState.waitingNetworks.isNotEmpty() && dismissedWaitingKey != waitingKey)
+            if (showBanner) {
+                InitialSyncBanner(
+                    state = initialSyncState,
+                    canDismiss = !initialSyncState.isMatrixSyncing && !initialSyncState.isAutoJoining,
+                    onDismiss = { dismissedWaitingKey = waitingKey },
+                )
+            }
+
             if (rooms.isEmpty()) {
                 Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 32.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = if (syncStatus == SyncStatus.CONNECTING) {
-                            "Sincronizzazione chat in corso..."
-                        } else {
-                            "Nessuna chat trovata"
-                        },
-                        color = ConfluoTextSecondary,
-                    )
+                    if (initialSyncState.isActive || syncStatus == SyncStatus.CONNECTING) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(
+                                color = ConfluoPrimary,
+                                modifier = Modifier.size(32.dp),
+                                strokeWidth = 3.dp,
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = if (initialSyncState.isAutoJoining) {
+                                    "Accettazione chat (${initialSyncState.autoJoinCompleted}/${initialSyncState.autoJoinTotal})..."
+                                } else {
+                                    "Sincronizzazione iniziale in corso..."
+                                },
+                                color = ConfluoTextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                            )
+                            val nets = initialSyncState.activeNetworks.joinToString(", ") { it.displayName }
+                            if (nets.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Recupero delle chat da $nets",
+                                    color = ConfluoTextSecondary,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Nessuna chat trovata",
+                            color = ConfluoTextSecondary,
+                        )
+                    }
                 }
             } else {
                 LazyColumn(
@@ -366,13 +417,20 @@ private fun NewChatDialog(
 }
 
 @Composable
-private fun SyncStatusPill(status: SyncStatus) {
-    val (color, label) = when (status) {
-        SyncStatus.RUNNING -> ConfluoSuccess to "Live"
-        SyncStatus.CONNECTING -> ConfluoWarning to "Sync"
-        SyncStatus.OFFLINE -> ConfluoTextSecondary to "Offline"
-        SyncStatus.ERROR -> ConfluoError to "Errore"
-        SyncStatus.DISCONNECTED -> ConfluoTextSecondary to "Off"
+private fun SyncStatusPill(
+    status: SyncStatus,
+    initialSyncState: InitialSyncState,
+) {
+    val isInitialSyncRunning = initialSyncState.isMatrixSyncing || initialSyncState.isAutoJoining
+    val (color, label) = when {
+        status == SyncStatus.OFFLINE -> ConfluoTextSecondary to "Offline"
+        status == SyncStatus.ERROR -> ConfluoError to "Errore"
+        status == SyncStatus.DISCONNECTED -> ConfluoTextSecondary to "Off"
+        initialSyncState.isAutoJoining ->
+            ConfluoWarning to "Sync ${initialSyncState.autoJoinCompleted}/${initialSyncState.autoJoinTotal}"
+        initialSyncState.isMatrixSyncing || status == SyncStatus.CONNECTING ->
+            ConfluoWarning to "Sync..."
+        else -> ConfluoSuccess to "Live"
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -381,14 +439,120 @@ private fun SyncStatusPill(status: SyncStatus) {
             .background(color.copy(alpha = 0.15f))
             .padding(horizontal = 8.dp, vertical = 3.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(color),
-        )
+        if (isInitialSyncRunning && status != SyncStatus.OFFLINE && status != SyncStatus.ERROR && status != SyncStatus.DISCONNECTED) {
+            CircularProgressIndicator(
+                color = color,
+                strokeWidth = 1.6.dp,
+                modifier = Modifier.size(9.dp),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(color),
+            )
+        }
         Spacer(modifier = Modifier.width(5.dp))
         Text(text = label, color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun InitialSyncBanner(
+    state: InitialSyncState,
+    canDismiss: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val activeNames = state.activeNetworks.joinToString(", ") { it.displayName }
+    val title = when {
+        state.isAutoJoining ->
+            "Sincronizzazione chat in corso (${state.autoJoinCompleted}/${state.autoJoinTotal})"
+        state.isMatrixSyncing ->
+            "Sync iniziale in corso..."
+        else ->
+            "Sync iniziale ${activeNames.ifEmpty { "bridge" }}..."
+    }
+    val subtitle = when {
+        state.isAutoJoining && activeNames.isNotEmpty() ->
+            "Accettazione automatica delle stanze $activeNames"
+        state.isAutoJoining ->
+            "Accettazione automatica delle stanze bridge"
+        state.isMatrixSyncing && activeNames.isNotEmpty() ->
+            "Caricamento conversazioni e sync $activeNames"
+        state.isMatrixSyncing ->
+            "Caricamento delle conversazioni dal server"
+        else ->
+            "In attesa delle prime chat dal bridge"
+    }
+
+    Surface(
+        color = ConfluoPrimary.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, ConfluoPrimary.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(
+                    color = ConfluoPrimary,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        color = ConfluoTextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = subtitle,
+                        color = ConfluoTextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (canDismiss) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Nascondi avviso",
+                            tint = ConfluoTextSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            if (state.isAutoJoining && state.autoJoinTotal > 0) {
+                LinearProgressIndicator(
+                    progress = { (state.autoJoinCompleted.toFloat() / state.autoJoinTotal).coerceIn(0f, 1f) },
+                    color = ConfluoPrimary,
+                    trackColor = ConfluoPrimary.copy(alpha = 0.2f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                )
+            } else {
+                LinearProgressIndicator(
+                    color = ConfluoPrimary,
+                    trackColor = ConfluoPrimary.copy(alpha = 0.2f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                )
+            }
+        }
     }
 }
 

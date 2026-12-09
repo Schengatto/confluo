@@ -60,9 +60,15 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) {}
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) vm.refreshContacts()
+    }
 
     LaunchedEffect(isLoggedIn) {
-        if (isLoggedIn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (!isLoggedIn) return@LaunchedEffect
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 vm.getApplication(),
                 Manifest.permission.POST_NOTIFICATIONS,
@@ -70,6 +76,13 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
             if (!granted) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+        val contactsGranted = ContextCompat.checkSelfPermission(
+            vm.getApplication(),
+            Manifest.permission.READ_CONTACTS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!contactsGranted) {
+            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
         }
     }
 
@@ -101,6 +114,7 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
     val selectedNetwork by vm.selectedNetwork.collectAsState()
     val searchQuery by vm.searchQuery.collectAsState()
     val syncStatus by vm.syncStatus.collectAsState()
+    val initialSyncState by vm.initialSyncState.collectAsState()
     val messages by vm.messages.collectAsState()
     val replyingTo by vm.replyingTo.collectAsState()
     val editingMessage by vm.editingMessage.collectAsState()
@@ -127,6 +141,7 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 selectedNetwork = selectedNetwork,
                 searchQuery = searchQuery,
                 syncStatus = syncStatus,
+                initialSyncState = initialSyncState,
                 userSearchResults = userSearchResults,
                 onSelectTab = vm::selectTab,
                 onSelectNetwork = vm::selectNetworkFilter,
@@ -183,6 +198,7 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
         composable("bridges") {
             BridgesScreen(
                 bridges = bridgeStatuses,
+                initialSyncState = initialSyncState,
                 wizardState = wizardState,
                 onBack = {
                     vm.closeBridgeWizard()
@@ -192,7 +208,9 @@ private fun ConfluoRoot(vm: ConfluoViewModel = viewModel()) {
                 onConnectAiBot = { botUserId, displayName ->
                     vm.openOrCreateDirectChat(botUserId, displayName, ::navigateToRoom)
                 },
+                onDisconnectAiBot = vm::disconnectAiBot,
                 onStartWizard = vm::startBridgeWizard,
+                onSwitchWizardToLink = vm::switchWizardToLink,
                 onSendWizardCommand = vm::runWizardCommand,
                 onCloseWizard = vm::closeBridgeWizard,
             )

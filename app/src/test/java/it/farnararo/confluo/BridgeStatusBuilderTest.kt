@@ -18,7 +18,7 @@ class BridgeStatusBuilderTest {
     )
 
     @Test
-    fun instagramDefaultsToMetaBotWhenNoDedicatedInstagramBotExists() {
+    fun instagramDefaultsToInstagrambot() {
         val statuses = buildBridgeStatuses(
             summaries = emptyList(),
             domain = "example.org",
@@ -26,76 +26,13 @@ class BridgeStatusBuilderTest {
         )
 
         val instagram = statuses.first { it.network == BridgeNetwork.INSTAGRAM }
-        assertEquals("@metabot:example.org", instagram.botUserId)
+        assertEquals("@instagrambot:example.org", instagram.botUserId)
         assertNull(instagram.roomId)
         assertFalse(instagram.isConnected)
     }
 
     @Test
-    fun instagramReusesSharedMetaBotRoomWithoutFalseConnectedStateFromMessengerLogin() {
-        val metaBotRoom = ChatRoomSummary(
-            id = "!meta-room:example.org",
-            displayName = "Meta bridge bot",
-            lastMessage = "Successfully logged in as Mario Rossi",
-            lastTimestampMs = 1000L,
-            unreadCount = 0,
-            isEncrypted = false,
-            isDirect = true,
-            isPinned = false,
-            isLowPriority = false,
-            network = BridgeNetwork.MESSENGER,
-            avatarUrl = null,
-            isBridgeBotRoom = true,
-            memberUserIds = listOf("@alice:example.org", "@metabot:example.org"),
-        )
-
-        val statuses = buildBridgeStatuses(
-            summaries = listOf(metaBotRoom),
-            domain = "example.org",
-            readyNetworks = readyNetworks,
-        )
-
-        val messenger = statuses.first { it.network == BridgeNetwork.MESSENGER }
-        val instagram = statuses.first { it.network == BridgeNetwork.INSTAGRAM }
-
-        assertTrue(messenger.isConnected)
-        assertEquals("@metabot:example.org", instagram.botUserId)
-        assertEquals("!meta-room:example.org", instagram.roomId)
-        assertFalse(instagram.isConnected)
-    }
-
-    @Test
-    fun instagramUsesDedicatedInstagramBotWhenPresent() {
-        val igBotRoom = ChatRoomSummary(
-            id = "!ig-room:example.org",
-            displayName = "Instagram bridge bot",
-            lastMessage = "Use `help` for help",
-            lastTimestampMs = 2000L,
-            unreadCount = 0,
-            isEncrypted = false,
-            isDirect = true,
-            isPinned = false,
-            isLowPriority = false,
-            network = BridgeNetwork.INSTAGRAM,
-            avatarUrl = null,
-            isBridgeBotRoom = true,
-            memberUserIds = listOf("@alice:example.org", "@instagrambot:example.org"),
-        )
-
-        val statuses = buildBridgeStatuses(
-            summaries = listOf(igBotRoom),
-            domain = "example.org",
-            readyNetworks = readyNetworks,
-        )
-
-        val instagram = statuses.first { it.network == BridgeNetwork.INSTAGRAM }
-        assertEquals("@instagrambot:example.org", instagram.botUserId)
-        assertEquals("!ig-room:example.org", instagram.roomId)
-        assertFalse(instagram.isConnected)
-    }
-
-    @Test
-    fun instagramIgnoresDeadInstagramBotRoomAndFallsBackToMetaBot() {
+    fun instagramIgnoresDeadPreDeployRoomWithUnansweredLogin() {
         val deadIgRoom = ChatRoomSummary(
             id = "!dead-ig-room:example.org",
             displayName = "Instagram bridge bot",
@@ -119,8 +56,123 @@ class BridgeStatusBuilderTest {
         )
 
         val instagram = statuses.first { it.network == BridgeNetwork.INSTAGRAM }
-        assertEquals("@metabot:example.org", instagram.botUserId)
+        assertEquals("@instagrambot:example.org", instagram.botUserId)
         assertNull(instagram.roomId)
         assertFalse(instagram.isConnected)
+    }
+
+    @Test
+    fun instagramUsesActiveInstagrambotRoomWhenPresent() {
+        val igBotRoom = ChatRoomSummary(
+            id = "!ig-room:example.org",
+            displayName = "Instagram bridge bot",
+            lastMessage = "Use `help` for help",
+            lastTimestampMs = 2000L,
+            unreadCount = 0,
+            isEncrypted = false,
+            isDirect = true,
+            isPinned = false,
+            isLowPriority = false,
+            network = BridgeNetwork.INSTAGRAM,
+            avatarUrl = null,
+            isBridgeBotRoom = true,
+            memberUserIds = listOf("@alice:example.org", "@instagrambot:example.org"),
+            joinedMembersCount = 2,
+        )
+
+        val statuses = buildBridgeStatuses(
+            summaries = listOf(igBotRoom),
+            domain = "example.org",
+            readyNetworks = readyNetworks,
+        )
+
+        val instagram = statuses.first { it.network == BridgeNetwork.INSTAGRAM }
+        assertEquals("@instagrambot:example.org", instagram.botUserId)
+        assertEquals("!ig-room:example.org", instagram.roomId)
+        assertFalse(instagram.isConnected)
+    }
+
+    @Test
+    fun instagramIgnoresOrphanBotRoomWhereBotNeverJoined() {
+        val orphanRoom = ChatRoomSummary(
+            id = "!orphan-ig:example.org",
+            displayName = "Instagram bridge bot",
+            lastMessage = "Hello",
+            lastTimestampMs = 2000L,
+            unreadCount = 0,
+            isEncrypted = false,
+            isDirect = true,
+            isPinned = false,
+            isLowPriority = false,
+            network = BridgeNetwork.INSTAGRAM,
+            avatarUrl = null,
+            isBridgeBotRoom = true,
+            memberUserIds = listOf("@alice:example.org", "@instagrambot:example.org"),
+            joinedMembersCount = 1,
+        )
+
+        val statuses = buildBridgeStatuses(
+            summaries = listOf(orphanRoom),
+            domain = "example.org",
+            readyNetworks = readyNetworks,
+        )
+
+        val instagram = statuses.first { it.network == BridgeNetwork.INSTAGRAM }
+        assertEquals("@instagrambot:example.org", instagram.botUserId)
+        assertNull(instagram.roomId)
+        assertFalse(instagram.isConnected)
+    }
+
+    @Test
+    fun messengerDefaultsToFacebookbot() {
+        val statuses = buildBridgeStatuses(
+            summaries = emptyList(),
+            domain = "example.org",
+            readyNetworks = readyNetworks,
+        )
+
+        val messenger = statuses.first { it.network == BridgeNetwork.MESSENGER }
+        assertEquals("@facebookbot:example.org", messenger.botUserId)
+        assertTrue(messenger.summary.contains("Non collegato"))
+        assertFalse(messenger.isSyncing)
+    }
+
+    @Test
+    fun telegramMarksSyncingWhenLoggedInWithoutChatsOrAutoJoining() {
+        val tgBotRoom = ChatRoomSummary(
+            id = "!tg-room:example.org",
+            displayName = "Telegram bridge bot",
+            lastMessage = "Successfully logged in as +39123456789",
+            lastTimestampMs = 3000L,
+            unreadCount = 0,
+            isEncrypted = false,
+            isDirect = true,
+            isPinned = false,
+            isLowPriority = false,
+            network = BridgeNetwork.TELEGRAM,
+            avatarUrl = null,
+            isBridgeBotRoom = true,
+            memberUserIds = listOf("@alice:example.org", "@telegrambot:example.org"),
+            joinedMembersCount = 2,
+        )
+
+        val waitingStatuses = buildBridgeStatuses(
+            summaries = listOf(tgBotRoom),
+            domain = "example.org",
+            readyNetworks = readyNetworks,
+        )
+        val tgWaiting = waitingStatuses.first { it.network == BridgeNetwork.TELEGRAM }
+        assertTrue(tgWaiting.isConnected)
+        assertTrue(tgWaiting.isSyncing)
+
+        val autoJoinStatuses = buildBridgeStatuses(
+            summaries = listOf(tgBotRoom),
+            domain = "example.org",
+            readyNetworks = readyNetworks,
+            autoJoiningNetworks = setOf(BridgeNetwork.TELEGRAM),
+        )
+        val tgAutoJoining = autoJoinStatuses.first { it.network == BridgeNetwork.TELEGRAM }
+        assertTrue(tgAutoJoining.isSyncing)
+        assertTrue(tgAutoJoining.summary.contains("Sincronizzazione"))
     }
 }

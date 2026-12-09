@@ -11,6 +11,7 @@ import it.farnararo.confluo.data.PushSettings
 import it.farnararo.confluo.data.TimelineSession
 import it.farnararo.confluo.model.BridgeNetwork
 import it.farnararo.confluo.model.BridgeStatus
+import it.farnararo.confluo.model.InitialSyncState
 import it.farnararo.confluo.model.ChatMessage
 import it.farnararo.confluo.model.ChatRoomSummary
 import it.farnararo.confluo.model.InboxTab
@@ -34,14 +35,22 @@ import org.matrix.rustcomponents.sdk.MediaSource
 import java.io.File
 
 enum class WizardStep {
+    MANAGE_CONNECTED,
+    SELECT_LOGOUT_LOGIN,
     CHOOSING_METHOD,
     CONNECTING_ROOM,
     WAITING_BOT,
     SHOWING_QR,
     BOT_PROMPT,
     SUCCESS,
+    DISCONNECT_SUCCESS,
     ERROR,
 }
+
+data class BridgeLoginEntry(
+    val id: String,
+    val label: String,
+)
 
 data class BridgeWizardState(
     val bridge: BridgeStatus,
@@ -50,7 +59,45 @@ data class BridgeWizardState(
     val qrImageBytes: ByteArray? = null,
     val botMessage: String? = null,
     val errorMessage: String? = null,
+    val logoutLogins: List<BridgeLoginEntry> = emptyList(),
 )
+
+private val BRIDGE_LOGIN_LINE_REGEX = Regex("""^\s*[*-]\s+`([^`]+)`(.*)$""")
+
+internal fun parseBridgeLogins(message: String): List<BridgeLoginEntry> {
+    return message.lines().mapNotNull { line ->
+        val match = BRIDGE_LOGIN_LINE_REGEX.find(line) ?: return@mapNotNull null
+        val id = match.groupValues[1].trim()
+        if (id.isEmpty()) return@mapNotNull null
+        val rawExtra = match.groupValues[2]
+            .replace("`", "")
+            .replace(Regex("""\s*-\s*CONNECTED\s*$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val cleanExtra = rawExtra.removePrefix("(").removeSuffix(")").trim()
+        val label = when {
+            cleanExtra.isEmpty() || cleanExtra == id -> id
+            else -> "$cleanExtra ($id)"
+        }
+        BridgeLoginEntry(id = id, label = label)
+    }
+}
+
+private val CANCEL_CMD_BACKTICK_REGEX = Regex("""`([^`]*\bcancel)`""", RegexOption.IGNORE_CASE)
+
+internal fun isOngoingLoginMessage(bodyLower: String): Boolean {
+    if (bodyLower.contains("cancelled") || bodyLower.contains("canceled")) return false
+    return bodyLower.contains("already have a login in progress") ||
+        bodyLower.contains("login already in progress") ||
+        bodyLower.contains("login in progress") ||
+        bodyLower.contains("ongoing login") ||
+        bodyLower.contains("already logging in")
+}
+
+internal fun extractCancelCommand(body: String): String {
+    return CANCEL_CMD_BACKTICK_REGEX.find(body)?.groupValues?.getOrNull(1)?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: "cancel"
+}
 
 class ConfluoViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -61,6 +108,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     val isLoggedIn: StateFlow<Boolean> = manager.isLoggedIn
     val currentUserId: StateFlow<String?> = manager.currentUserId
     val syncStatus: StateFlow<SyncStatus> = manager.syncStatus
+    val initialSyncState: StateFlow<InitialSyncState> = manager.initialSyncState
     val bridgeStatuses: StateFlow<List<BridgeStatus>> = manager.bridgeStatuses
     val recoveryState: StateFlow<String> = manager.recoveryState
     val verificationState: StateFlow<String> = manager.verificationState
@@ -182,6 +230,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             PushRegistrar.unregister(app)
             manager.logout()
         }
+    }
+
+    fun refreshContacts() {
+        manager.refreshContacts()
     }
 
     fun selectTab(tab: InboxTab) {
@@ -434,8 +486,26 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         _wizardState.value = BridgeWizardState(
             bridge = bridge,
             roomId = bridge.roomId,
-            step = WizardStep.CHOOSING_METHOD,
+            step = if (bridge.isConnected) WizardStep.MANAGE_CONNECTED else WizardStep.CHOOSING_METHOD,
         )
+    }
+
+    fun switchWizardToLink() {
+        val current = _wizardState.value ?: return
+        _wizardState.value = current.copy(
+            step = WizardStep.CHOOSING_METHOD,
+            errorMessage = null,
+        )
+    }
+
+    fun disconnectAiBot(bridge: BridgeStatus) {
+        val extra = bridge.roomId?.let { setOf(it) } ?: emptySet()
+        viewModelScope.launch {
+            manager.clearNetworkChats(bridge.network, extra)
+            if (_selectedNetwork.value == bridge.network) {
+                _selectedNetwork.value = null
+            }
+        }
     }
 
     fun runWizardCommand(command: String) {
@@ -558,7 +628,9 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         if (pendingRetryAfterCancel != null) {
             if (bodyLower.contains("cancelled") ||
                 bodyLower.contains("canceled") ||
-                bodyLower.contains("no login")
+                bodyLower.contains("no login") ||
+                bodyLower.contains("no ongoing") ||
+                bodyLower.contains("aborted")
             ) {
                 ignoredWizardBotMsgIds.add(latestBot.id)
                 sendPendingRetryAfterCancel()
@@ -569,17 +641,13 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         wizardTimeoutJob?.cancel()
         Log.d("ConfluoWizard", "Bot reply (${state.bridge.network}): kind=${latestBot.kind} body='${latestBot.body.take(120)}'")
 
-        val isLoginInProgress = !bodyLower.contains("cancelled") && !bodyLower.contains("canceled") && (
-            bodyLower.contains("already have a login in progress") ||
-                bodyLower.contains("login already in progress") ||
-                bodyLower.contains("login in progress")
-            )
-        if (isLoginInProgress) {
+        if (isOngoingLoginMessage(bodyLower)) {
             ignoredWizardBotMsgIds.add(latestBot.id)
             if (!retriedLoginAfterCancel && latestBot.id != handledLoginInProgressMsgId) {
                 val pendingCmd = lastWizardCommand
                 val timeline = wizardTimelineSession?.timeline
                 if (pendingCmd != null && pendingCmd.lowercase().startsWith("login") && timeline != null) {
+                    val cancelCmd = extractCancelCommand(latestBot.body)
                     retriedLoginAfterCancel = true
                     handledLoginInProgressMsgId = latestBot.id
                     pendingRetryAfterCancel = pendingCmd
@@ -589,8 +657,8 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                         errorMessage = null,
                     )
                     viewModelScope.launch {
-                        Log.d("ConfluoWizard", "Cancelling previous login in progress and retrying '$pendingCmd'")
-                        runCatching { manager.sendText(timeline, "cancel", null) }
+                        Log.d("ConfluoWizard", "Cancelling previous login ($cancelCmd) and retrying '$pendingCmd'")
+                        runCatching { manager.sendText(timeline, cancelCmd, null) }
                     }
                     autoCancelFallbackJob?.cancel()
                     autoCancelFallbackJob = viewModelScope.launch {
@@ -604,10 +672,63 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
+        val isLogoutCommand = lastWizardCommand?.lowercase()?.startsWith("logout") == true
+        val isLogoutConfirmed = bodyLower.contains("successfully logged out") ||
+            bodyLower.contains("you have been logged out") ||
+            bodyLower.contains("logout successful") ||
+            (isLogoutCommand && (
+                bodyLower.contains("logged out") ||
+                    bodyLower.contains("not logged in") ||
+                    bodyLower.contains("no logins") ||
+                    bodyLower.contains("no active logins") ||
+                    bodyLower.contains("don't have any logins") ||
+                    bodyLower.contains("have no logins") ||
+                    bodyLower.contains("deleted login") ||
+                    bodyLower.contains("removed login")
+                ))
+        if (isLogoutConfirmed) {
+            val network = state.bridge.network
+            viewModelScope.launch {
+                manager.markBridgeDisconnected(network, true)
+                manager.clearNetworkChats(network)
+                if (_selectedNetwork.value == network) {
+                    _selectedNetwork.value = null
+                }
+            }
+            _wizardState.value = state.copy(
+                step = WizardStep.DISCONNECT_SUCCESS,
+                botMessage = latestBot.body,
+                qrImageBytes = null,
+                logoutLogins = emptyList(),
+            )
+            return
+        }
+
+        if (isLogoutCommand && (bodyLower.contains("your logins:") || bodyLower.contains("logout <login id>"))) {
+            val logins = parseBridgeLogins(latestBot.body)
+            if (logins.isNotEmpty()) {
+                ignoredWizardBotMsgIds.add(latestBot.id)
+                if (logins.size == 1 && lastWizardCommand.equals("logout", ignoreCase = true)) {
+                    runWizardCommand("logout ${logins.first().id}")
+                } else {
+                    _wizardState.value = state.copy(
+                        step = WizardStep.SELECT_LOGOUT_LOGIN,
+                        logoutLogins = logins,
+                        botMessage = latestBot.body,
+                        qrImageBytes = null,
+                    )
+                }
+                return
+            }
+        }
+
         if (bodyLower.contains("successfully logged in") ||
             bodyLower.contains("logged in as") ||
             bodyLower.contains("already logged in")
         ) {
+            viewModelScope.launch {
+                manager.markBridgeDisconnected(state.bridge.network, false)
+            }
             _wizardState.value = state.copy(
                 step = WizardStep.SUCCESS,
                 botMessage = latestBot.body,
