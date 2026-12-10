@@ -6,6 +6,7 @@ import asyncio
 import hmac
 import logging
 import os
+import signal
 import time
 from pathlib import Path
 from typing import Any
@@ -890,9 +891,17 @@ async def main() -> None:
     await site.start()
     log.info("custom-bridge listening on %s:%s for domain %s", listen_host, listen_port, domain)
 
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except NotImplementedError:
+            pass
+
     poll_task = asyncio.create_task(_poll_loop(bridge, poll_interval))
     try:
-        await asyncio.Event().wait()
+        await stop.wait()
     finally:
         poll_task.cancel()
         await bridge.shutdown()
