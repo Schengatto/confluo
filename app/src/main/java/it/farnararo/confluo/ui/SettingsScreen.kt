@@ -1,5 +1,8 @@
 package it.farnararo.confluo.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -16,8 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -30,6 +35,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -39,9 +45,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import it.farnararo.confluo.BuildConfig
 import it.farnararo.confluo.data.AppLockSettings
 import it.farnararo.confluo.data.AppLockTimeout
 import it.farnararo.confluo.data.PushSettings
@@ -55,6 +63,54 @@ import it.farnararo.confluo.ui.theme.ConfluoSurface
 import it.farnararo.confluo.ui.theme.ConfluoSurfaceElevated
 import it.farnararo.confluo.ui.theme.ConfluoTextPrimary
 import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
+import java.net.URLEncoder
+
+internal enum class FeedbackCategory(
+    val labelIt: String,
+    val githubLabel: String,
+    val titlePrefix: String,
+    val defaultTitle: String,
+) {
+    BUG("Bug / Problema", "bug", "[Bug] ", "Segnalazione da Confluo"),
+    IDEA("Idea / Proposta", "enhancement", "[Idea] ", "Suggerimento per Confluo"),
+}
+
+internal fun buildFeedbackBody(
+    description: String,
+    includeDeviceInfo: Boolean,
+    appVersion: String = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+    androidInfo: String = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+    deviceInfo: String = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+): String {
+    val cleanDesc = description.trim()
+    val sb = StringBuilder()
+    if (cleanDesc.isNotEmpty()) {
+        sb.append(cleanDesc)
+    } else {
+        sb.append("<!-- Descrivi qui il problema o il suggerimento -->")
+    }
+    if (includeDeviceInfo) {
+        sb.append("\n\n---\n")
+        sb.append("- **App**: Confluo ").append(appVersion).append('\n')
+        sb.append("- **OS**: ").append(androidInfo).append('\n')
+        sb.append("- **Dispositivo**: ").append(deviceInfo)
+    }
+    return sb.toString()
+}
+
+internal fun buildGitHubIssueUrl(
+    category: FeedbackCategory,
+    title: String,
+    body: String,
+    repoUrl: String = "https://github.com/baldarn/confluo",
+): String {
+    val cleanTitle = title.trim().ifEmpty { category.defaultTitle }
+    val fullTitle = if (cleanTitle.startsWith("[")) cleanTitle else "${category.titlePrefix}$cleanTitle"
+    val encTitle = URLEncoder.encode(fullTitle, "UTF-8")
+    val encBody = URLEncoder.encode(body, "UTF-8")
+    val encLabel = URLEncoder.encode(category.githubLabel, "UTF-8")
+    return "$repoUrl/issues/new?title=$encTitle&body=$encBody&labels=$encLabel"
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -366,6 +422,40 @@ fun SettingsScreen(
                 }
             }
 
+            var showFeedbackDialog by remember { mutableStateOf(false) }
+            Surface(
+                color = ConfluoSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Feedback e segnalazioni", color = ConfluoTextPrimary, fontSize = 15.sp)
+                        Text(
+                            "Segnala un problema o proponi un'idea su GitHub",
+                            color = ConfluoTextSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    TextButton(onClick = { showFeedbackDialog = true }) {
+                        Text(
+                            text = "Scrivi",
+                            color = ConfluoPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
+            if (showFeedbackDialog) {
+                FeedbackDialog(onDismiss = { showFeedbackDialog = false })
+            }
+
             androidx.compose.material3.TextButton(
                 onClick = { showAdvanced = !showAdvanced },
                 modifier = Modifier.align(Alignment.Start),
@@ -564,4 +654,114 @@ fun SettingsScreen(
             }
         }
     }
+}
+
+@Composable
+private fun FeedbackDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var category by remember { mutableStateOf(FeedbackCategory.BUG) }
+    var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var includeDeviceInfo by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ConfluoSurfaceElevated,
+        title = {
+            Text(
+                text = "Feedback e segnalazioni",
+                color = ConfluoTextPrimary,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FeedbackCategory.entries.forEach { cat ->
+                        FilterChip(
+                            selected = category == cat,
+                            onClick = { category = cat },
+                            label = { Text(cat.labelIt, fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = ConfluoPrimary.copy(alpha = 0.22f),
+                                selectedLabelColor = ConfluoPrimary,
+                            ),
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Titolo breve") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Descrivi il problema o l'idea") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Checkbox(
+                        checked = includeDeviceInfo,
+                        onCheckedChange = { includeDeviceInfo = it },
+                    )
+                    Text(
+                        text = "Includi versione app e modello Android",
+                        color = ConfluoTextSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        val body = buildFeedbackBody(description, includeDeviceInfo)
+                        val subject = title.trim().ifEmpty { category.defaultTitle }
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "${category.titlePrefix}$subject")
+                            putExtra(Intent.EXTRA_TEXT, body)
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(shareIntent, "Invia feedback"))
+                        }
+                        onDismiss()
+                    },
+                    modifier = Modifier.align(Alignment.End),
+                ) {
+                    Text(
+                        text = "Non hai GitHub? Condividi testo",
+                        color = ConfluoTextSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val body = buildFeedbackBody(description, includeDeviceInfo)
+                    val url = buildGitHubIssueUrl(category, title, body)
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text("Apri issue su GitHub")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Annulla", color = ConfluoTextSecondary)
+            }
+        },
+    )
 }
