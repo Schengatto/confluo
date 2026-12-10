@@ -276,7 +276,7 @@ The `ai-bot` service runs `@claudebot`, `@chatgptbot`, `@grokbot`, and `@musebot
 
 ## 7b. Marketplace Bridges (`--profile custom`, Optional)
 
-The `custom-bridge` service is a Matrix Application Service for Subito.it (`@subitobot`), Vinted (`@vintedbot`) and eBay (`@ebaybot`) and Email (`@emailbot`). See [`custom-bridge/README.md`](custom-bridge/README.md).
+The `custom-bridge` service is a Matrix Application Service for Subito.it (`@subitobot`), Vinted (`@vintedbot`), eBay (`@ebaybot`) and Email (`@emailbot`). See [`custom-bridge/README.md`](custom-bridge/README.md).
 
 1. Prepare the data directory and registration (random tokens):
    ```bash
