@@ -206,6 +206,14 @@ enum class BridgeNetwork(
         botLocalpartPrefixes = listOf("airbnbbot"),
         userIdMarkers = listOf("@airbnb_", "airbnbbot", "airbnb"),
     ),
+    WALLAPOP(
+        displayName = "Wallapop",
+        shortLabel = "WP",
+        badgeColor = Color(0xFF13C1AC),
+        category = BridgeCategory.MARKETPLACE,
+        botLocalpartPrefixes = listOf("wallapopbot"),
+        userIdMarkers = listOf("@wallapop_", "wallapopbot", "wallapop"),
+    ),
     CLAUDE(
         displayName = "Claude Duet",
         shortLabel = "CL",

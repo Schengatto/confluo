@@ -156,4 +156,51 @@ class WebViewHostPolicyTest {
         assertTrue(hasAirbnbSessionCookie("_aat=$userJwt"))
         assertFalse(hasAirbnbSessionCookie("bev=abc; everest_cookie=xyz"))
     }
+
+    @Test
+    fun wallapopNavigationAndPathsWorkCorrectly() {
+        assertTrue(isWallapopHost("it.wallapop.com"))
+        assertTrue(isWallapopHost("es.wallapop.com"))
+        assertTrue(isWallapopHost("iam.wallapop.com"))
+        assertTrue(isWallapopHost("wallapop.com"))
+        assertFalse(isWallapopHost("wallapop.evil.com"))
+        assertFalse(isWallapopHost("it.wallapop.com.evil.com"))
+        assertFalse(isWallapopHost("notwallapop.com"))
+        assertFalse(isWallapopHost(null))
+
+        assertTrue(isWallapopWebHost("it.wallapop.com"))
+        assertTrue(isWallapopWebHost("es.wallapop.com"))
+        assertTrue(isWallapopWebHost("www.wallapop.com"))
+        assertFalse(isWallapopWebHost("iam.wallapop.com"))
+        assertFalse(isWallapopWebHost("auth.wallapop.com"))
+
+        assertTrue(isAllowedWallapopNavigationHost("it.wallapop.com"))
+        assertTrue(isAllowedWallapopNavigationHost("iam.wallapop.com"))
+        assertTrue(isAllowedWallapopNavigationHost("accounts.google.com"))
+        assertTrue(isAllowedWallapopNavigationHost("appleid.apple.com"))
+        assertTrue(isAllowedWallapopNavigationHost("challenges.cloudflare.com"))
+        assertFalse(isAllowedWallapopNavigationHost("evil.example"))
+
+        assertTrue(isWallapopAuthPath("/login"))
+        assertTrue(isWallapopAuthPath("/auth/callback"))
+        assertTrue(isWallapopAuthPath("/welcome"))
+        assertFalse(isWallapopAuthPath("/app/chat"))
+        assertFalse(isWallapopAuthPath("/app/catalog/published"))
+    }
+
+    @Test
+    fun extractWallapopAccessTokenUserIdAndSessionCookieDetection() {
+        val userJwt = fakeJwt("""{"hashed_sub":"me_hash_999","scope":"user"}""")
+        assertEquals(
+            "me_hash_999",
+            extractWallapopAccessTokenUserId("device_id=d1; accessToken=$userJwt"),
+        )
+
+        val anonJwt = fakeJwt("""{"hashed_sub":"me_hash_999","scope":"anonymous"}""")
+        assertNull(extractWallapopAccessTokenUserId("accessToken=$anonJwt"))
+        assertNull(extractWallapopAccessTokenUserId("device_id=d1"))
+
+        assertTrue(hasWallapopSessionCookie("__Secure-next-auth.session-token=sess123; device_id=d1"))
+        assertFalse(hasWallapopSessionCookie("device_id=d1"))
+    }
 }

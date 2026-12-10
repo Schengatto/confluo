@@ -188,8 +188,10 @@ class ContactNameResolverTest {
     fun recognizesOwnCustomBridgeGhostFromTuDisplayName() {
         assertTrue(isOwnCustomBridgeGhost("@vinted_3223688880:matrix.farnararo.it", "Tu", "matrix.farnararo.it"))
         assertTrue(isOwnCustomBridgeGhost("@airbnb_777:matrix.farnararo.it", "Tu", "matrix.farnararo.it"))
+        assertTrue(isOwnCustomBridgeGhost("@wallapop_me_hash_999:matrix.farnararo.it", "Tu", "matrix.farnararo.it"))
         assertFalse(isOwnCustomBridgeGhost("@vinted_182946971:matrix.farnararo.it", "ctorresl", "matrix.farnararo.it"))
         assertFalse(isOwnCustomBridgeGhost("@airbnb_888:matrix.farnararo.it", "Elena Rossi", "matrix.farnararo.it"))
+        assertFalse(isOwnCustomBridgeGhost("@wallapop_peer_555:matrix.farnararo.it", "Marco", "matrix.farnararo.it"))
         assertFalse(isOwnCustomBridgeGhost("@whatsapp_123:matrix.farnararo.it", "Tu", "matrix.farnararo.it"))
     }
 

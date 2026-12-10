@@ -82,6 +82,10 @@ class BridgeNetworkDetectorTest {
             BridgeNetworkDetector.detectNetwork("Elena Rossi — Appartamento vista mare", null, null, listOf("@airbnb_888:example.org")),
         )
         assertEquals(
+            BridgeNetwork.WALLAPOP,
+            BridgeNetworkDetector.detectNetwork("Marco — Nintendo Switch OLED", null, null, listOf("@wallapop_peer_555:example.org")),
+        )
+        assertEquals(
             BridgeNetwork.CLAUDE,
             BridgeNetworkDetector.detectNetwork("Claude", null, null, listOf("@claudebot:example.org")),
         )
@@ -160,6 +164,18 @@ class BridgeNetworkDetectorTest {
             BridgeNetworkDetector.isBridgeBotRoom(
                 displayName = "Elena Rossi — Appartamento vista mare",
                 memberUserIds = listOf("@alice:example.org", "@airbnb_888:example.org"),
+            ),
+        )
+        assertTrue(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "Wallapop",
+                memberUserIds = listOf("@alice:example.org", "@wallapopbot:example.org"),
+            ),
+        )
+        assertFalse(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "Marco — Nintendo Switch OLED",
+                memberUserIds = listOf("@alice:example.org", "@wallapop_peer_555:example.org"),
             ),
         )
         assertTrue(

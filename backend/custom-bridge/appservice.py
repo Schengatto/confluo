@@ -27,6 +27,7 @@ from connectors.airbnb import AirbnbConnector
 from connectors.ebay import EbayConnector
 from connectors.subito import SubitoConnector
 from connectors.vinted import VintedConnector
+from connectors.wallapop import WallapopConnector
 from matrix_api import MatrixAppserviceClient
 from store import BridgeStore
 
@@ -873,6 +874,7 @@ async def main() -> None:
         VintedConnector(),
         EbayConnector(),
         AirbnbConnector(),
+        WallapopConnector(),
     ]
 
     bridge = AppserviceBridge(

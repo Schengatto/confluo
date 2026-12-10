@@ -16,6 +16,20 @@ private val EBAY_DOMAINS = listOf(
 /** Subito.it own domains. */
 private val SUBITO_DOMAINS = listOf("subito.it")
 
+/** Wallapop own domains (country subdomains live under wallapop.com, plus iam/auth). */
+private val WALLAPOP_DOMAINS = listOf("wallapop.com")
+
+/** Wallapop web hosts eligible for session capture (excludes iam./auth. subdomains). */
+private val WALLAPOP_WEB_HOSTS = setOf(
+    "wallapop.com",
+    "www.wallapop.com",
+    "it.wallapop.com",
+    "es.wallapop.com",
+    "fr.wallapop.com",
+    "pt.wallapop.com",
+    "uk.wallapop.com",
+)
+
 /** Vinted marketplaces' registrable domains (vinted.<tld>). */
 private val VINTED_DOMAINS = listOf(
     "vinted.it", "vinted.fr", "vinted.de", "vinted.es", "vinted.co.uk", "vinted.com",
@@ -69,6 +83,29 @@ internal fun isSubitoHost(host: String?): Boolean = SUBITO_DOMAINS.any { hostMat
 internal fun isVintedHost(host: String?): Boolean = VINTED_DOMAINS.any { hostMatchesDomain(host, it) }
 
 internal fun isAirbnbHost(host: String?): Boolean = AIRBNB_DOMAINS.any { hostMatchesDomain(host, it) }
+
+internal fun isWallapopHost(host: String?): Boolean = WALLAPOP_DOMAINS.any { hostMatchesDomain(host, it) }
+
+internal fun isWallapopWebHost(host: String?): Boolean {
+    val h = host?.lowercase()?.trimEnd('.') ?: return false
+    return h in WALLAPOP_WEB_HOSTS
+}
+
+/** Main-frame navigations allowed inside the Wallapop login WebView. */
+internal fun isAllowedWallapopNavigationHost(host: String?): Boolean =
+    isWallapopHost(host) || MARKETPLACE_SSO_DOMAINS.any { hostMatchesDomain(host, it) }
+
+/** True for Wallapop sign-in, OAuth, or onboarding paths where cookies must not be captured. */
+internal fun isWallapopAuthPath(path: String?): Boolean {
+    val lower = path?.lowercase().orEmpty()
+    return lower.contains("/login") ||
+        lower.contains("/signup") ||
+        lower.contains("/register") ||
+        lower.contains("/auth") ||
+        lower.contains("/signin") ||
+        lower.contains("/oauth") ||
+        lower.contains("/welcome")
+}
 
 /** Main-frame navigations allowed inside the Subito login WebView. */
 internal fun isAllowedSubitoNavigationHost(host: String?): Boolean =

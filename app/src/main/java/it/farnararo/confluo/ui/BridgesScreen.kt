@@ -81,6 +81,7 @@ import it.farnararo.confluo.ui.components.AirbnbWebViewDialog
 import it.farnararo.confluo.ui.components.EbayWebViewDialog
 import it.farnararo.confluo.ui.components.SubitoWebViewDialog
 import it.farnararo.confluo.ui.components.VintedWebViewDialog
+import it.farnararo.confluo.ui.components.WallapopWebViewDialog
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoError
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
@@ -1110,6 +1111,25 @@ private fun BridgeWizardDialog(
                                         onSendCommand("login $json")
                                     },
                                     onDismiss = { showAirbnbWebView = false },
+                                )
+                            }
+                        } else if (isCookiePrompt && network == BridgeNetwork.WALLAPOP) {
+                            var showWallapopWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
+                            Button(
+                                onClick = { showWallapopWebView = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Apri browser Wallapop")
+                            }
+                            if (showWallapopWebView) {
+                                WallapopWebViewDialog(
+                                    onCapturedJson = { json ->
+                                        showWallapopWebView = false
+                                        onSendCommand("login $json")
+                                    },
+                                    onDismiss = { showWallapopWebView = false },
                                 )
                             }
                         } else if (isCookiePrompt) {

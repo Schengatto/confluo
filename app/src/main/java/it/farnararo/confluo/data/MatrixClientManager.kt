@@ -131,6 +131,7 @@ private val CUSTOM_BRIDGE_SELF_GHOST_NETWORKS = setOf(
     BridgeNetwork.VINTED,
     BridgeNetwork.EBAY,
     BridgeNetwork.AIRBNB,
+    BridgeNetwork.WALLAPOP,
 )
 
 internal fun isOwnCustomBridgeGhost(
@@ -1552,6 +1553,7 @@ class MatrixClientManager(
         BridgeNetwork.VINTED,
         BridgeNetwork.EBAY,
         BridgeNetwork.AIRBNB,
+        BridgeNetwork.WALLAPOP,
         BridgeNetwork.MUSE,
     )
 
