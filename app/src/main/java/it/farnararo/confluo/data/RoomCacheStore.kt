@@ -25,6 +25,7 @@ private data class CachedRoomSummary(
     val isBridgeBotRoom: Boolean,
     val memberUserIds: List<String> = emptyList(),
     val joinedMembersCount: Int = 2,
+    val isWhatsAppStatus: Boolean = false,
 ) {
     fun toSummary(): ChatRoomSummary {
         val resolvedNetwork = BridgeNetwork.entries.firstOrNull { it.name == network }
@@ -45,6 +46,7 @@ private data class CachedRoomSummary(
             isBridgeBotRoom = isBridgeBotRoom,
             memberUserIds = memberUserIds,
             joinedMembersCount = joinedMembersCount,
+            isWhatsAppStatus = isWhatsAppStatus,
         )
     }
 
@@ -65,6 +67,7 @@ private data class CachedRoomSummary(
             isBridgeBotRoom = summary.isBridgeBotRoom,
             memberUserIds = summary.memberUserIds,
             joinedMembersCount = summary.joinedMembersCount,
+            isWhatsAppStatus = summary.isWhatsAppStatus,
         )
     }
 }

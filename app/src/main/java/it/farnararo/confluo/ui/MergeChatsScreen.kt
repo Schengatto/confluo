@@ -86,7 +86,7 @@ fun MergeChatsScreen(
     }
 
     val candidateRooms = remember(allRooms) {
-        allRooms.filter { !it.isBridgeBotRoom }
+        allRooms.filter { it.isConversation }
             .sortedByDescending { it.lastTimestampMs }
     }
     var search by remember { mutableStateOf("") }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -357,7 +359,7 @@ fun InboxScreen(
                         }
                     } else {
                         InboxEmptyState(
-                            hasAnyChats = allRooms.any { !it.isBridgeBotRoom },
+                            hasAnyChats = allRooms.any { it.isConversation },
                             selectedTab = selectedTab,
                             selectedNetwork = selectedNetwork,
                             searchQuery = searchQuery,
@@ -368,10 +370,32 @@ fun InboxScreen(
                     }
                 }
             } else {
+                val statusRoom = allRooms.firstOrNull { it.isWhatsAppStatus }
+                val showStatusEntry = statusRoom != null &&
+                    selectedTab == InboxTab.INBOX &&
+                    searchQuery.isBlank() &&
+                    (selectedNetwork == null || selectedNetwork == BridgeNetwork.WHATSAPP)
+                val listState = rememberLazyListState()
+                // La voce delle storie compare dopo che la lista è già disegnata: LazyColumn resterebbe
+                // ancorata alla prima chat e la nasconderebbe sopra il bordo. Se eravamo in cima, ci restiamo.
+                LaunchedEffect(showStatusEntry) {
+                    if (showStatusEntry && listState.firstVisibleItemIndex <= 1) {
+                        listState.scrollToItem(0)
+                    }
+                }
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 84.dp, top = 4.dp),
                 ) {
+                    if (showStatusEntry && statusRoom != null) {
+                        item(key = "whatsapp_status_entry") {
+                            WhatsAppStatusEntry(
+                                room = statusRoom,
+                                onClick = { onOpenRoom(statusRoom.id) },
+                            )
+                        }
+                    }
                     items(rooms, key = { it.id }) { room ->
                         RoomRow(
                             room = room,
@@ -383,7 +407,7 @@ fun InboxScreen(
                                 onToggleUnread(room.id, room.unreadCount > 0 || room.isMarkedUnread)
                             },
                             onRemindMe = { reminderRoom = room },
-                            onStartMerge = if (!room.isMerged && !room.isBridgeBotRoom) {
+                            onStartMerge = if (!room.isMerged && room.isConversation) {
                                 { onOpenMergeScreen(room.id) }
                             } else {
                                 null
@@ -879,7 +903,7 @@ private fun NetworkFilterRow(
     selectedNetwork: BridgeNetwork?,
     onSelectNetwork: (BridgeNetwork?) -> Unit,
 ) {
-    val nonBotRooms = remember(allRooms) { allRooms.filter { !it.isBridgeBotRoom && !it.isLowPriority } }
+    val nonBotRooms = remember(allRooms) { allRooms.filter { it.isConversation && !it.isLowPriority } }
     val activeNetworks = remember(nonBotRooms) {
         val present = nonBotRooms.map { it.network }.toSet()
         BridgeNetwork.entries.filter { it in present }
@@ -1278,4 +1302,61 @@ private fun formatTimestamp(tsMs: Long): String {
     } else {
         SimpleDateFormat("dd/MM", Locale.getDefault()).format(Date(tsMs))
     }
+}
+
+
+/** Voce fissa in cima all'inbox che apre la stanza delle storie WhatsApp, tenuta fuori dalla lista chat. */
+@Composable
+private fun WhatsAppStatusEntry(
+    room: ChatRoomSummary,
+    onClick: () -> Unit,
+) {
+    val hasNew = room.unreadCount > 0 || room.isMarkedUnread
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(BridgeNetwork.WHATSAPP.badgeColor.copy(alpha = 0.18f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "WA",
+                color = BridgeNetwork.WHATSAPP.badgeColor,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Storie WhatsApp",
+                color = ConfluoTextPrimary,
+                fontWeight = if (hasNew) FontWeight.Bold else FontWeight.SemiBold,
+                fontSize = 16.sp,
+            )
+            Text(
+                text = if (hasNew) "Nuovi aggiornamenti di stato" else "Aggiornamenti di stato dei tuoi contatti",
+                color = ConfluoTextSecondary,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (hasNew) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(BridgeNetwork.WHATSAPP.badgeColor),
+            )
+        }
+    }
+    HorizontalDivider(color = ConfluoDivider)
 }

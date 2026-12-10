@@ -246,6 +246,8 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     ) { rooms, tab, network, query, showBots ->
         rooms.filter { room ->
             val matchesBot = showBots || !room.isBridgeBotRoom
+            // Le storie WhatsApp hanno una voce dedicata in cima all'inbox.
+            val isNotStatus = !room.isWhatsAppStatus
             val matchesTab = when (tab) {
                 InboxTab.INBOX -> !room.isLowPriority
                 InboxTab.UNREAD -> !room.isLowPriority && (room.unreadCount > 0 || room.isMarkedUnread)
@@ -257,7 +259,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             val matchesQuery = query.isBlank() ||
                 room.displayName.contains(query, ignoreCase = true) ||
                 room.lastMessage.contains(query, ignoreCase = true)
-            matchesBot && matchesTab && matchesNetwork && matchesQuery
+            isNotStatus && matchesBot && matchesTab && matchesNetwork && matchesQuery
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 

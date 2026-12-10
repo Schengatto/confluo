@@ -14,7 +14,7 @@ internal fun effectiveUnread(room: ChatRoomSummary): Int =
 
 /** Stanze che meritano una notifica: niente bot dei bridge, niente archiviate, solo non lette. */
 internal fun unreadRoomsForNotification(rooms: List<ChatRoomSummary>): List<ChatRoomSummary> =
-    rooms.filter { !it.isBridgeBotRoom && !it.isLowPriority && effectiveUnread(it) > 0 }
+    rooms.filter { it.isConversation && !it.isLowPriority && effectiveUnread(it) > 0 }
 
 internal fun latestActiveRoom(unreadRooms: List<ChatRoomSummary>): ChatRoomSummary =
     unreadRooms.maxBy { it.lastTimestampMs }
