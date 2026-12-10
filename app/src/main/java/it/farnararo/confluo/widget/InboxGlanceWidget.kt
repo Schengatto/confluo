@@ -3,6 +3,8 @@ package it.farnararo.confluo.widget
 import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -30,6 +32,8 @@ import androidx.glance.text.TextStyle
 import it.farnararo.confluo.ConfluoApp
 import it.farnararo.confluo.MainActivity
 import it.farnararo.confluo.push.NotificationHelper
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -38,8 +42,12 @@ class InboxGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val app = context.applicationContext as? ConfluoApp
-        val snapshot = app?.sessionStore?.loadWidgetSnapshot() ?: WidgetSnapshot()
+        val initial = app?.sessionStore?.loadWidgetSnapshot() ?: WidgetSnapshot()
+        val snapshots: Flow<WidgetSnapshot> = app?.sessionStore?.widgetSnapshotFlow ?: flowOf(initial)
         provideContent {
+            // Letto dentro la composizione: finché la sessione Glance è viva il widget segue
+            // ogni nuovo snapshot salvato, invece di restare fermo al valore letto all'avvio.
+            val snapshot by snapshots.collectAsState(initial = initial)
             GlanceTheme {
                 WidgetContent(context = context, snapshot = snapshot)
             }

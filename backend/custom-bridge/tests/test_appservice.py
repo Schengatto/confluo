@@ -173,6 +173,8 @@ def test_bot_invite_login_and_inbound_outbound_bridging(bridge_env):
             ]
         )
 
+        # La prima sync dopo il login gira in background.
+        await bridge.drain_background()
         bridged_room = store.get_matrix_room("subito", "messaging:subito-thread-1")
         assert bridged_room == "!room1:example.com"
 
@@ -300,6 +302,7 @@ def test_logout_cancels_in_progress_sync_and_replies_successfully_logged_out(bri
         )
         allow_sync_finish.set()
         await login_task
+        await bridge.drain_background()
 
         assert not store.get_session("subito")
         sent_texts = [

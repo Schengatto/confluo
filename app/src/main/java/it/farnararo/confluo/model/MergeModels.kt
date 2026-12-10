@@ -517,7 +517,19 @@ fun applyAutoMerge(
     )
 }
 
-fun extractAutoMergeKeysForRooms(rooms: List<ChatRoomSummary>): List<String> = buildList {
+fun extractAutoMergeKeysForRooms(
+    rooms: List<ChatRoomSummary>,
+    deviceContacts: List<DeviceContact> = emptyList(),
+): List<String> = buildList {
+    if (deviceContacts.isNotEmpty() && rooms.isNotEmpty()) {
+        val contactIndex = buildDeviceContactIndex(deviceContacts)
+        val contactKeys = rooms.map { room ->
+            autoMergeKeysForRoom(room, contactIndex).firstOrNull { it.startsWith("contact:") }
+        }
+        // Solo se tutte le room puntano allo stesso contatto di rubrica.
+        val distinctContacts = contactKeys.distinct()
+        if (distinctContacts.size == 1 && distinctContacts.first() != null) add(distinctContacts.first()!!)
+    }
     val phoneKeys = rooms.mapNotNull { extractNormalizedPhoneKey(it) }.distinct()
     if (phoneKeys.size == 1) add("phone:${phoneKeys.first()}")
     val nameKeys = rooms.mapNotNull { extractFullNameKey(it.displayName) }.distinct()
@@ -540,6 +552,120 @@ fun isInvalidSingleWordHandleGroup(
 
 private fun isDirectMergeCandidate(room: ChatRoomSummary): Boolean {
     return !room.isMerged &&
-        !room.isBridgeBotRoom &&
+        room.isConversation &&
         room.isDirect
+}
+
+/** Tutte le chiavi di auto-merge (`contact:`, `phone:`, `name:`, `handle:`) che collegano una singola room. */
+private fun autoMergeKeysForRoom(room: ChatRoomSummary, contactIndex: DeviceContactIndex): Set<String> {
+    val phone = extractNormalizedPhoneKey(room)
+    val name = extractFullNameKey(room.displayName)
+    val handle = extractHandleKey(room.displayName)
+    val contactId = resolveDeviceContactId(phone, name, handle, extractNameTokens(room.displayName).toSet(), contactIndex)
+    return buildSet {
+        contactId?.let { add("contact:$it") }
+        phone?.let { add("phone:$it") }
+        name?.let { add("name:$it") }
+        handle?.let { add("handle:$it") }
+    }
+}
+
+/**
+ * Applica la modifica manuale di un gruppo unito:
+ * - le room aggiunte vengono tolte dagli altri gruppi (una room sta in un solo gruppo; i gruppi
+ *   rimasti con meno di 2 room vengono sciolti);
+ * - per le room rimosse si escludono le chiavi di auto-merge che le ricollegherebbero al gruppo,
+ *   così l'auto-merge non le riaggiunge;
+ * - il gruppo diventa manuale (`isAutoMerged = false`) e non viene più ripulito dall'auto-merge.
+ * Con meno di 2 room equivale a [unmergeGroupInPayload]. Restituisce null se il gruppo non esiste.
+ */
+fun updateGroupInPayload(
+    payload: MergedChatsPayload,
+    groupId: String,
+    customName: String,
+    defaultRoomId: String?,
+    roomIds: List<String>,
+    roomsById: Map<String, ChatRoomSummary>,
+    nowMs: Long,
+    deviceContacts: List<DeviceContact> = emptyList(),
+): MergedChatsPayload? {
+    val target = payload.groups.firstOrNull { it.id == groupId } ?: return null
+    val distinctIds = roomIds.distinct().filter { it.isNotBlank() }
+    if (distinctIds.size < 2) {
+        return unmergeGroupInPayload(payload, groupId, roomsById, nowMs, deviceContacts)
+    }
+    val contactIndex = buildDeviceContactIndex(deviceContacts)
+    val removedRooms = target.roomIds.filterNot { it in distinctIds }.mapNotNull { roomsById[it] }
+    val remainingKeys = distinctIds
+        .mapNotNull { roomsById[it] }
+        .flatMap { autoMergeKeysForRoom(it, contactIndex) }
+        .toSet()
+    val newExclusions = removedRooms
+        .flatMap { autoMergeKeysForRoom(it, contactIndex) }
+        .filter { it in remainingKeys }
+    val updatedGroups = payload.groups.mapNotNull { g ->
+        if (g.id == groupId) {
+            g.copy(
+                customName = customName.trim(),
+                roomIds = distinctIds,
+                defaultRoomId = defaultRoomId?.takeIf { it in distinctIds } ?: distinctIds.first(),
+                updatedAtMs = nowMs,
+                isAutoMerged = false,
+            )
+        } else {
+            val filtered = g.roomIds.filterNot { it in distinctIds }
+            when {
+                filtered.size == g.roomIds.size -> g
+                filtered.size >= 2 -> g.copy(
+                    roomIds = filtered,
+                    defaultRoomId = g.defaultRoomId?.takeIf { it in filtered } ?: filtered.first(),
+                    updatedAtMs = nowMs,
+                )
+                else -> null
+            }
+        }
+    }
+    return payload.copy(
+        groups = updatedGroups,
+        excludedAutoMergeKeys = (payload.excludedAutoMergeKeys + newExclusions).distinct(),
+        updatedAtMs = nowMs,
+    )
+}
+
+/**
+ * Scioglie un gruppo ed esclude dall'auto-merge le chiavi che lo ricreerebbero
+ * (chiave del gruppo, telefono/nome/handle comuni e contatto di rubrica comune).
+ * Restituisce null se il gruppo non esiste.
+ */
+fun unmergeGroupInPayload(
+    payload: MergedChatsPayload,
+    groupId: String,
+    roomsById: Map<String, ChatRoomSummary>,
+    nowMs: Long,
+    deviceContacts: List<DeviceContact> = emptyList(),
+): MergedChatsPayload? {
+    val targetGroup = payload.groups.firstOrNull { it.id == groupId } ?: return null
+    val memberRooms = targetGroup.roomIds.mapNotNull { roomsById[it] }
+    val keysToExclude = buildList {
+        targetGroup.autoMergeKey?.let { add(it) }
+        addAll(extractAutoMergeKeysForRooms(memberRooms, deviceContacts))
+    }
+    return payload.copy(
+        groups = payload.groups.filterNot { it.id == groupId },
+        excludedAutoMergeKeys = (payload.excludedAutoMergeKeys + keysToExclude).distinct(),
+        updatedAtMs = nowMs,
+    )
+}
+
+enum class MergedPayloadSource { REMOTE, LOCAL, NONE }
+
+/**
+ * Sceglie tra payload locale e remoto (account data) quello più recente.
+ * [local] va passato null se in locale non è mai stato salvato nulla.
+ * A parità di timestamp vince il remoto.
+ */
+fun pickNewerMergedPayload(local: MergedChatsPayload?, remote: MergedChatsPayload?): MergedPayloadSource = when {
+    remote != null && (local == null || remote.updatedAtMs >= local.updatedAtMs) -> MergedPayloadSource.REMOTE
+    local != null -> MergedPayloadSource.LOCAL
+    else -> MergedPayloadSource.NONE
 }

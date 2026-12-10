@@ -212,6 +212,7 @@ class SessionStore(private val context: Context) {
             prefs.remove(KEY_SCHEDULED_MESSAGES_JSON)
             prefs.remove(KEY_REMINDERS_JSON)
             prefs.remove(KEY_WIDGET_SNAPSHOT_JSON)
+            prefs.remove(KEY_LAST_NOTIFIED_EVENT)
         }
     }
 
@@ -377,6 +378,13 @@ class SessionStore(private val context: Context) {
                 )
             }
         }
+    }
+
+    val widgetSnapshotFlow: Flow<WidgetSnapshot> = context.dataStore.data.map { prefs ->
+        val raw = prefs[KEY_WIDGET_SNAPSHOT_JSON] ?: return@map WidgetSnapshot()
+        runCatching {
+            jsonCodec.decodeFromString(WidgetSnapshot.serializer(), raw)
+        }.getOrDefault(WidgetSnapshot())
     }
 
     suspend fun loadWidgetSnapshot(): WidgetSnapshot {

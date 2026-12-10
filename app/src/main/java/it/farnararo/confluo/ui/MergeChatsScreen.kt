@@ -74,7 +74,11 @@ fun MergeChatsScreen(
     onBack: () -> Unit,
     onAcceptSuggestion: (MergeSuggestion) -> Unit,
     onDismissSuggestion: (String) -> Unit,
-    onMergeManual: (roomIds: List<String>, defaultRoomId: String?) -> Unit,
+    /**
+     * [existingGroupId] is set when one of the selected entries is already a merged chat: the
+     * caller should extend that group (keeping its id and name) instead of creating a new one.
+     */
+    onMergeManual: (roomIds: List<String>, defaultRoomId: String?, existingGroupId: String?) -> Unit,
     onLoadAvatar: suspend (String) -> ByteArray? = { null },
 ) {
     var selectedTabIndex by remember(initialRoomId) {
@@ -82,7 +86,7 @@ fun MergeChatsScreen(
     }
 
     val candidateRooms = remember(allRooms) {
-        allRooms.filter { !it.isBridgeBotRoom }
+        allRooms.filter { it.isConversation }
             .sortedByDescending { it.lastTimestampMs }
     }
     var search by remember { mutableStateOf("") }
@@ -171,7 +175,11 @@ fun MergeChatsScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         Button(
                             onClick = {
-                                onMergeManual(expandedSelectedRooms.map { it.id }, effectiveDefaultId)
+                                onMergeManual(
+                                    expandedSelectedRooms.map { it.id },
+                                    effectiveDefaultId,
+                                    selectedRooms.firstNotNullOfOrNull { it.mergedGroupId },
+                                )
                                 selectedIds = emptySet()
                                 defaultRoomId = null
                                 onBack()

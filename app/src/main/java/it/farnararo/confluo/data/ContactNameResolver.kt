@@ -7,6 +7,8 @@ import android.net.Uri
 import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
 import it.farnararo.confluo.model.DeviceContact
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -29,6 +31,13 @@ class ContactNameResolver(
         cachedCanonicalMap = null
     }
 
+    /** Contatti già letti, o null se la rubrica non è ancora stata caricata. Non fa I/O. */
+    fun cachedDeviceContacts(): List<DeviceContact>? = cachedContacts
+
+    /** Legge la rubrica sempre su [Dispatchers.IO] (la query al ContentResolver è bloccante). */
+    suspend fun loadDeviceContacts(): List<DeviceContact> = withContext(Dispatchers.IO) { getDeviceContacts() }
+
+    /** Bloccante: chiamare solo da thread in background (vedi [loadDeviceContacts]). */
     fun getDeviceContacts(): List<DeviceContact> {
         cachedContacts?.let { return it }
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {

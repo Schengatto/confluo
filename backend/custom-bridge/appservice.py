@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +14,14 @@ import httpx
 import yaml
 from aiohttp import web
 
-from connectors.base import BaseConnector, ExternalMessage, ExternalThread, sanitize_localpart_suffix
+from connectors.base import (
+    BaseConnector,
+    ExternalMessage,
+    ExternalThread,
+    RateLimitedError,
+    SessionExpiredError,
+    sanitize_localpart_suffix,
+)
 from connectors.ebay import EbayConnector
 from connectors.subito import SubitoConnector
 from connectors.vinted import VintedConnector
@@ -20,10 +29,13 @@ from matrix_api import MatrixAppserviceClient
 from store import BridgeStore
 
 logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    level=(os.getenv("LOG_LEVEL") or "INFO").upper(),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 log = logging.getLogger("custom-bridge")
+
+# Tetto del backoff esponenziale del polling dopo errori ripetuti (secondi).
+MAX_POLL_BACKOFF_SECONDS = 30 * 60
 
 
 def load_registration_tokens(registration_path: str | None) -> tuple[str, str]:
@@ -53,6 +65,7 @@ class AppserviceBridge:
         allowed_users: set[str],
         hs_token: str,
         domain: str,
+        poll_interval_s: int = 20,
     ) -> None:
         self.matrix = matrix
         self.store = store
@@ -63,8 +76,17 @@ class AppserviceBridge:
         self.allowed_users = allowed_users
         self.hs_token = hs_token
         self.domain = domain
+        self.poll_interval_s = poll_interval_s
         self._session_generation: dict[str, int] = {}
         self._sync_tasks: dict[str, asyncio.Task[int]] = {}
+        # Serializza sync e invii di un connettore: il controllo "già visto" e il
+        # mark-seen non possono così mai interlacciarsi tra due sync.
+        self._connector_locks: dict[str, asyncio.Lock] = {}
+        self._background_tasks: set[asyncio.Task[Any]] = set()
+        self._txn_inflight: dict[str, asyncio.Task[None]] = {}
+        self._sync_failures: dict[str, int] = {}
+        self._next_poll_at: dict[str, float] = {}
+        self._session_alerted: set[str] = set()
 
     def is_managed_user(self, mxid: str) -> bool:
         lower = mxid.lower()
@@ -76,9 +98,39 @@ class AppserviceBridge:
         return any(localpart.startswith(c.ghost_prefix) for c in self.connectors.values())
 
     def is_authorized_user(self, mxid: str) -> bool:
-        if not self.allowed_users:
-            return True
+        # ALLOWED_USERS vuoto = nessuno autorizzato (fail closed).
         return mxid.lower() in self.allowed_users
+
+    def _bot_mxid(self, connector: BaseConnector) -> str:
+        return f"@{connector.bot_localpart}:{self.domain}"
+
+    def _connector_lock(self, connector: BaseConnector) -> asyncio.Lock:
+        return self._connector_locks.setdefault(connector.name, asyncio.Lock())
+
+    def _spawn(self, coro: Any) -> asyncio.Task[Any]:
+        """Avvia un'attività in background tenendone un riferimento fino alla fine."""
+        task = asyncio.create_task(coro)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        return task
+
+    async def drain_background(self) -> None:
+        """Attende la fine delle attività in background (usato dai test)."""
+        while True:
+            # Solo i task non finiti: gather su task già finiti non cede il controllo al loop.
+            pending = [t for t in self._background_tasks if not t.done()]
+            if not pending:
+                return
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    async def shutdown(self) -> None:
+        for task in list(self._background_tasks):
+            task.cancel()
+        for task in list(self._sync_tasks.values()):
+            task.cancel()
+        await asyncio.gather(
+            *self._background_tasks, *self._sync_tasks.values(), return_exceptions=True
+        )
 
     async def initialize(self) -> None:
         """Ensure bot users exist and load persisted connector sessions."""
@@ -98,7 +150,36 @@ class AppserviceBridge:
             if persisted:
                 await connector.configure(persisted)
 
-    async def handle_transaction(self, events: list[dict[str, Any]]) -> None:
+    async def handle_transaction(
+        self, events: list[dict[str, Any]], txn_id: str | None = None
+    ) -> None:
+        """Gestisce una transazione Synapse una sola volta per `txn_id`.
+
+        Synapse ripete la stessa transazione se non riceve risposta in tempo: le
+        ripetizioni di una transazione già gestita (o ancora in corso) non devono
+        rimandare i messaggi sui portali.
+        """
+        if txn_id is None:
+            await self._process_events(events)
+            return
+        if self.store.is_transaction_processed(txn_id):
+            log.info("Ignoring already processed transaction %s", txn_id)
+            return
+        task = self._txn_inflight.get(txn_id)
+        if task is None:
+            task = asyncio.create_task(self._process_transaction(txn_id, events))
+            self._txn_inflight[txn_id] = task
+        # shield: se Synapse chiude la connessione la transazione va comunque completata.
+        await asyncio.shield(task)
+
+    async def _process_transaction(self, txn_id: str, events: list[dict[str, Any]]) -> None:
+        try:
+            await self._process_events(events)
+            self.store.mark_transaction_processed(txn_id)
+        finally:
+            self._txn_inflight.pop(txn_id, None)
+
+    async def _process_events(self, events: list[dict[str, Any]]) -> None:
         for event in events:
             try:
                 await self._handle_event(event)
@@ -160,7 +241,11 @@ class AppserviceBridge:
         mgmt_connector_name = self.store.get_management_connector(room_id)
         if mgmt_connector_name and mgmt_connector_name in self.connectors:
             await self._handle_bot_command(
-                self.connectors[mgmt_connector_name], room_id, sender.lower(), body
+                self.connectors[mgmt_connector_name],
+                room_id,
+                sender.lower(),
+                body,
+                event_id=str(event.get("event_id") or ""),
             )
             return
 
@@ -171,9 +256,12 @@ class AppserviceBridge:
             if not connector:
                 return
             try:
-                ext_msg_id = await connector.send_message(thread_id, body)
-                if ext_msg_id:
-                    self.store.mark_message_seen(connector.name, ext_msg_id)
+                # Sotto il lock del connettore: un poll concorrente non può vedere il
+                # messaggio appena inviato prima che sia segnato come già visto.
+                async with self._connector_lock(connector):
+                    ext_msg_id = await connector.send_message(thread_id, body)
+                    if ext_msg_id:
+                        self.store.mark_message_seen(connector.name, ext_msg_id)
             except Exception as exc:
                 bot_mxid = f"@{connector.bot_localpart}:{self.domain}"
                 await self.matrix.send_text(
@@ -183,7 +271,12 @@ class AppserviceBridge:
                 )
 
     async def _handle_bot_command(
-        self, connector: BaseConnector, room_id: str, sender: str, raw_body: str
+        self,
+        connector: BaseConnector,
+        room_id: str,
+        sender: str,
+        raw_body: str,
+        event_id: str = "",
     ) -> None:
         bot_mxid = f"@{connector.bot_localpart}:{self.domain}"
         cmd_text = raw_body.strip()
@@ -236,6 +329,7 @@ class AppserviceBridge:
             active_sync = self._sync_tasks.pop(connector.name, None)
             if active_sync is not None and not active_sync.done():
                 active_sync.cancel()
+            self._reset_backoff(connector)
             await connector.logout()
             self.store.clear_session(connector.name)
             await self.matrix.send_text(
@@ -246,21 +340,19 @@ class AppserviceBridge:
             return
 
         if lower == "sync":
-            count = await self.sync_connector(connector)
-            await self.matrix.send_text(
-                bot_mxid, room_id, f"Sincronizzazione completata ({count} nuovi messaggi)."
-            )
+            # In background e attraverso il single-flight: niente doppioni con il polling
+            # e risposta immediata a Synapse.
+            self._spawn(self._sync_and_report(connector, room_id, initial=False))
             return
 
-        if lower.startswith("login-cookie "):
-            arg = cmd_text[len("login-cookie ") :].strip()
-            await self._perform_login(connector, room_id, arg)
-            return
-
-        if lower.startswith("login "):
-            arg = cmd_text[len("login ") :].strip()
-            await self._perform_login(connector, room_id, arg)
-            return
+        for login_prefix in ("login-cookie ", "login "):
+            if lower.startswith(login_prefix):
+                arg = cmd_text[len(login_prefix) :].strip()
+                try:
+                    await self._perform_login(connector, room_id, arg)
+                finally:
+                    await self._redact_credentials(connector, room_id, event_id)
+                return
 
         if lower == "login":
             await self.matrix.send_text(bot_mxid, room_id, connector.login_help)
@@ -272,19 +364,135 @@ class AppserviceBridge:
             "Comando non riconosciuto. Usa `help` per la lista dei comandi.",
         )
 
+    async def _redact_credentials(
+        self, connector: BaseConnector, room_id: str, event_id: str
+    ) -> None:
+        """Cancella dalla management room il messaggio con le credenziali appena usate."""
+        if not event_id:
+            return
+        bot_mxid = self._bot_mxid(connector)
+        try:
+            await self.matrix.redact_event(
+                bot_mxid, room_id, event_id, reason="Credenziali rimosse dal bridge"
+            )
+        except Exception as exc:
+            log.warning("Could not redact credentials message %s in %s: %s", event_id, room_id, exc)
+            try:
+                await self.matrix.send_text(
+                    bot_mxid,
+                    room_id,
+                    "Non riesco a cancellare il messaggio con le credenziali: eliminalo a mano "
+                    "(oppure dai al bot i permessi per rimuovere i messaggi).",
+                )
+            except Exception:
+                log.warning("Could not warn about unredacted credentials in %s", room_id)
+
     async def _run_sync_task(self, connector: BaseConnector) -> int:
+        """Sync del connettore con single-flight: le chiamate concorrenti attendono
+        la sync già in corso invece di avviarne un'altra."""
         prev = self._sync_tasks.get(connector.name)
         if prev is not None and not prev.done():
-            return await prev
-        task = asyncio.create_task(self.sync_connector(connector))
-        self._sync_tasks[connector.name] = task
+            task = prev
+        else:
+            task = asyncio.create_task(self._tracked_sync(connector))
+            self._sync_tasks[connector.name] = task
         try:
-            return await task
+            return await asyncio.shield(task)
         except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
+            # La sync è stata annullata (es. logout): non è un errore per chi aspettava.
             return 0
         finally:
-            if self._sync_tasks.get(connector.name) is task:
+            if task.done() and self._sync_tasks.get(connector.name) is task:
                 self._sync_tasks.pop(connector.name, None)
+
+    async def _tracked_sync(self, connector: BaseConnector) -> int:
+        try:
+            count = await self.sync_connector(connector)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            await self._record_sync_failure(connector, exc)
+            raise
+        self._reset_backoff(connector)
+        return count
+
+    def _reset_backoff(self, connector: BaseConnector) -> None:
+        self._sync_failures.pop(connector.name, None)
+        self._next_poll_at.pop(connector.name, None)
+        self._session_alerted.discard(connector.name)
+
+    def poll_due(self, connector: BaseConnector, now: float | None = None) -> bool:
+        """True se il backoff del connettore permette un nuovo poll."""
+        current = time.monotonic() if now is None else now
+        return current >= self._next_poll_at.get(connector.name, 0.0)
+
+    async def _record_sync_failure(self, connector: BaseConnector, exc: Exception) -> None:
+        failures = self._sync_failures.get(connector.name, 0) + 1
+        self._sync_failures[connector.name] = failures
+        delay = min(self.poll_interval_s * (2 ** failures), MAX_POLL_BACKOFF_SECONDS)
+        if isinstance(exc, RateLimitedError) and exc.retry_after_s:
+            delay = max(delay, min(exc.retry_after_s, MAX_POLL_BACKOFF_SECONDS))
+        self._next_poll_at[connector.name] = time.monotonic() + delay
+        log.warning(
+            "Sync %s failed (%d in a row), next poll in %ds: %s",
+            connector.name,
+            failures,
+            delay,
+            exc,
+        )
+
+        if connector.name in self._session_alerted:
+            return
+        if isinstance(exc, SessionExpiredError):
+            text = (
+                f"La sessione {connector.display_name} sembra scaduta o revocata ({exc}). "
+                "Invia di nuovo `login` per ricollegare l'account: nel frattempo il bridge "
+                "riprova sempre più di rado."
+            )
+        elif isinstance(exc, RateLimitedError):
+            text = (
+                f"{connector.display_name} sta limitando o bloccando le richieste del bridge ({exc}). "
+                "Il polling rallenta; se il problema continua aggiorna i cookie con `login-cookie`."
+            )
+        else:
+            return
+        self._session_alerted.add(connector.name)
+        await self._notify_management_rooms(connector, text)
+
+    async def _notify_management_rooms(self, connector: BaseConnector, text: str) -> None:
+        bot_mxid = self._bot_mxid(connector)
+        for room_id in self.store.get_management_rooms(connector.name):
+            try:
+                await self.matrix.send_text(bot_mxid, room_id, text)
+            except Exception as exc:
+                log.warning("Could not notify management room %s: %s", room_id, exc)
+
+    async def _sync_and_report(
+        self, connector: BaseConnector, room_id: str, *, initial: bool
+    ) -> None:
+        """Sync in background con l'esito scritto nella management room."""
+        bot_mxid = self._bot_mxid(connector)
+        gen = self._session_generation.get(connector.name, 0)
+        try:
+            count = await self._run_sync_task(connector)
+        except Exception as exc:
+            log.exception("Sync of %s requested from management room failed", connector.name)
+            if self._session_generation.get(connector.name, 0) != gen:
+                return
+            text = (
+                f"Sessione salvata, ma sincronizzazione iniziale {connector.display_name} fallita: {exc}"
+                if initial
+                else f"Sincronizzazione {connector.display_name} fallita: {exc}"
+            )
+            await self.matrix.send_text(bot_mxid, room_id, text)
+            return
+        if not initial and self._session_generation.get(connector.name, 0) == gen:
+            await self.matrix.send_text(
+                bot_mxid, room_id, f"Sincronizzazione completata ({count} nuovi messaggi)."
+            )
 
     async def _perform_login(
         self, connector: BaseConnector, room_id: str, credential_input: str
@@ -297,6 +505,7 @@ class AppserviceBridge:
                 await connector.logout()
                 return
             self.store.save_session(connector.name, session)
+            self._reset_backoff(connector)
             st = await connector.status()
             await self.matrix.send_text(
                 bot_mxid,
@@ -311,15 +520,8 @@ class AppserviceBridge:
             )
             return
 
-        try:
-            await self._run_sync_task(connector)
-        except Exception as exc:
-            log.exception("Initial sync failed after %s login", connector.name)
-            await self.matrix.send_text(
-                bot_mxid,
-                room_id,
-                f"Sessione salvata, ma sincronizzazione iniziale {connector.display_name} fallita: {exc}",
-            )
+        # La prima sync può essere lunga: va in background per rispondere subito a Synapse.
+        self._spawn(self._sync_and_report(connector, room_id, initial=True))
 
     def _primary_owner(self) -> str | None:
         if not self.allowed_users:
@@ -396,6 +598,10 @@ class AppserviceBridge:
         return room_id
 
     async def sync_connector(self, connector: BaseConnector) -> int:
+        async with self._connector_lock(connector):
+            return await self._sync_connector_locked(connector)
+
+    async def _sync_connector_locked(self, connector: BaseConnector) -> int:
         gen = self._session_generation.get(connector.name, 0)
         st = await connector.status()
         if not st.connected:
@@ -429,6 +635,7 @@ class AppserviceBridge:
                 )
                 room_id = await self._ensure_bridged_room(connector, thread)
             if not room_id:
+                connector.invalidate_thread(msg.thread_id)
                 continue
 
             ghost_localpart = (
@@ -454,6 +661,7 @@ class AppserviceBridge:
                         room_id,
                         exc,
                     )
+                    connector.invalidate_thread(msg.thread_id)
                     continue
                 log.warning(
                     "Ghost %s got %s in %s; recreating DM room for thread %s",
@@ -466,6 +674,7 @@ class AppserviceBridge:
                     connector, thread, force_recreate=True
                 )
                 if not room_id:
+                    connector.invalidate_thread(msg.thread_id)
                     continue
                 try:
                     await self._ensure_joined_and_send(
@@ -479,6 +688,7 @@ class AppserviceBridge:
                         room_id,
                         retry_exc,
                     )
+                    connector.invalidate_thread(msg.thread_id)
                     continue
             except Exception as exc:
                 log.warning(
@@ -488,6 +698,7 @@ class AppserviceBridge:
                     room_id,
                     exc,
                 )
+                connector.invalidate_thread(msg.thread_id)
                 continue
             self.store.mark_message_seen(connector.name, msg.id)
             bridged_count += 1
@@ -500,11 +711,13 @@ def create_web_app(bridge: AppserviceBridge) -> web.Application:
 
     def _authorized(request: web.Request) -> bool:
         if not bridge.hs_token:
-            return True
+            return False
         auth = request.headers.get("Authorization", "")
-        if auth == f"Bearer {bridge.hs_token}":
-            return True
-        return request.query.get("access_token") == bridge.hs_token
+        if auth.startswith("Bearer "):
+            supplied = auth[len("Bearer ") :]
+        else:
+            supplied = request.query.get("access_token", "")
+        return hmac.compare_digest(supplied.encode("utf-8"), bridge.hs_token.encode("utf-8"))
 
     async def handle_health(_: web.Request) -> web.Response:
         return web.json_response({"ok": True})
@@ -512,9 +725,12 @@ def create_web_app(bridge: AppserviceBridge) -> web.Application:
     async def handle_transaction(request: web.Request) -> web.Response:
         if not _authorized(request):
             return web.json_response({"errcode": "M_FORBIDDEN"}, status=403)
-        payload = await request.json()
+        try:
+            payload = await request.json()
+        except ValueError:
+            return web.json_response({"errcode": "M_NOT_JSON"}, status=400)
         events = payload.get("events") or []
-        await bridge.handle_transaction(events)
+        await bridge.handle_transaction(events, txn_id=request.match_info["txn_id"])
         return web.json_response({})
 
     async def handle_user_query(request: web.Request) -> web.Response:
@@ -541,32 +757,46 @@ def create_web_app(bridge: AppserviceBridge) -> web.Application:
     return app
 
 
+async def poll_once(bridge: AppserviceBridge) -> None:
+    """Un giro di polling: salta i connettori in backoff dopo errori recenti."""
+    for connector in bridge.connectors.values():
+        if not bridge.poll_due(connector):
+            continue
+        try:
+            await bridge._run_sync_task(connector)
+        except Exception:
+            # Backoff e avviso all'utente sono già gestiti da _record_sync_failure.
+            log.debug("Polling failed for connector %s", connector.name, exc_info=True)
+
+
 async def _poll_loop(bridge: AppserviceBridge, interval_s: int) -> None:
     while True:
-        for connector in bridge.connectors.values():
-            try:
-                await bridge._run_sync_task(connector)
-            except Exception:
-                log.exception("Polling failed for connector %s", connector.name)
+        await poll_once(bridge)
         await asyncio.sleep(interval_s)
 
 
 async def main() -> None:
-    domain = os.getenv("MATRIX_DOMAIN", "example.com").strip()
-    homeserver = os.getenv("MATRIX_HOMESERVER", "http://synapse:8008").strip()
-    data_dir = Path(os.getenv("BRIDGE_DATA_DIR", "/data"))
+    domain = (os.getenv("MATRIX_DOMAIN") or "example.com").strip()
+    homeserver = (os.getenv("MATRIX_HOMESERVER") or "http://synapse:8008").strip()
+    data_dir = Path(os.getenv("BRIDGE_DATA_DIR") or "/data")
     reg_as_token, reg_hs_token = load_registration_tokens(
-        os.getenv("REGISTRATION_PATH", "/data/registration.yaml")
+        os.getenv("REGISTRATION_PATH") or "/data/registration.yaml"
     )
-    as_token = os.getenv("AS_TOKEN", reg_as_token).strip()
-    hs_token = os.getenv("HS_TOKEN", reg_hs_token).strip()
+    as_token = (os.getenv("AS_TOKEN") or reg_as_token).strip()
+    hs_token = (os.getenv("HS_TOKEN") or reg_hs_token).strip()
     if not as_token or not hs_token:
         raise RuntimeError("AS_TOKEN and HS_TOKEN (or registration.yaml) must be configured.")
 
     allowed_users = parse_allowed_users(os.getenv("ALLOWED_USERS", ""))
-    poll_interval = max(5, int(os.getenv("POLL_INTERVAL_SECONDS", "20")))
-    listen_host = os.getenv("AS_LISTEN_HOST", "0.0.0.0")
-    listen_port = int(os.getenv("AS_LISTEN_PORT", "29340"))
+    if not allowed_users:
+        log.warning(
+            "ALLOWED_USERS is empty: nobody can use the bridge bots. "
+            "Set ALLOWED_USERS=@you:%s in .env and restart custom-bridge.",
+            domain,
+        )
+    poll_interval = max(5, int(os.getenv("POLL_INTERVAL_SECONDS") or "20"))
+    listen_host = os.getenv("AS_LISTEN_HOST") or "0.0.0.0"
+    listen_port = int(os.getenv("AS_LISTEN_PORT") or "29340")
 
     store = BridgeStore(data_dir / "bridge.db")
     matrix = MatrixAppserviceClient(homeserver, as_token, domain)
@@ -583,6 +813,7 @@ async def main() -> None:
         allowed_users=allowed_users,
         hs_token=hs_token,
         domain=domain,
+        poll_interval_s=poll_interval,
     )
     await bridge.initialize()
 
@@ -598,6 +829,7 @@ async def main() -> None:
         await asyncio.Event().wait()
     finally:
         poll_task.cancel()
+        await bridge.shutdown()
         await runner.cleanup()
         for c in connectors:
             await c.close()

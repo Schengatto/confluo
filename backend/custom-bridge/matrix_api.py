@@ -25,6 +25,7 @@ class MatrixAppserviceClient:
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(timeout=20.0)
         self._registered_users: set[str] = set()
+        self._displaynames: dict[str, str] = {}
 
     async def close(self) -> None:
         if self._owns_client:
@@ -76,7 +77,9 @@ class MatrixAppserviceClient:
                     raise
             self._registered_users.add(mxid)
 
-        if displayname:
+        # Il nome visualizzato si aggiorna solo quando cambia: ogni PUT genera un evento
+        # m.room.member in tutte le stanze del ghost.
+        if displayname and self._displaynames.get(mxid) != displayname:
             try:
                 await self._request(
                     "PUT",
@@ -84,6 +87,7 @@ class MatrixAppserviceClient:
                     user_id=mxid,
                     json_body={"displayname": displayname},
                 )
+                self._displaynames[mxid] = displayname
             except httpx.HTTPError:
                 pass
 
@@ -163,3 +167,20 @@ class MatrixAppserviceClient:
             json_body=body,
         )
         return str(data.get("event_id", ""))
+
+    async def redact_event(
+        self,
+        sender_mxid: str,
+        room_id: str,
+        event_id: str,
+        reason: str | None = None,
+    ) -> None:
+        """Redact an event (requires the sender to have redaction power in the room)."""
+        txn_id = uuid.uuid4().hex
+        body: dict[str, Any] = {"reason": reason} if reason else {}
+        await self._request(
+            "PUT",
+            f"/_matrix/client/v3/rooms/{quote(room_id)}/redact/{quote(event_id, safe='')}/{txn_id}",
+            user_id=sender_mxid,
+            json_body=body,
+        )

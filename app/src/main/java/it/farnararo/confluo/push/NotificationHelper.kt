@@ -9,19 +9,23 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import it.farnararo.confluo.ConfluoApp
 import it.farnararo.confluo.MainActivity
-import it.farnararo.confluo.model.ChatRoomSummary
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 object NotificationHelper {
+    private const val MESSAGE_NOTIFICATION_ID = 1001
     private const val CHANNEL_ID = "confluo_messages"
     private const val CHANNEL_NAME = "Messaggi"
     private const val STATUS_CHANNEL_ID = "confluo_sync_status"
     private const val STATUS_CHANNEL_NAME = "Connessione in background"
     const val FOREGROUND_NOTIFICATION_ID = 1002
+    const val BACKGROUND_CHECK_NOTIFICATION_ID = 1003
     const val EXTRA_ROOM_ID = "confluo_room_id"
 
     fun createChannel(context: Context) {
@@ -67,18 +71,45 @@ object NotificationHelper {
             .build()
     }
 
-    suspend fun notifyIfNewUnread(app: ConfluoApp) {
-        val unreadRooms = app.matrixManager.rooms.value.filter {
-            !it.isBridgeBotRoom && !it.isLowPriority && (it.unreadCount > 0 || it.isMarkedUnread)
+    /** Notifica (API < 31) mostrata mentre un worker expedited controlla i nuovi messaggi. */
+    fun buildBackgroundCheckNotification(context: Context): Notification {
+        createChannel(context)
+        return NotificationCompat.Builder(context, STATUS_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.sym_action_chat)
+            .setContentTitle("Confluo")
+            .setContentText("Controllo nuovi messaggi")
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .build()
+    }
+
+    /** Serializza i controlli: servizio sempre connesso e worker push possono arrivare insieme. */
+    private val notifyMutex = Mutex()
+
+    /**
+     * Notifica solo se almeno una stanza ha attività nuova rispetto all'ultimo stato visto
+     * (più non letti o messaggio più recente). Lo stato visto viene sempre aggiornato, così
+     * leggere una chat non fa ri-notificare le altre ancora non lette.
+     */
+    suspend fun notifyIfNewUnread(app: ConfluoApp) = notifyMutex.withLock {
+        val rooms = app.matrixManager.rooms.value
+        // Lista non ancora caricata: non sovrascrivere lo stato visto con un insieme vuoto.
+        if (rooms.isEmpty()) return@withLock
+        val unreadRooms = unreadRoomsForNotification(rooms)
+        val previous = decodeSeenUnreadState(app.sessionStore.getLastNotifiedEventId())
+        val current = unreadStateOf(unreadRooms)
+        val fresh = roomsWithNewActivity(unreadRooms, previous)
+        if (current != previous) {
+            app.sessionStore.setLastNotifiedEventId(encodeSeenUnreadState(current))
         }
-        if (unreadRooms.isEmpty()) return
+        if (unreadRooms.isEmpty()) {
+            NotificationManagerCompat.from(app).cancel(MESSAGE_NOTIFICATION_ID)
+            return@withLock
+        }
+        if (fresh.isEmpty()) return@withLock
 
-        val top = latestActiveRoom(unreadRooms)
-        val fingerprint = unreadFingerprint(unreadRooms)
-        val lastSeen = app.sessionStore.getLastNotifiedEventId()
-        if (lastSeen == fingerprint) return
-
-        val totalUnread = unreadRooms.sumOf { maxOf(it.unreadCount, if (it.isMarkedUnread) 1 else 0) }
+        val top = latestActiveRoom(fresh)
+        val totalUnread = unreadRooms.sumOf { effectiveUnread(it) }
         val title = if (unreadRooms.size == 1) {
             "${top.network.displayName} • ${top.displayName}"
         } else {
@@ -87,27 +118,31 @@ object NotificationHelper {
         val body = top.lastMessage.ifBlank { "Nuovo messaggio" }
         showMessageNotification(
             context = app,
-            notificationId = 1001,
+            notificationId = MESSAGE_NOTIFICATION_ID,
             title = title,
             body = body,
+            // Con una sola chat il tocco apre direttamente quella chat.
+            roomId = top.id.takeIf { unreadRooms.size == 1 },
+            extraRoomId = top.id,
         )
-        app.sessionStore.setLastNotifiedEventId(fingerprint)
     }
 
-    private fun latestActiveRoom(rooms: List<ChatRoomSummary>): ChatRoomSummary =
-        rooms.maxBy { it.lastTimestampMs }
+    /** Rimuove le notifiche dell'account (al logout). */
+    fun cancelAccountNotifications(context: Context) {
+        runCatching { NotificationManagerCompat.from(context).cancelAll() }
+    }
 
-    private fun unreadFingerprint(rooms: List<ChatRoomSummary>): String =
-        rooms
-            .sortedBy { it.id }
-            .joinToString("|") { "${it.id}:${it.unreadCount}:${it.lastTimestampMs}" }
-
+    /**
+     * @param roomId se presente, il tocco apre questa chat ([EXTRA_ROOM_ID] nell'intent).
+     * @param extraRoomId stanza a cui si riferisce la notifica, salvata negli extra della notifica.
+     */
     fun showMessageNotification(
         context: Context,
         notificationId: Int,
         title: String,
         body: String,
         roomId: String? = null,
+        extraRoomId: String? = roomId,
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -130,14 +165,17 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.sym_action_chat)
             .setContentTitle(title)
             .setContentText(body)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .build()
+        if (!extraRoomId.isNullOrBlank()) {
+            builder.addExtras(Bundle().apply { putString(EXTRA_ROOM_ID, extraRoomId) })
+        }
+        val notification = builder.build()
 
         NotificationManagerCompat.from(context).notify(notificationId, notification)
     }

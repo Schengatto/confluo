@@ -62,7 +62,7 @@ object AutoArchivePolicy {
         val cutoffMs = nowMs - days * DAY_MS
         return rooms.filter { room ->
             !room.isPinned &&
-                !room.isBridgeBotRoom &&
+                room.isConversation &&
                 !room.isLowPriority &&
                 room.unreadCount == 0 &&
                 !room.isMarkedUnread &&
@@ -73,7 +73,7 @@ object AutoArchivePolicy {
     fun shouldAutoArchiveOnRead(room: ChatRoomSummary, rule: AutoArchiveRule): Boolean {
         return rule == AutoArchiveRule.ON_READ &&
             !room.isPinned &&
-            !room.isBridgeBotRoom &&
+            room.isConversation &&
             !room.isLowPriority
     }
 }

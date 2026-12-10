@@ -2,7 +2,6 @@ package it.farnararo.confluo.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
@@ -10,10 +9,10 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,12 +58,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -73,19 +75,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import it.farnararo.confluo.model.BridgeNetwork
@@ -110,14 +115,22 @@ import it.farnararo.confluo.ui.theme.ConfluoSurface
 import it.farnararo.confluo.ui.theme.ConfluoSurfaceElevated
 import it.farnararo.confluo.ui.theme.ConfluoTextPrimary
 import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.matrix.rustcomponents.sdk.MediaSource
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
 fun ChatScreen(
     room: ChatRoomSummary?,
@@ -128,7 +141,10 @@ fun ChatScreen(
     activeNetworkFilter: BridgeNetwork? = null,
     allRooms: List<ChatRoomSummary> = emptyList(),
     editingGroup: MergedChatGroup? = null,
+    mergedGroups: List<MergedChatGroup> = emptyList(),
     initialDraft: RoomDraft? = null,
+    errorMessage: String? = null,
+    onErrorShown: () -> Unit = {},
     onDraftChanged: (String, ChatMessage?) -> Unit = { _, _ -> },
     bookmarkedEventIds: Set<String> = emptySet(),
     onToggleBookmark: (ChatMessage) -> Unit = {},
@@ -139,7 +155,8 @@ fun ChatScreen(
     onScheduleReminder: (ChatMessage, Long) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onPaginateBackwards: () -> Unit,
-    onSendMessage: (String) -> Unit,
+    /** Returns false when the message was not queued; the callback receives the text of a later failure. */
+    onSendMessage: (text: String, onFailed: (String) -> Unit) -> Boolean,
     onSendImage: (Uri) -> Unit,
     onSendFile: (Uri) -> Unit,
     onSendVoiceNote: (File, Long) -> Unit,
@@ -223,9 +240,12 @@ fun ChatScreen(
             mr.release()
             if (file != null && file.exists() && duration >= 400L) {
                 onSendVoiceNote(file, duration)
+            } else {
+                file?.delete()
             }
         }.onFailure {
             runCatching { mr.release() }
+            file?.delete()
         }
     }
 
@@ -260,21 +280,69 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(room?.id, draft, replyingTo?.eventId, editingMessage?.id) {
-        val rid = room?.id ?: return@LaunchedEffect
-        if (editingMessage == null) {
-            onDraftChanged(draft, replyingTo)
+    val currentReplyingTo by rememberUpdatedState(replyingTo)
+    val currentEditingMessage by rememberUpdatedState(editingMessage)
+    val currentOnDraftChanged by rememberUpdatedState(onDraftChanged)
+
+    // Persist the draft at most every 500 ms while typing, and once more when leaving the chat.
+    LaunchedEffect(room?.id) {
+        if (room?.id == null) return@LaunchedEffect
+        snapshotFlow { Triple(draft, currentReplyingTo, currentEditingMessage) }
+            .drop(1)
+            .debounce(500L)
+            .collect { (text, reply, editing) ->
+                if (editing == null) currentOnDraftChanged(text, reply)
+            }
+    }
+    DisposableEffect(room?.id) {
+        onDispose {
+            if (room?.id != null && currentEditingMessage == null) {
+                currentOnDraftChanged(draft, currentReplyingTo)
+            }
         }
     }
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(errorMessage) {
+        val message = errorMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        onErrorShown()
+    }
+
+    // Auto-scroll only when the newest message changes (not when older ones are prepended) and
+    // the user is already at the bottom or just sent it. Item 0 is the "load more" button.
+    val lastMessage = messages.lastOrNull()
+    val lastMessageKey = lastMessage?.let { "${it.roomId}:${it.id}" }
+    val scrollMemo = remember(room?.id) { arrayOfNulls<String>(1) }
+    LaunchedEffect(lastMessageKey) {
+        if (lastMessageKey == null) return@LaunchedEffect
+        val isFirstLoad = scrollMemo[0] == null
+        scrollMemo[0] = lastMessageKey
+        val lastItemIndex = messages.size
+        if (isFirstLoad) {
+            listState.scrollToItem(lastItemIndex)
+            return@LaunchedEffect
         }
+        val layoutInfo = listState.layoutInfo
+        val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        val nearBottom = lastVisible >= layoutInfo.totalItemsCount - 3
+        if (nearBottom || lastMessage?.isOwn == true) {
+            listState.animateScrollToItem(lastItemIndex)
+        }
+    }
+
+    fun submitDraft() {
+        val text = draft
+        val accepted = onSendMessage(text) { failedText ->
+            // Restore the text if the send failed later and the user has not typed something else.
+            if (draft.isEmpty()) draft = failedText
+        }
+        if (accepted) draft = ""
     }
 
     Scaffold(
         containerColor = ConfluoBackground,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = ConfluoSurface),
@@ -333,7 +401,11 @@ fun ChatScreen(
                                             Surface(
                                                 color = if (isSelected) net.badgeColor.copy(alpha = 0.25f) else Color.Transparent,
                                                 shape = RoundedCornerShape(8.dp),
-                                                modifier = Modifier.clickable { onToggleNetworkFilter(net) },
+                                                modifier = Modifier.selectable(
+                                                    selected = isSelected,
+                                                    onClick = { onToggleNetworkFilter(net) },
+                                                    role = Role.Tab,
+                                                ),
                                             ) {
                                                 Box(modifier = Modifier.padding(horizontal = 2.dp, vertical = 1.dp)) {
                                                     NetworkPill(network = net)
@@ -394,6 +466,27 @@ fun ChatScreen(
             )
         },
         bottomBar = {
+            if (room?.isWhatsAppStatus == true) {
+                // Il bridge non inoltra a WhatsApp risposte e reazioni alle storie: niente campo di testo.
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ConfluoSurface)
+                        .navigationBarsPadding(),
+                ) {
+                    HorizontalDivider(color = ConfluoDivider)
+                    Text(
+                        text = "Per rispondere a una storia usa WhatsApp: da qui le risposte non arrivano.",
+                        color = ConfluoTextSecondary,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    )
+                }
+                return@Scaffold
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -423,8 +516,13 @@ fun ChatScreen(
                                 color = if (isSelected) member.network.badgeColor.copy(alpha = 0.22f) else ConfluoSurfaceElevated,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .clickable { onSelectOutgoingRoom(member.id) },
+                                    .selectable(
+                                        selected = isSelected,
+                                        onClick = { onSelectOutgoingRoom(member.id) },
+                                        role = Role.RadioButton,
+                                    ),
                             ) {
                                 Text(
                                     text = member.network.displayName,
@@ -447,7 +545,7 @@ fun ChatScreen(
                     ) {
                         listOf("help", "login qr", "login phone", "list-logins", "ping").forEach { cmd ->
                             SuggestionChip(
-                                onClick = { onSendMessage(cmd) },
+                                onClick = { onSendMessage(cmd) {} },
                                 label = { Text(cmd, fontSize = 12.sp) },
                             )
                         }
@@ -490,7 +588,6 @@ fun ChatScreen(
                                 }
                                 IconButton(
                                     onClick = { reschedulingItem = sched },
-                                    modifier = Modifier.size(28.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Schedule,
@@ -501,7 +598,6 @@ fun ChatScreen(
                                 }
                                 IconButton(
                                     onClick = { onCancelScheduledMessage(sched.id) },
-                                    modifier = Modifier.size(28.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Close,
@@ -551,7 +647,6 @@ fun ChatScreen(
                                     draft = ""
                                 }
                             },
-                            modifier = Modifier.size(28.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -615,10 +710,7 @@ fun ChatScreen(
                             }
                         }
                         IconButton(
-                            onClick = {
-                                onSendMessage(draft)
-                                draft = ""
-                            },
+                            onClick = { submitDraft() },
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Send,
@@ -708,6 +800,7 @@ fun ChatScreen(
             allRooms = allRooms,
             suggestions = emptyList(),
             editingGroup = editingGroup,
+            mergedGroups = mergedGroups,
             onDismiss = { showManageMergeDialog = false },
             onDismissSuggestion = {},
             onConfirm = { roomIds, customName, defaultRoomId ->
@@ -1055,6 +1148,22 @@ private fun MessageBubble(
     }
 }
 
+/** Owns the MediaPlayer and the temp file of one audio bubble; [release] frees both. */
+private class AudioPlayback {
+    var player: MediaPlayer? = null
+    var tempFile: File? = null
+
+    fun release() {
+        player?.let { mp ->
+            runCatching { mp.stop() }
+            runCatching { mp.release() }
+        }
+        player = null
+        tempFile?.delete()
+        tempFile = null
+    }
+}
+
 @Composable
 private fun MatrixAudioAttachment(
     label: String,
@@ -1064,70 +1173,114 @@ private fun MatrixAudioAttachment(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isPlaying by remember { mutableStateOf(false) }
-    var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    var isPreparing by remember { mutableStateOf(false) }
+    var hasError by remember { mutableStateOf(false) }
+    val playback = remember { AudioPlayback() }
 
     DisposableEffect(Unit) {
-        onDispose {
-            runCatching { player?.release() }
+        onDispose { playback.release() }
+    }
+
+    fun stopPlayback() {
+        playback.release()
+        isPlaying = false
+        isPreparing = false
+    }
+
+    fun startPlayback(mediaSource: MediaSource) {
+        if (isPreparing) return
+        isPreparing = true
+        hasError = false
+        scope.launch {
+            try {
+                val bytes = onLoadMedia(mediaSource) ?: error("Media not available")
+                val temp = withContext(Dispatchers.IO) {
+                    File.createTempFile("play_", ".m4a", context.cacheDir).apply { writeBytes(bytes) }
+                }
+                playback.release()
+                playback.tempFile = temp
+                val mp = MediaPlayer()
+                playback.player = mp
+                mp.setOnPreparedListener {
+                    runCatching { it.start() }
+                        .onSuccess { isPlaying = true }
+                        .onFailure {
+                            stopPlayback()
+                            hasError = true
+                        }
+                    isPreparing = false
+                }
+                mp.setOnCompletionListener { stopPlayback() }
+                mp.setOnErrorListener { _, _, _ ->
+                    stopPlayback()
+                    hasError = true
+                    true
+                }
+                mp.setDataSource(temp.absolutePath)
+                mp.prepareAsync()
+            } catch (e: CancellationException) {
+                playback.release()
+                throw e
+            } catch (e: Exception) {
+                stopPlayback()
+                hasError = true
+            }
         }
     }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(
             onClick = {
-                if (isPlaying) {
-                    runCatching { player?.stop(); player?.release() }
-                    player = null
-                    isPlaying = false
+                if (isPlaying || isPreparing) {
+                    stopPlayback()
                 } else if (source != null) {
-                    scope.launch {
-                        val bytes = onLoadMedia(source) ?: return@launch
-                        val temp = File(context.cacheDir, "play_${System.currentTimeMillis()}.m4a")
-                        temp.writeBytes(bytes)
-                        val mp = MediaPlayer().apply {
-                            setDataSource(temp.absolutePath)
-                            prepare()
-                            setOnCompletionListener {
-                                isPlaying = false
-                                runCatching { release() }
-                                player = null
-                            }
-                            start()
-                        }
-                        player = mp
-                        isPlaying = true
-                    }
+                    startPlayback(source)
                 }
             },
-            modifier = Modifier.size(32.dp),
         ) {
             Icon(
                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = "Riproduci",
+                contentDescription = if (isPlaying) "Pausa" else "Riproduci",
                 tint = Color.White,
             )
         }
         Spacer(modifier = Modifier.width(6.dp))
         Icon(Icons.Default.Mic, contentDescription = null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(6.dp))
-        Text(text = label, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            text = if (hasError) "Impossibile riprodurre l'audio" else label,
+            color = Color.White,
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
+
+/** Max decoded size of inline images: enough for a chat bubble, far below camera resolution. */
+private const val INLINE_IMAGE_MAX_PX = 1080
 
 @Composable
 private fun MatrixImageAttachment(
     source: MediaSource,
     onLoadMedia: suspend (MediaSource) -> ByteArray?,
 ) {
+    val context = LocalContext.current
     val bytes by produceState<ByteArray?>(initialValue = null, key1 = source) {
         value = onLoadMedia(source)
     }
-    val bitmap = remember(bytes) {
-        bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+    // Coil decodes off the main thread and downsamples to the requested size.
+    val request = remember(bytes) {
+        bytes?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(INLINE_IMAGE_MAX_PX)
+                .build()
+        }
     }
-    if (bitmap != null) {
-        Image(
-            bitmap = bitmap,
+    if (request != null) {
+        AsyncImage(
+            model = request,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier

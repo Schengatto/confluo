@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import re
 from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
 
 
 def sanitize_localpart_suffix(raw_id: str) -> str:
@@ -24,6 +27,81 @@ def parse_iso_ms(value: str | None) -> int:
         return int(dt.astimezone(timezone.utc).timestamp() * 1000)
     except ValueError:
         return 0
+
+
+class ConnectorError(RuntimeError):
+    """Errore di un connettore durante il polling o l'invio."""
+
+
+class SessionExpiredError(ConnectorError):
+    """La sessione sul portale è scaduta o revocata: serve un nuovo login."""
+
+
+class RateLimitedError(ConnectorError):
+    """Il portale limita o blocca le richieste (HTTP 429, protezione anti-bot)."""
+
+    def __init__(self, message: str, retry_after_s: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
+def parse_retry_after(resp: httpx.Response) -> float | None:
+    """Legge l'header Retry-After (solo in secondi) di una risposta 429/503."""
+    raw = resp.headers.get("retry-after", "").strip()
+    if raw.isdigit():
+        return float(raw)
+    return None
+
+
+def validate_portal_base_url(raw: str, brand: str) -> str:
+    """Accetta solo URL https dei domini ufficiali `<brand>.<tld>` (es. www.vinted.it, ebay.co.uk).
+
+    Impedisce che un `base_url` passato al login faccia inviare cookie o richieste
+    a host arbitrari (SSRF).
+    """
+    value = raw.strip()
+    if not value.startswith(("http://", "https://")):
+        value = f"https://{value}"
+    parts = urlsplit(value)
+    host = (parts.hostname or "").lower()
+    pattern = rf"(?:www\.)?{re.escape(brand)}\.[a-z]{{2,3}}(?:\.[a-z]{{2}})?"
+    if (
+        parts.scheme != "https"
+        or not re.fullmatch(pattern, host)
+        or parts.port not in (None, 443)
+        or parts.username
+        or parts.password
+        or parts.path not in ("", "/")
+        or parts.query
+    ):
+        raise ValueError(
+            f"`base_url` non valido: usa l'indirizzo https ufficiale di {brand} (es. https://www.{brand}.it)."
+        )
+    return f"https://{host}"
+
+
+def cookie_domain_for(base_url: str) -> str:
+    """Dominio del cookie jar per un sito: `www.vinted.it` -> `.vinted.it`."""
+    host = (urlsplit(base_url).hostname or "").lower()
+    if host.startswith("www."):
+        host = host[len("www.") :]
+    return f".{host}" if host else ""
+
+
+def load_cookie_header(jar: httpx.Cookies, cookie_header: str, domain: str) -> None:
+    """Carica un header `Cookie` copiato dal browser nel cookie jar del client httpx.
+
+    Con i cookie nel jar (e non in un header `Cookie` manuale) httpx li reinvia anche
+    dopo i redirect, mentre l'header manuale viene scartato al primo redirect.
+    """
+    jar.clear()
+    for part in cookie_header.split(";"):
+        if "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name = name.strip()
+        if name:
+            jar.set(name, value.strip(), domain=domain, path="/")
 
 
 @dataclass(frozen=True)
@@ -90,6 +168,13 @@ class BaseConnector(ABC):
     @abstractmethod
     async def send_message(self, thread_id: str, text: str) -> str:
         """Send a text message to an external thread and return its external message ID."""
+
+    def invalidate_thread(self, thread_id: str) -> None:
+        """Forget cached per-thread state so the next poll fetches the thread again.
+
+        Called by the bridge when a message of the thread could not be delivered to Matrix.
+        """
+        return None
 
     async def close(self) -> None:
         """Release any underlying HTTP/WebSocket resources."""

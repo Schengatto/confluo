@@ -28,14 +28,18 @@ from nio import (
 
 from providers import ChatCompletionsProvider, ClaudeProvider, ProviderError
 
-logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(name)s %(levelname)s %(message)s")
+logging.basicConfig(level=os.environ.get("LOG_LEVEL") or "INFO", format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("confluo-ai-bot")
 
-HOMESERVER = os.environ.get("MATRIX_HOMESERVER", "http://synapse:8008")
-STATE_DIR = Path(os.environ.get("BOT_STATE_DIR", "./data"))
+# Le variabili vuote valgono come non impostate: docker compose passa "" per quelle assenti da .env.
+HOMESERVER = os.environ.get("MATRIX_HOMESERVER") or "http://synapse:8008"
+STATE_DIR = Path(os.environ.get("BOT_STATE_DIR") or "./data")
 ALLOWED_USERS = {u.strip() for u in os.environ.get("ALLOWED_USERS", "").split(",") if u.strip()}
 SYSTEM_PROMPT = os.environ.get("BOT_SYSTEM_PROMPT") or None
-MAX_TURNS = int(os.environ.get("BOT_MAX_TURNS", "100"))
+MAX_TURNS = int(os.environ.get("BOT_MAX_TURNS") or "100")
+# Attesa tra i tentativi quando un bot si ferma per errore (es. utente non ancora registrato).
+RETRY_INITIAL_SECONDS = 5.0
+RETRY_MAX_SECONDS = 300.0
 
 
 class Bot:
@@ -47,6 +51,9 @@ class Bot:
         self.history: dict[str, list[dict[str, Any]]] = {}
         self.locks: dict[str, asyncio.Lock] = {}
         self.session_file = STATE_DIR / f"{localpart}.session.json"
+        # Risposte in corso: girano fuori dalla callback di sync e vanno annullate allo stop.
+        self.tasks: set[asyncio.Task[None]] = set()
+        self._callbacks_registered = False
 
     async def login(self) -> None:
         if self.session_file.exists():
@@ -72,9 +79,48 @@ class Bot:
         # Prima sync senza callback: non rispondere ai messaggi vecchi.
         await self.client.sync(timeout=30000, full_state=True)
         await self.handle_pending_invites()
-        self.client.add_event_callback(self.on_invite, InviteMemberEvent)
-        self.client.add_event_callback(self.on_message, RoomMessageText)
+        if not self._callbacks_registered:
+            self.client.add_event_callback(self.on_invite, InviteMemberEvent)
+            self.client.add_event_callback(self.on_message, RoomMessageText)
+            self._callbacks_registered = True
         await self.client.sync_forever(timeout=30000)
+
+    async def run_forever(self, stop: asyncio.Event) -> None:
+        """Esegue il bot finché non arriva lo stop, riprovando con backoff dopo ogni errore.
+
+        Un bot che non riesce a fare login (es. utente non ancora registrato) o che perde
+        la connessione non ferma gli altri bot del processo.
+        """
+        delay = RETRY_INITIAL_SECONDS
+        while not stop.is_set():
+            started = asyncio.get_running_loop().time()
+            try:
+                await self.run()
+                log.warning("%s: sync interrotta, riavvio", self.localpart)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("%s: errore, nuovo tentativo tra %.0f s", self.localpart, delay)
+            if asyncio.get_running_loop().time() - started > RETRY_MAX_SECONDS:
+                # Ha funzionato a lungo prima di fermarsi: si riparte dal ritardo minimo.
+                delay = RETRY_INITIAL_SECONDS
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=delay)
+            except asyncio.TimeoutError:
+                pass
+            delay = min(delay * 2, RETRY_MAX_SECONDS)
+
+    async def close(self) -> None:
+        for task in list(self.tasks):
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await self.client.close()
+
+    def _spawn(self, coro: Any) -> asyncio.Task[None]:
+        task = asyncio.create_task(coro)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return task
 
     async def handle_pending_invites(self) -> None:
         for room in list(self.client.invited_rooms.values()):
@@ -105,36 +151,49 @@ class Bot:
         body = event.body.strip()
         if not body or not self._addressed(room, body):
             return
+        # La risposta del modello può richiedere minuti: non deve bloccare la sync
+        # (e quindi le altre stanze). L'ordine nella stanza è garantito dal lock per
+        # stanza, che asyncio concede nell'ordine di arrivo.
+        self._spawn(self.reply(room.room_id, body))
 
+    async def reply(self, room_id: str, body: str) -> None:
+        lock = self.locks.setdefault(room_id, asyncio.Lock())
+        async with lock:
+            try:
+                await self._reply_locked(room_id, body)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("%s: risposta in %s non riuscita", self.localpart, room_id)
+
+    async def _reply_locked(self, room_id: str, body: str) -> None:
         if body == "!reset":
-            self.history.pop(room.room_id, None)
-            await self.send(room.room_id, "Conversazione azzerata.")
+            self.history.pop(room_id, None)
+            await self.send(room_id, "Conversazione azzerata.")
             return
 
-        lock = self.locks.setdefault(room.room_id, asyncio.Lock())
-        async with lock:
-            history = self.history.setdefault(room.room_id, [])
-            if len(history) >= MAX_TURNS * 2:
-                # Ricomincia invece di tagliare: la cronologia di Claude va solo estesa.
-                history.clear()
-                await self.send(room.room_id, "_Cronologia piena: ricomincio una nuova conversazione._")
-            history.append({"role": "user", "content": body})
-            await self.client.room_typing(room.room_id, True, timeout=60000)
-            try:
-                text, assistant_content = await self.provider.reply(history)
-            except ProviderError as exc:
-                history.pop()
-                await self.send(room.room_id, f"⚠️ {exc}")
-                return
-            except Exception:
-                history.pop()
-                log.exception("%s: errore imprevisto", self.localpart)
-                await self.send(room.room_id, "⚠️ Errore imprevisto, controlla i log del bot.")
-                return
-            finally:
-                await self.client.room_typing(room.room_id, False)
-            history.append({"role": "assistant", "content": assistant_content})
-            await self.send(room.room_id, text or "(risposta vuota)")
+        history = self.history.setdefault(room_id, [])
+        if len(history) >= MAX_TURNS * 2:
+            # Ricomincia invece di tagliare: la cronologia di Claude va solo estesa.
+            history.clear()
+            await self.send(room_id, "_Cronologia piena: ricomincio una nuova conversazione._")
+        history.append({"role": "user", "content": body})
+        await self.client.room_typing(room_id, True, timeout=60000)
+        try:
+            text, assistant_content = await self.provider.reply(history)
+        except ProviderError as exc:
+            history.pop()
+            await self.send(room_id, f"⚠️ {exc}")
+            return
+        except Exception:
+            history.pop()
+            log.exception("%s: errore imprevisto", self.localpart)
+            await self.send(room_id, "⚠️ Errore imprevisto, controlla i log del bot.")
+            return
+        finally:
+            await self.client.room_typing(room_id, False)
+        history.append({"role": "assistant", "content": assistant_content})
+        await self.send(room_id, text or "(risposta vuota)")
 
     async def send(self, room_id: str, text: str) -> None:
         await self.client.room_send(
@@ -155,7 +214,7 @@ def build_bots() -> list[Bot]:
 
     if env("CLAUDE_BOT_PASSWORD") and env("ANTHROPIC_API_KEY"):
         bots.append(Bot(
-            env("CLAUDE_BOT_USER", "claudebot"),
+            env("CLAUDE_BOT_USER") or "claudebot",
             env("CLAUDE_BOT_PASSWORD"),
             ClaudeProvider(env("ANTHROPIC_API_KEY"), env("CLAUDE_MODEL") or "claude-opus-5-5", SYSTEM_PROMPT),
         ))
@@ -175,7 +234,7 @@ def build_bots() -> list[Bot]:
             log.warning("%s: manca %s_MODEL, l'URL o la chiave API: bot non avviato", name, prefix)
             continue
         bots.append(Bot(
-            env(f"{prefix}_BOT_USER", default_user),
+            env(f"{prefix}_BOT_USER") or default_user,
             password,
             ChatCompletionsProvider(name, base_url, model, api_key, SYSTEM_PROMPT),
         ))
@@ -194,16 +253,15 @@ async def main() -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
 
-    tasks = [asyncio.create_task(bot.run(), name=bot.localpart) for bot in bots]
-    waiter = asyncio.create_task(stop.wait())
-    done, _ = await asyncio.wait([*tasks, waiter], return_when=asyncio.FIRST_COMPLETED)
-    for task in done:
-        if task is not waiter and task.exception():
-            log.error("Bot %s terminato con errore", task.get_name(), exc_info=task.exception())
+    # Ogni bot è indipendente: se uno fallisce riprova da solo, gli altri continuano.
+    # Il processo termina solo con SIGINT/SIGTERM.
+    tasks = [asyncio.create_task(bot.run_forever(stop), name=bot.localpart) for bot in bots]
+    await stop.wait()
     for task in tasks:
         task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
     for bot in bots:
-        await bot.client.close()
+        await bot.close()
 
 
 if __name__ == "__main__":

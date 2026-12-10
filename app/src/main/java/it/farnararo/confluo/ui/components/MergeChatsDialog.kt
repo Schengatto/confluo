@@ -59,6 +59,8 @@ fun MergeChatsDialog(
     suggestions: List<MergeSuggestion>,
     initialSelectedRoomIds: Set<String> = emptySet(),
     editingGroup: MergedChatGroup? = null,
+    /** All existing merged groups, used to flag rooms that already belong to another group. */
+    mergedGroups: List<MergedChatGroup> = emptyList(),
     onDismiss: () -> Unit,
     onDismissSuggestion: (String) -> Unit,
     onConfirm: (roomIds: List<String>, customName: String, defaultRoomId: String?) -> Unit,
@@ -68,8 +70,22 @@ fun MergeChatsDialog(
     },
 ) {
     val candidateRooms = remember(allRooms) {
-        allRooms.filter { !it.isBridgeBotRoom && !it.isMerged }
+        allRooms.filter { it.isConversation && !it.isMerged }
             .sortedByDescending { it.lastTimestampMs }
+    }
+    // roomId -> display name of the *other* merged group it currently belongs to.
+    val otherGroupNameByRoomId = remember(mergedGroups, editingGroup, allRooms) {
+        val roomsById = allRooms.associateBy { it.id }
+        buildMap {
+            mergedGroups.filter { it.id != editingGroup?.id }.forEach { group ->
+                val name = group.customName.trim().ifEmpty {
+                    group.defaultRoomId?.let { roomsById[it]?.displayName }
+                        ?: group.roomIds.firstNotNullOfOrNull { roomsById[it]?.displayName }
+                        ?: "un'altra chat unita"
+                }
+                group.roomIds.forEach { put(it, name) }
+            }
+        }
     }
     var search by remember { mutableStateOf("") }
     var selectedIds by remember(editingGroup, initialSelectedRoomIds) {
@@ -164,7 +180,6 @@ fun MergeChatsDialog(
                                     }
                                     IconButton(
                                         onClick = { onDismissSuggestion(suggestion.key) },
-                                        modifier = Modifier.size(28.dp),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
@@ -255,6 +270,20 @@ fun MergeChatsDialog(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                val otherGroupName = otherGroupNameByRoomId[room.id]
+                                if (otherGroupName != null) {
+                                    Text(
+                                        text = if (isSelected) {
+                                            "Verrà spostata da \"$otherGroupName\""
+                                        } else {
+                                            "Già in \"$otherGroupName\""
+                                        },
+                                        color = ConfluoPrimary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     NetworkPill(network = room.network)
                                     if (room.lastMessage.isNotBlank()) {
@@ -279,7 +308,7 @@ fun MergeChatsDialog(
             TextButton(
                 enabled = selectedIds.size >= 2,
                 onClick = {
-                    onConfirm(selectedIds.toList(), "", effectiveDefaultId)
+                    onConfirm(selectedIds.toList(), editingGroup?.customName.orEmpty(), effectiveDefaultId)
                 },
             ) {
                 Text(

@@ -2,43 +2,53 @@ package it.farnararo.confluo.data
 
 import android.content.Context
 import android.util.Log
+import it.farnararo.confluo.BuildConfig
 import it.farnararo.confluo.model.BridgeCategory
 import it.farnararo.confluo.model.BridgeNetwork
 import it.farnararo.confluo.model.BridgeNetworkDetector
 import it.farnararo.confluo.model.BridgeStatus
 import it.farnararo.confluo.model.ChatMessage
 import it.farnararo.confluo.model.ChatRoomSummary
+import it.farnararo.confluo.model.DeviceContact
 import it.farnararo.confluo.model.InitialSyncState
 import it.farnararo.confluo.model.MERGED_CHATS_ACCOUNT_DATA_TYPE
 import it.farnararo.confluo.model.MergedChatGroup
 import it.farnararo.confluo.model.MergedChatsPayload
+import it.farnararo.confluo.model.MergedPayloadSource
+import it.farnararo.confluo.model.pickNewerMergedPayload
 import it.farnararo.confluo.model.MessageKind
 import it.farnararo.confluo.model.ReactionCount
 import it.farnararo.confluo.model.SendStatus
 import it.farnararo.confluo.model.SyncStatus
 import it.farnararo.confluo.model.UserSearchHit
 import it.farnararo.confluo.model.applyAutoMerge
-import it.farnararo.confluo.model.extractAutoMergeKeysForRooms
 import it.farnararo.confluo.model.isInvalidSingleWordHandleGroup
+import it.farnararo.confluo.model.unmergeGroupInPayload
+import it.farnararo.confluo.model.updateGroupInPayload
+import it.farnararo.confluo.push.NotificationHelper
 import it.farnararo.confluo.widget.InboxWidgetUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import java.util.UUID
 import org.matrix.rustcomponents.sdk.AttachmentKind
@@ -71,7 +81,10 @@ import org.matrix.rustcomponents.sdk.RoomListDynamicEntriesController
 import org.matrix.rustcomponents.sdk.RoomListEntriesDynamicFilterKind
 import org.matrix.rustcomponents.sdk.RoomListEntriesListener
 import org.matrix.rustcomponents.sdk.RoomListEntriesUpdate
+import org.matrix.rustcomponents.sdk.RoomListEntriesWithDynamicAdaptersResult
 import org.matrix.rustcomponents.sdk.RoomListService
+import org.matrix.rustcomponents.sdk.RoomListServiceState
+import org.matrix.rustcomponents.sdk.RoomListServiceStateListener
 import org.matrix.rustcomponents.sdk.RoomPreset
 import org.matrix.rustcomponents.sdk.RoomVisibility
 import org.matrix.rustcomponents.sdk.SlidingSyncVersionBuilder
@@ -91,12 +104,19 @@ import org.matrix.rustcomponents.sdk.messageEventContentFromMarkdown
 import java.io.File
 import java.util.Locale
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /** app_id dei pusher Matrix registrati da Confluo. */
 const val PUSHER_APP_ID = "it.farnararo.confluo"
-private const val ROOM_PAGE_SIZE = 80
-private const val MAX_ROOM_PAGES = 10
 private const val INITIAL_SYNC_AUTO_READ_WINDOW_MS = 180_000L
+private const val TEARDOWN_TIMEOUT_MS = 5_000L
+private const val FRESH_ROOMS_SETTLE_MS = 5_000L
+
+/** Log di debug: contengono ID di stanze e utenti, quindi solo nelle build di debug. */
+private fun logDebug(tag: String, message: String) {
+    if (BuildConfig.DEBUG) Log.d(tag, message)
+}
 
 internal fun effectiveUnreadCount(rawUnreadCount: Int, isLatestFromMe: Boolean): Int {
     return if (isLatestFromMe) 0 else rawUnreadCount.coerceAtLeast(0)
@@ -125,25 +145,102 @@ class MatrixClientManager(
     private val context: Context,
     private val sessionStore: SessionStore,
 ) {
+    /** Scope di processo: solo per lavori non legati alla sessione (es. lettura rubrica). */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Scope della sessione Matrix corrente: viene cancellato in [releaseSession] (logout, clear cache,
+     * attach fallito), così nessun lavoro della sessione precedente sopravvive al teardown.
+     */
+    @Volatile
+    private var sessionJob: Job = SupervisorJob()
+
+    @Volatile
+    private var sessionScope: CoroutineScope = CoroutineScope(sessionJob + Dispatchers.IO)
+
+    /** Incrementata a ogni teardown: i lavori della sessione precedente non devono più scrivere. */
+    private val sessionGeneration = AtomicLong(0)
+
     private val clientMutex = Mutex()
     private val contactNameResolver = ContactNameResolver(context)
     private val roomCacheStore = RoomCacheStore(context)
 
-    val deviceContacts: List<it.farnararo.confluo.model.DeviceContact>
-        get() = contactNameResolver.getDeviceContacts()
+    private val _deviceContacts = MutableStateFlow<List<DeviceContact>>(emptyList())
+
+    /** Rubrica del dispositivo, caricata su Dispatchers.IO. */
+    val deviceContactsFlow: StateFlow<List<DeviceContact>> = _deviceContacts.asStateFlow()
+    private val contactsLoading = AtomicBoolean(false)
+
+    /**
+     * Contatti in cache, senza mai interrogare la rubrica sul thread chiamante (può essere Main):
+     * se non ancora caricati restituisce una lista vuota e avvia il caricamento in background.
+     */
+    val deviceContacts: List<DeviceContact>
+        get() = contactNameResolver.cachedDeviceContacts() ?: run {
+            requestDeviceContactsLoad()
+            emptyList()
+        }
+
+    private fun requestDeviceContactsLoad() {
+        if (!contactsLoading.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                _deviceContacts.value = contactNameResolver.loadDeviceContacts()
+            } finally {
+                contactsLoading.set(false)
+            }
+        }
+    }
+
+    /** Legge la rubrica su Dispatchers.IO e aggiorna [deviceContactsFlow]. */
+    private suspend fun loadDeviceContacts(): List<DeviceContact> =
+        contactNameResolver.loadDeviceContacts().also { _deviceContacts.value = it }
 
     fun refreshContacts() {
         contactNameResolver.clearCache()
+        requestDeviceContactsLoad()
         scheduleRoomRefresh()
     }
 
+    @Volatile
     private var client: Client? = null
     private var syncService: SyncService? = null
     private var roomListService: RoomListService? = null
     private var allRoomsList: RoomList? = null
+    private var roomEntriesResult: RoomListEntriesWithDynamicAdaptersResult? = null
     private var roomListController: RoomListDynamicEntriesController? = null
+    private var roomListStateHandle: TaskHandle? = null
     private var loadedRoomPages = 1
+
+    /** Serializza tutte le modifiche (read-modify-write) del payload delle chat unite. */
+    private val mergedMutex = Mutex()
+
+    /**
+     * Diventa true solo dopo aver letto l'account data remoto dopo la prima sync della sessione:
+     * prima di allora non scriviamo nulla sul server, per non sovrascrivere le chat unite dell'utente.
+     */
+    @Volatile
+    private var remoteMergedLoaded = false
+    private val mergedReconcileStarted = AtomicBoolean(false)
+
+    /** Scritture di account data serializzate: vince sempre l'ultima (canale conflated). */
+    @Volatile
+    private var accountDataWrites: Channel<String>? = null
+
+    @Volatile
+    private var lastAutoMergeInput: Any? = null
+
+    @Volatile
+    private var lastPersistedRooms: List<ChatRoomSummary>? = null
+
+    private val syncControlMutex = Mutex()
+
+    @Volatile
+    private var syncPausedInBackground = false
+
+    /** True quando la lista stanze ha ricevuto almeno una risposta dal server in questa sessione. */
+    private val roomListSynced = MutableStateFlow(false)
+    private val roomsRefreshCount = MutableStateFlow(0L)
 
     private companion object {
         const val ROOM_PAGE_SIZE = 150
@@ -208,13 +305,16 @@ class MatrixClientManager(
     suspend fun tryRestoreSession(): Boolean = clientMutex.restoreUnlessAttached(isAttached = { client != null }) {
         withContext(Dispatchers.IO) {
             val saved = sessionStore.loadSession() ?: return@withContext false
+            var builtClient: Client? = null
             try {
-                val builtClient = buildClient(saved.homeserverUrl, discover = false)
-                builtClient.restoreSession(saved)
-                attachClient(builtClient)
+                val c = buildClient(saved.homeserverUrl, discover = false)
+                builtClient = c
+                c.restoreSession(saved)
+                attachClient(c)
                 true
             } catch (err: Exception) {
                 Log.w("ConfluoMatrix", "tryRestoreSession failed", err)
+                builtClient?.let { runCatching { it.destroy() } }
                 false
             }
         }
@@ -226,23 +326,27 @@ class MatrixClientManager(
         password: String,
     ): Result<Unit> = clientMutex.withLock {
         withContext(Dispatchers.IO) {
-            syncRetryJob?.cancel()
-            syncRetryJob = null
-            syncRetryCount = 0
             runCatching {
                 val server = homeserverUrl.trim().removeSuffix("/")
                 require(server.isNotEmpty()) { "Inserisci il server Matrix" }
+                // Nessun client deve restare vivo mentre cancelliamo gli store su disco.
+                releaseSession()
                 // Un nuovo login crea una nuova sessione/device: rimuovi eventuali residui
                 // dello store SQLite precedente che farebbero fallire builtClient.login().
                 clearLocalMatrixStores()
                 val builtClient = buildClient(server)
-                builtClient.login(
-                    username = username.trim(),
-                    password = password,
-                    initialDeviceName = "Confluo Android",
-                    deviceId = null,
-                )
-                sessionStore.saveSession(builtClient.session())
+                try {
+                    builtClient.login(
+                        username = username.trim(),
+                        password = password,
+                        initialDeviceName = "Confluo Android",
+                        deviceId = null,
+                    )
+                    sessionStore.saveSession(builtClient.session())
+                } catch (err: Throwable) {
+                    runCatching { builtClient.destroy() }
+                    throw err
+                }
                 attachClient(builtClient)
             }.onFailure { err ->
                 Log.e("ConfluoMatrix", "Login failed", err)
@@ -264,7 +368,12 @@ class MatrixClientManager(
                 val saved = sessionStore.loadSession()
                     ?: error("Nessuna sessione salvata")
                 val builtClient = buildClient(saved.homeserverUrl, discover = false)
-                builtClient.restoreSession(saved)
+                try {
+                    builtClient.restoreSession(saved)
+                } catch (err: Throwable) {
+                    runCatching { builtClient.destroy() }
+                    throw err
+                }
                 attachClient(builtClient)
             }.onFailure { err ->
                 Log.e("ConfluoMatrix", "clearCacheAndResync failed", err)
@@ -273,29 +382,98 @@ class MatrixClientManager(
     }
 
     private suspend fun teardownClientAndClearCaches(logoutFromServer: Boolean) {
-        syncRetryJob?.cancel()
-        syncRetryJob = null
-        syncRetryCount = 0
-        runCatching {
-            syncStateHandle?.cancel()
-            roomEntriesHandle?.cancel()
-            syncService?.stop()
+        releaseSession { oldClient ->
             if (logoutFromServer) {
-                client?.logout()
+                runCatching { oldClient.logout() }
+                    .onFailure { Log.w("ConfluoMatrix", "Server logout failed", it) }
             }
         }
+        resetSessionState(clearAccount = logoutFromServer)
+        if (logoutFromServer) {
+            sessionStore.clearSession()
+            NotificationHelper.cancelAccountNotifications(context)
+        }
+        roomCacheStore.clear()
+        InboxWidgetUpdater.clear(context)
+        // Solo ora che il client è distrutto possiamo cancellare gli store su disco.
+        clearLocalMatrixStores()
+    }
+
+    /**
+     * Chiude la sessione in memoria: invalida la generazione (i lavori in corso non scrivono più),
+     * cancella i job della sessione, ferma la sync e distrugge gli oggetti dell'SDK.
+     * Non tocca gli store su disco né lo stato esposto alla UI (vedi [resetSessionState]).
+     * [beforeDestroy] riceve il client ancora vivo, dopo lo stop della sync (es. per il logout sul server).
+     */
+    private suspend fun releaseSession(beforeDestroy: suspend (Client) -> Unit = {}) {
+        sessionGeneration.incrementAndGet()
+        val oldJob = sessionJob
+        val newJob = SupervisorJob()
+        sessionJob = newJob
+        sessionScope = CoroutineScope(newJob + Dispatchers.IO)
+        oldJob.cancel()
+        synchronized(refreshLock) {
+            refreshJob = null
+            refreshDirty = false
+        }
+        syncRetryJob = null
+        syncRetryCount = 0
+        autoJoinJob = null
+        accountDataWrites?.close()
+        accountDataWrites = null
+        remoteMergedLoaded = false
+        mergedReconcileStarted.set(false)
+        roomListSynced.value = false
+        syncPausedInBackground = false
+        lastAutoMergeInput = null
+        lastPersistedRooms = null
+
+        val oldClient = client
+        val oldSync = syncService
+        val oldRoomListService = roomListService
+        val oldRoomsList = allRoomsList
+        val oldEntriesResult = roomEntriesResult
+        val oldController = roomListController
+        val handles = listOfNotNull(syncStateHandle, roomEntriesHandle, roomListStateHandle)
+        client = null
+        syncService = null
+        roomListService = null
+        allRoomsList = null
+        roomEntriesResult = null
+        roomListController = null
         syncStateHandle = null
         roomEntriesHandle = null
-        roomListController = null
+        roomListStateHandle = null
         loadedRoomPages = 1
-        allRoomsList = null
-        roomListService = null
-        syncService = null
-        client = null
-        rawRooms.clear()
+
+        handles.forEach { runCatching { it.cancel() } }
+        if (oldSync != null) {
+            runCatching { withTimeoutOrNull(TEARDOWN_TIMEOUT_MS) { oldSync.stop() } }
+                .onFailure { Log.w("ConfluoMatrix", "SyncService stop failed", it) }
+        }
+        if (oldClient != null) beforeDestroy(oldClient)
+        // Attendi che i lavori cancellati escano dalle chiamate FFI prima di distruggere gli oggetti.
+        withTimeoutOrNull(TEARDOWN_TIMEOUT_MS) { oldJob.join() }
+
+        val oldRooms = synchronized(rawRooms) {
+            rawRooms.toList().also { rawRooms.clear() }
+        }
+        val queuedRooms = synchronized(attemptedAutoJoinRooms) {
+            pendingAutoJoinQueue.toList().also { pendingAutoJoinQueue.clear() }
+        }
+        handles.forEach { runCatching { it.destroy() } }
+        oldController?.let { runCatching { it.destroy() } }
+        oldEntriesResult?.let { runCatching { it.destroy() } }
+        oldRoomsList?.let { runCatching { it.destroy() } }
+        oldRoomListService?.let { runCatching { it.destroy() } }
+        oldSync?.let { runCatching { it.destroy() } }
+        (oldRooms + queuedRooms).distinct().forEach { runCatching { it.destroy() } }
+        oldClient?.let { runCatching { it.destroy() } }
+    }
+
+    /** Azzera lo stato derivato dalla sessione. Con [clearAccount] anche lo stato dell'account (logout). */
+    private fun resetSessionState(clearAccount: Boolean) {
         hiddenLeavingRoomIds.clear()
-        autoJoinJob?.cancel()
-        autoJoinJob = null
         initialSyncAutoReadDeadlines.clear()
         synchronized(attemptedAutoJoinRooms) {
             attemptedAutoJoinRooms.clear()
@@ -304,22 +482,23 @@ class MatrixClientManager(
             autoJoinTotalCount = 0
             autoJoinCompletedCount = 0
         }
+        autoMarkedOwnReadTimestamps.clear()
+        ownBridgeGhostIds.clear()
+        dmRoomNonBotMembersCache.clear()
+        syncedDmMemberRoomIds.clear()
         hasCompletedInitialRoomRefresh = false
         _rooms.value = emptyList()
         _mergedPayload.value = MergedChatsPayload()
         _syncStatus.value = SyncStatus.DISCONNECTED
         _initialSyncState.value = InitialSyncState()
-        if (logoutFromServer) {
+        if (clearAccount) {
             disconnectedBridges.value = emptySet()
             _bridgeStatuses.value = emptyList()
             _currentUserId.value = null
             _isLoggedIn.value = false
             _recoveryState.value = "UNKNOWN"
             _verificationState.value = "UNKNOWN"
-            sessionStore.clearSession()
         }
-        roomCacheStore.clear()
-        clearLocalMatrixStores()
     }
 
     private fun clearLocalMatrixStores() {
@@ -343,89 +522,174 @@ class MatrixClientManager(
             .build()
     }
 
+    /**
+     * Collega il client alla UI e avvia la sync. [client] e [isLoggedIn] vengono impostati solo
+     * dopo l'avvio della sync: se qualcosa fallisce la sessione viene chiusa e lo stato azzerato,
+     * così il manager non resta mai "mezzo collegato". In caso di errore [builtClient] viene distrutto.
+     */
     private suspend fun attachClient(builtClient: Client) {
-        client = builtClient
-        val uid = runCatching { builtClient.userId() }.getOrNull()
-        _currentUserId.value = uid
-        _homeserverDomain.value = runCatching { builtClient.userIdServerName() }.getOrNull()
-            ?: uid?.substringAfter(":", "").orEmpty()
-        _isLoggedIn.value = true
-        _syncStatus.value = SyncStatus.CONNECTING
-        hasCompletedInitialRoomRefresh = false
-        val cachedRooms = roomCacheStore.loadRooms()
-        if (cachedRooms.isNotEmpty()) {
-            _rooms.value = cachedRooms
-        }
-        refreshInitialSyncState()
+        val gen = sessionGeneration.get()
+        try {
+            val uid = runCatching { builtClient.userId() }.getOrNull()
+            _currentUserId.value = uid
+            _homeserverDomain.value = runCatching { builtClient.userIdServerName() }.getOrNull()
+                ?: uid?.substringAfter(":", "").orEmpty()
+            _syncStatus.value = SyncStatus.CONNECTING
+            hasCompletedInitialRoomRefresh = false
+            val cachedRooms = roomCacheStore.loadRooms()
+            if (cachedRooms.isNotEmpty()) {
+                _rooms.value = cachedRooms
+            }
+            lastPersistedRooms = cachedRooms
+            refreshInitialSyncState()
 
-        refreshEncryptionStatus(builtClient)
-        loadAndSyncMergedChats(builtClient)
-        disconnectedBridges.value = sessionStore.loadDisconnectedBridges()
-            .mapNotNull { name -> BridgeNetwork.entries.firstOrNull { it.name == name } }
-            .toSet()
-        updateBridgeStatuses(cachedRooms)
+            refreshEncryptionStatus(builtClient)
+            loadLocalMergedChats()
+            startAccountDataWriter(builtClient)
+            disconnectedBridges.value = sessionStore.loadDisconnectedBridges()
+                .mapNotNull { name -> BridgeNetwork.entries.firstOrNull { it.name == name } }
+                .toSet()
+            updateBridgeStatuses(cachedRooms)
 
-        val sync = builtClient.syncService().finish()
-        syncService = sync
+            val sync = builtClient.syncService().finish()
+            syncService = sync
 
-        syncStateHandle = sync.state(object : SyncServiceStateObserver {
-            override fun onUpdate(state: SyncServiceState) {
-                Log.d("ConfluoMatrix", "SyncService state -> $state")
-                val mapped = when (state) {
-                    SyncServiceState.IDLE -> SyncStatus.CONNECTING
-                    SyncServiceState.RUNNING -> SyncStatus.RUNNING
-                    SyncServiceState.TERMINATED -> SyncStatus.DISCONNECTED
-                    SyncServiceState.ERROR -> SyncStatus.ERROR
-                    SyncServiceState.OFFLINE -> SyncStatus.OFFLINE
+            syncStateHandle = sync.state(object : SyncServiceStateObserver {
+                override fun onUpdate(state: SyncServiceState) {
+                    if (gen != sessionGeneration.get()) return
+                    onSyncServiceState(state)
                 }
-                _syncStatus.value = mapped
-                refreshInitialSyncState()
-                if (state == SyncServiceState.RUNNING) {
-                    syncRetryCount = 0
-                    syncRetryJob?.cancel()
-                } else if (state == SyncServiceState.ERROR && _isLoggedIn.value && syncRetryCount < 5) {
-                    val attempt = ++syncRetryCount
-                    syncRetryJob?.cancel()
-                    syncRetryJob = scope.launch {
-                        delay(3000L * attempt)
-                        if (_isLoggedIn.value && _syncStatus.value == SyncStatus.ERROR) {
-                            Log.d("ConfluoMatrix", "Retrying syncService.start() (attempt $attempt)")
-                            runCatching { syncService?.start() }
-                                .onFailure { Log.w("ConfluoMatrix", "Sync retry failed", it) }
-                        }
+            })
+
+            val rls = sync.roomListService()
+            roomListService = rls
+            roomListStateHandle = rls.state(object : RoomListServiceStateListener {
+                override fun onUpdate(state: RoomListServiceState) {
+                    if (gen != sessionGeneration.get()) return
+                    onRoomListServiceState(builtClient, state, gen)
+                }
+            })
+            val roomsList = rls.allRooms()
+            allRoomsList = roomsList
+
+            loadedRoomPages = 1
+            val result = roomsList.entriesWithDynamicAdapters(
+                pageSize = ROOM_PAGE_SIZE.toUInt(),
+                listener = object : RoomListEntriesListener {
+                    override fun onUpdate(roomEntriesUpdate: List<RoomListEntriesUpdate>) {
+                        if (gen != sessionGeneration.get()) return
+                        applyRoomListUpdates(roomEntriesUpdate)
                     }
+                },
+            )
+            roomEntriesResult = result
+            val controller = result.controller()
+            roomListController = controller
+            roomEntriesHandle = result.entriesStream()
+            controller.setFilter(
+                RoomListEntriesDynamicFilterKind.All(
+                    listOf(
+                        RoomListEntriesDynamicFilterKind.NonLeft,
+                        RoomListEntriesDynamicFilterKind.NonSpace,
+                    ),
+                ),
+            )
+
+            sync.start()
+            client = builtClient
+            _isLoggedIn.value = true
+            refreshInitialSyncState()
+        } catch (err: Throwable) {
+            Log.w("ConfluoMatrix", "attachClient failed, rolling back", err)
+            withContext(NonCancellable) {
+                releaseSession()
+                runCatching { builtClient.destroy() }
+                resetSessionState(clearAccount = true)
+            }
+            throw err
+        }
+    }
+
+    private fun onSyncServiceState(state: SyncServiceState) {
+        logDebug("ConfluoMatrix", "SyncService state -> $state")
+        val mapped = when (state) {
+            SyncServiceState.IDLE -> SyncStatus.CONNECTING
+            SyncServiceState.RUNNING -> SyncStatus.RUNNING
+            SyncServiceState.TERMINATED -> SyncStatus.DISCONNECTED
+            SyncServiceState.ERROR -> SyncStatus.ERROR
+            SyncServiceState.OFFLINE -> SyncStatus.OFFLINE
+        }
+        _syncStatus.value = mapped
+        refreshInitialSyncState()
+        if (state == SyncServiceState.RUNNING) {
+            syncRetryCount = 0
+            syncRetryJob?.cancel()
+        } else if (state == SyncServiceState.ERROR && _isLoggedIn.value && syncRetryCount < 5) {
+            val attempt = ++syncRetryCount
+            syncRetryJob?.cancel()
+            syncRetryJob = sessionScope.launch {
+                delay(3000L * attempt)
+                if (_isLoggedIn.value && _syncStatus.value == SyncStatus.ERROR) {
+                    logDebug("ConfluoMatrix", "Retrying syncService.start() (attempt $attempt)")
+                    runCatching { syncService?.start() }
+                        .onFailure { Log.w("ConfluoMatrix", "Sync retry failed", it) }
                 }
             }
-        })
-
-        val rls = sync.roomListService()
-        roomListService = rls
-        val roomsList = rls.allRooms()
-        allRoomsList = roomsList
-
-        loadedRoomPages = 1
-        val result = roomsList.entriesWithDynamicAdapters(
-            pageSize = ROOM_PAGE_SIZE.toUInt(),
-            listener = object : RoomListEntriesListener {
-                override fun onUpdate(roomEntriesUpdate: List<RoomListEntriesUpdate>) {
-                    applyRoomListUpdates(roomEntriesUpdate)
-                }
-            },
-        )
-        val controller = result.controller()
-        roomListController = controller
-        roomEntriesHandle = result.entriesStream()
-        controller.setFilter(
-            RoomListEntriesDynamicFilterKind.All(
-                listOf(
-                    RoomListEntriesDynamicFilterKind.NonLeft,
-                    RoomListEntriesDynamicFilterKind.NonSpace,
-                ),
-            ),
-        )
-
-        sync.start()
+        }
     }
+
+    /**
+     * La RoomListService passa a SETTING_UP/RUNNING dopo la prima risposta del server: da lì
+     * l'account data remoto è affidabile e possiamo riconciliare le chat unite.
+     */
+    private fun onRoomListServiceState(c: Client, state: RoomListServiceState, gen: Long) {
+        if (state != RoomListServiceState.SETTING_UP && state != RoomListServiceState.RUNNING) return
+        roomListSynced.value = true
+        if (remoteMergedLoaded || !mergedReconcileStarted.compareAndSet(false, true)) return
+        sessionScope.launch { reconcileRemoteMergedChats(c, gen) }
+    }
+
+    /**
+     * Ferma la sync se [shouldPause] è vero (valutato sotto lock). Usato dai worker in background
+     * che hanno ripristinato la sessione solo per leggere i nuovi messaggi.
+     */
+    suspend fun pauseSyncIf(shouldPause: () -> Boolean) {
+        syncControlMutex.withLock {
+            if (!shouldPause()) return
+            val sync = syncService ?: return
+            syncPausedInBackground = true
+            runCatching { withTimeoutOrNull(TEARDOWN_TIMEOUT_MS) { sync.stop() } }
+                .onFailure { Log.w("ConfluoMatrix", "Background sync pause failed", it) }
+        }
+    }
+
+    /** Riavvia la sync se era stata messa in pausa da [pauseSyncIf]. Restituisce true se l'ha riavviata. */
+    suspend fun resumeSyncIfPaused(): Boolean = syncControlMutex.withLock {
+        if (!syncPausedInBackground) return@withLock false
+        syncPausedInBackground = false
+        val sync = syncService ?: return@withLock false
+        runCatching { sync.start() }
+            .onFailure { Log.w("ConfluoMatrix", "Sync resume failed", it) }
+            .isSuccess
+    }
+
+    /**
+     * Attende che la lista stanze rifletta la sync con il server (al massimo [timeoutMs]).
+     * Se la sync era già attiva aspetta il prossimo aggiornamento della lista (es. il messaggio del push).
+     */
+    suspend fun awaitFreshRooms(timeoutMs: Long): Boolean = withTimeoutOrNull(timeoutMs) {
+        val alreadySynced = roomListSynced.value
+        val base = roomsRefreshCount.value
+        roomListSynced.first { it }
+        if (alreadySynced) {
+            roomsRefreshCount.first { it > base }
+        } else {
+            // La prima risposta porta con sé gli aggiornamenti della lista: aspetta il refresh successivo.
+            val afterSync = roomsRefreshCount.value
+            withTimeoutOrNull(FRESH_ROOMS_SETTLE_MS) { roomsRefreshCount.first { it > afterSync } }
+        }
+        true
+    } ?: false
 
     /**
      * Registra sul homeserver un pusher HTTP che invia le notifiche al gateway Matrix
@@ -482,12 +746,13 @@ class MatrixClientManager(
 
     private fun applyRoomListUpdates(updates: List<RoomListEntriesUpdate>) {
         synchronized(rawRooms) {
-            Log.d("ConfluoMatrix", "applyRoomListUpdates: updates=${updates.size}, rawBefore=${rawRooms.size}")
+            logDebug("ConfluoMatrix", "applyRoomListUpdates: updates=${updates.size}, rawBefore=${rawRooms.size}")
             for (update in updates) {
                 when (update) {
                     is RoomListEntriesUpdate.Reset -> {
+                        // Non azzerare hiddenLeavingRoomIds: le stanze che stiamo lasciando
+                        // ricomparirebbero finché il server non conferma l'uscita.
                         rawRooms.clear()
-            hiddenLeavingRoomIds.clear()
                         rawRooms.addAll(update.values)
                     }
                     is RoomListEntriesUpdate.Append -> rawRooms.addAll(update.values)
@@ -524,7 +789,7 @@ class MatrixClientManager(
             }
         }
         if (shouldLoadNextPage) {
-            scope.launch {
+            sessionScope.launch {
                 runCatching { roomListController?.addOnePage() }
                     .onFailure { Log.w("ConfluoMatrix", "addOnePage failed", it) }
             }
@@ -536,7 +801,7 @@ class MatrixClientManager(
         synchronized(refreshLock) {
             refreshDirty = true
             if (refreshJob?.isActive == true) return
-            refreshJob = scope.launch {
+            refreshJob = sessionScope.launch {
                 while (true) {
                     synchronized(refreshLock) {
                         if (!refreshDirty) {
@@ -555,12 +820,13 @@ class MatrixClientManager(
     }
 
     private suspend fun refreshRoomsOnce() {
+            val gen = sessionGeneration.get()
             val snapshot = synchronized(rawRooms) { rawRooms.toList() }
             val joinedRooms = mutableListOf<Room>()
             val pendingBridgeInvites = mutableListOf<Pair<Room, BridgeNetwork>>()
             val domain = _homeserverDomain.value
             for (room in snapshot) {
-                val roomId = room.id()
+                val roomId = runCatching { room.id() }.getOrNull() ?: continue
                 val membership = runCatching { room.membership() }.getOrNull()
                 if (roomId in hiddenLeavingRoomIds) {
                     if (membership != null && membership != Membership.JOINED) {
@@ -586,26 +852,36 @@ class MatrixClientManager(
                 runCatching { mapRoomSummary(room) }
                     .onFailure { err ->
                         if (err is kotlinx.coroutines.CancellationException) throw err
-                        Log.w("ConfluoMatrix", "mapRoomSummary failed for ${room.id()}", err)
+                        Log.w("ConfluoMatrix", "mapRoomSummary failed", err)
                     }
                     .getOrNull()
                     ?.let { summaries.add(it) }
             }
             val bots = summaries.count { it.isBridgeBotRoom }
             val lowPrio = summaries.count { it.isLowPriority }
-            Log.d("ConfluoMatrix", "scheduleRoomRefresh: snapshot=${snapshot.size}, mapped=${summaries.size}, bots=$bots, lowPrio=$lowPrio, bridgeInvites=${pendingBridgeInvites.size}")
+            logDebug("ConfluoMatrix", "scheduleRoomRefresh: snapshot=${snapshot.size}, mapped=${summaries.size}, bots=$bots, lowPrio=$lowPrio, bridgeInvites=${pendingBridgeInvites.size}")
             val sorted = summaries.sortedWith(
                 compareByDescending<ChatRoomSummary> { it.isPinned }
                     .thenByDescending { it.lastTimestampMs },
             )
+            // Un teardown (logout/clear cache) nel frattempo: non scrivere dati della sessione vecchia.
+            if (gen != sessionGeneration.get()) return
+            val isFirstRefresh = !hasCompletedInitialRoomRefresh
             _rooms.value = sorted
             hasCompletedInitialRoomRefresh = true
-            roomCacheStore.saveRooms(sorted)
-            scope.launch { InboxWidgetUpdater.update(context, sorted) }
+            roomsRefreshCount.value = roomsRefreshCount.value + 1
+            if (sorted != lastPersistedRooms) {
+                lastPersistedRooms = sorted
+                roomCacheStore.saveRooms(sorted)
+                sessionScope.launch {
+                    if (gen == sessionGeneration.get()) InboxWidgetUpdater.update(context, sorted)
+                }
+            }
             updateBridgeStatuses(sorted)
             runAutoMergeIfEnabled(sorted)
             if (pendingBridgeInvites.isNotEmpty()) {
-                if (hasCompletedInitialRoomRefresh) {
+                // Al primo refresh gli inviti pendenti non indicano un bridge appena collegato.
+                if (!isFirstRefresh) {
                     val existingChatsByNet = _rooms.value
                         .filter { !it.isBridgeBotRoom && it.network != BridgeNetwork.MATRIX }
                         .map { it.network }
@@ -688,7 +964,7 @@ class MatrixClientManager(
         updateBridgeStatuses(_rooms.value)
         if (!shouldStart) return
 
-        autoJoinJob = scope.launch {
+        autoJoinJob = sessionScope.launch {
             var joinedAny = false
             while (true) {
                 val nextRoom = synchronized(attemptedAutoJoinRooms) {
@@ -718,7 +994,7 @@ class MatrixClientManager(
                             }
                             joined = true
                             joinedAny = true
-                            Log.d("ConfluoMatrix", "Auto-joined bridge invite room=$roomId")
+                            logDebug("ConfluoMatrix", "Auto-joined bridge invite room=$roomId")
                         }
                         break
                     }
@@ -771,14 +1047,23 @@ class MatrixClientManager(
             }
             ?: info.rawName?.takeIf { it.isNotBlank() }
             ?: info.id
-        val displayName = contactNameResolver.resolveRoomDisplayName(rawDisplayName, memberIds)
         val network = BridgeNetworkDetector.detectNetwork(
             displayName = rawDisplayName,
             topic = info.topic,
             canonicalAlias = info.canonicalAlias,
             memberUserIds = memberIds,
         )
-        val isBotRoom = BridgeNetworkDetector.isBridgeBotRoom(
+        val isWhatsAppStatus = BridgeNetworkDetector.isWhatsAppStatusRoom(
+            rawName = info.rawName ?: rawDisplayName,
+            topic = info.topic,
+            canonicalAlias = info.canonicalAlias,
+        )
+        val displayName = if (isWhatsAppStatus) {
+            "Storie WhatsApp"
+        } else {
+            contactNameResolver.resolveRoomDisplayName(rawDisplayName, memberIds)
+        }
+        val isBotRoom = !isWhatsAppStatus && BridgeNetworkDetector.isBridgeBotRoom(
             displayName = rawDisplayName,
             memberUserIds = memberIds,
             lastMessage = lastText,
@@ -826,6 +1111,7 @@ class MatrixClientManager(
             isBridgeBotRoom = isBotRoom,
             memberUserIds = memberIds,
             joinedMembersCount = info.joinedMembersCount.toInt(),
+            isWhatsAppStatus = isWhatsAppStatus,
         )
     }
 
@@ -921,7 +1207,9 @@ class MatrixClientManager(
                         !BridgeNetworkDetector.isBridgeBotUserId(uid, domain) &&
                         localpart != "subito_subito"
                 }
-                if (fetchedFromServer || collected.size >= joinedCount) {
+                // Dopo un tentativo dal server (riuscito o no) teniamo il risultato in cache finché il
+                // numero di membri non cambia: evita di rileggere i membri a ogni refresh della lista.
+                if (fetchedFromServer || collected.size >= joinedCount || roomId in syncedDmMemberRoomIds) {
                     dmRoomNonBotMembersCache[roomId] = joinedCount to filtered
                 }
                 filtered
@@ -942,7 +1230,7 @@ class MatrixClientManager(
                 ownBridgeGhostIds.addAll(detected)
             }
             if (added) {
-                Log.d("ConfluoMatrix", "Detected own bridge ghosts: $detected")
+                logDebug("ConfluoMatrix", "Detected own bridge ghosts: $detected")
             }
         }
     }
@@ -951,7 +1239,7 @@ class MatrixClientManager(
         val previous = autoMarkedOwnReadTimestamps[roomId]
         if (previous != null && previous >= timestampMs) return
         autoMarkedOwnReadTimestamps[roomId] = timestampMs
-        scope.launch {
+        sessionScope.launch {
             runCatching { room.markAsRead(ReceiptType.READ) }
                 .onFailure {
                     autoMarkedOwnReadTimestamps.remove(roomId, timestampMs)
@@ -1050,41 +1338,88 @@ class MatrixClientManager(
         updateBridgeStatuses(_rooms.value)
     }
 
-    private suspend fun loadAndSyncMergedChats(c: Client) {
+    /** Carica il payload locale. Il server viene letto solo dopo la prima sync (vedi [reconcileRemoteMergedChats]). */
+    private suspend fun loadLocalMergedChats() {
         val localPayload = sessionStore.loadMergedChatsJson()?.let { raw ->
             runCatching { mergeJson.decodeFromString<MergedChatsPayload>(raw) }.getOrNull()
         }
-        if (localPayload != null) {
-            _mergedPayload.value = localPayload
+        mergedMutex.withLock {
+            _mergedPayload.value = localPayload ?: MergedChatsPayload()
         }
-        val remoteRaw = runCatching { c.accountData(MERGED_CHATS_ACCOUNT_DATA_TYPE) }.getOrNull()
-        val remotePayload = remoteRaw?.let { raw ->
-            runCatching { mergeJson.decodeFromString<MergedChatsPayload>(raw) }.getOrNull()
-        }
-        when {
-            remotePayload != null && (localPayload == null || remotePayload.updatedAtMs >= localPayload.updatedAtMs) -> {
-                _mergedPayload.value = remotePayload
-                sessionStore.saveMergedChatsJson(mergeJson.encodeToString(MergedChatsPayload.serializer(), remotePayload))
-            }
-            localPayload != null && (remotePayload == null || localPayload.updatedAtMs > remotePayload.updatedAtMs) -> {
-                runCatching {
-                    c.setAccountData(
-                        MERGED_CHATS_ACCOUNT_DATA_TYPE,
-                        mergeJson.encodeToString(MergedChatsPayload.serializer(), localPayload),
-                    )
-                }
+    }
+
+    /** Un solo scrittore per sessione: le scritture di account data non si sovrappongono e vince l'ultima. */
+    private fun startAccountDataWriter(c: Client) {
+        val writes = Channel<String>(Channel.CONFLATED)
+        accountDataWrites = writes
+        sessionScope.launch {
+            for (encoded in writes) {
+                runCatching { c.setAccountData(MERGED_CHATS_ACCOUNT_DATA_TYPE, encoded) }
+                    .onFailure { Log.w("ConfluoMatrix", "Failed to sync merged_chats account data", it) }
             }
         }
     }
 
-    private suspend fun persistMergedPayload(updated: MergedChatsPayload) {
+    /**
+     * Dopo la prima sync l'account data remoto è affidabile: confronta con il payload locale,
+     * adotta il più recente e solo da qui abilita le scritture sul server e l'auto-merge.
+     * Così un login su un dispositivo nuovo non sovrascrive le chat unite salvate sul server.
+     */
+    private suspend fun reconcileRemoteMergedChats(c: Client, gen: Long) {
+        val remoteRaw = try {
+            c.accountData(MERGED_CHATS_ACCOUNT_DATA_TYPE)
+        } catch (err: Exception) {
+            if (err is kotlinx.coroutines.CancellationException) throw err
+            Log.w("ConfluoMatrix", "Failed to read merged_chats account data", err)
+            // Riproveremo al prossimo cambio di stato della lista stanze.
+            mergedReconcileStarted.set(false)
+            return
+        }
+        val remotePayload = remoteRaw?.let { raw ->
+            runCatching { mergeJson.decodeFromString<MergedChatsPayload>(raw) }.getOrNull()
+        }
+        mergedMutex.withLock {
+            if (gen != sessionGeneration.get()) return
+            val local = _mergedPayload.value.takeIf { it.updatedAtMs > 0L }
+            when (pickNewerMergedPayload(local = local, remote = remotePayload)) {
+                MergedPayloadSource.REMOTE -> {
+                    val remote = remotePayload ?: return
+                    _mergedPayload.value = remote
+                    sessionStore.saveMergedChatsJson(mergeJson.encodeToString(MergedChatsPayload.serializer(), remote))
+                }
+                MergedPayloadSource.LOCAL -> {
+                    val newer = local ?: return
+                    accountDataWrites?.trySend(mergeJson.encodeToString(MergedChatsPayload.serializer(), newer))
+                }
+                MergedPayloadSource.NONE -> Unit
+            }
+            remoteMergedLoaded = true
+        }
+        runAutoMergeIfEnabled(_rooms.value, force = true)
+    }
+
+    /** Da chiamare con [mergedMutex] acquisito. */
+    private suspend fun persistMergedPayloadLocked(updated: MergedChatsPayload) {
         _mergedPayload.value = updated
         val encoded = mergeJson.encodeToString(MergedChatsPayload.serializer(), updated)
         sessionStore.saveMergedChatsJson(encoded)
-        val c = client ?: return
-        scope.launch {
-            runCatching { c.setAccountData(MERGED_CHATS_ACCOUNT_DATA_TYPE, encoded) }
-                .onFailure { Log.w("ConfluoMatrix", "Failed to sync merged_chats account data", it) }
+        // Prima di aver letto il remoto non scriviamo sul server (lo faremo in reconcile se il locale è più recente).
+        if (remoteMergedLoaded) {
+            accountDataWrites?.trySend(encoded)
+        }
+    }
+
+    /**
+     * Read-modify-write atomico del payload: [transform] riceve il valore corrente e restituisce
+     * il nuovo payload (o null per non cambiare nulla).
+     */
+    private suspend fun mutateMergedPayload(transform: (MergedChatsPayload) -> MergedChatsPayload?): MergedChatsPayload? {
+        val gen = sessionGeneration.get()
+        return mergedMutex.withLock {
+            if (gen != sessionGeneration.get()) return@withLock null
+            val next = transform(_mergedPayload.value) ?: return@withLock null
+            persistMergedPayloadLocked(next)
+            next
         }
     }
 
@@ -1096,11 +1431,6 @@ class MatrixClientManager(
         val distinctIds = roomIds.distinct().filter { it.isNotBlank() }
         if (distinctIds.size < 2) return@withContext null
         val now = System.currentTimeMillis()
-        val current = _mergedPayload.value
-        val remainingGroups = current.groups.mapNotNull { g ->
-            val filtered = g.roomIds.filterNot { it in distinctIds }
-            if (filtered.size >= 2) g.copy(roomIds = filtered) else null
-        }
         val newGroup = MergedChatGroup(
             id = UUID.randomUUID().toString(),
             customName = customName.trim(),
@@ -1108,12 +1438,16 @@ class MatrixClientManager(
             defaultRoomId = defaultRoomId?.takeIf { it in distinctIds } ?: distinctIds.first(),
             updatedAtMs = now,
         )
-        persistMergedPayload(
+        mutateMergedPayload { current ->
+            val remainingGroups = current.groups.mapNotNull { g ->
+                val filtered = g.roomIds.filterNot { it in distinctIds }
+                if (filtered.size >= 2) g.copy(roomIds = filtered) else null
+            }
             current.copy(
                 groups = remainingGroups + newGroup,
                 updatedAtMs = now,
-            ),
-        )
+            )
+        } ?: return@withContext null
         newGroup
     }
 
@@ -1123,93 +1457,125 @@ class MatrixClientManager(
         defaultRoomId: String?,
         roomIds: List<String>,
     ) = withContext(Dispatchers.IO) {
-        val distinctIds = roomIds.distinct().filter { it.isNotBlank() }
-        if (distinctIds.size < 2) {
-            unmergeGroup(groupId)
-            return@withContext
-        }
+        val roomsById = _rooms.value.associateBy { it.id }
+        val contacts = loadDeviceContacts()
         val now = System.currentTimeMillis()
-        val current = _mergedPayload.value
-        val updatedGroups = current.groups.map { g ->
-            if (g.id == groupId) {
-                g.copy(
-                    customName = customName.trim(),
-                    roomIds = distinctIds,
-                    defaultRoomId = defaultRoomId?.takeIf { it in distinctIds } ?: distinctIds.first(),
-                    updatedAtMs = now,
-                )
-            } else {
-                g
-            }
+        mutateMergedPayload { current ->
+            updateGroupInPayload(
+                payload = current,
+                groupId = groupId,
+                customName = customName,
+                defaultRoomId = defaultRoomId,
+                roomIds = roomIds,
+                roomsById = roomsById,
+                nowMs = now,
+                deviceContacts = contacts,
+            )
         }
-        persistMergedPayload(current.copy(groups = updatedGroups, updatedAtMs = now))
+        Unit
     }
 
     suspend fun unmergeGroup(groupId: String) = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val current = _mergedPayload.value
-        val targetGroup = current.groups.firstOrNull { it.id == groupId } ?: return@withContext
-        val updatedGroups = current.groups.filterNot { it.id == groupId }
         val roomsById = _rooms.value.associateBy { it.id }
-        val memberRooms = targetGroup.roomIds.mapNotNull { roomsById[it] }
-        val keysToExclude = buildList {
-            targetGroup.autoMergeKey?.let { add(it) }
-            addAll(extractAutoMergeKeysForRooms(memberRooms))
-        }.distinct()
-        val updatedExcluded = (current.excludedAutoMergeKeys + keysToExclude).distinct()
-        persistMergedPayload(
-            current.copy(
-                groups = updatedGroups,
-                excludedAutoMergeKeys = updatedExcluded,
-                updatedAtMs = now,
-            ),
-        )
+        val contacts = loadDeviceContacts()
+        val now = System.currentTimeMillis()
+        mutateMergedPayload { current ->
+            unmergeGroupInPayload(
+                payload = current,
+                groupId = groupId,
+                roomsById = roomsById,
+                nowMs = now,
+                deviceContacts = contacts,
+            )
+        }
+        Unit
     }
 
     suspend fun setAutoMergeEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
-        val current = _mergedPayload.value
-        if (current.autoMergeEnabled == enabled) return@withContext
         val now = System.currentTimeMillis()
-        val updated = current.copy(autoMergeEnabled = enabled, updatedAtMs = now)
-        persistMergedPayload(updated)
-        if (enabled) {
-            runAutoMergeIfEnabled(_rooms.value)
+        val updated = mutateMergedPayload { current ->
+            if (current.autoMergeEnabled == enabled) null else current.copy(autoMergeEnabled = enabled, updatedAtMs = now)
+        }
+        if (updated != null && enabled) {
+            runAutoMergeIfEnabled(_rooms.value, force = true)
         }
     }
 
-    private suspend fun runAutoMergeIfEnabled(rooms: List<ChatRoomSummary>) {
-        val current = _mergedPayload.value
-        val roomsById = rooms.associateBy { it.id }
-        val cleanedGroups = current.groups.filterNot { isInvalidSingleWordHandleGroup(it, roomsById) }
-        val basePayload = if (cleanedGroups.size != current.groups.size) {
-            current.copy(groups = cleanedGroups, updatedAtMs = System.currentTimeMillis())
-        } else {
-            current
+    private data class AutoMergeRoomSignature(
+        val id: String,
+        val displayName: String,
+        val network: BridgeNetwork,
+        val isDirect: Boolean,
+        val isBridgeBotRoom: Boolean,
+        val isMerged: Boolean,
+        val memberUserIds: List<String>,
+    )
+
+    private data class AutoMergeInput(
+        val rooms: List<AutoMergeRoomSignature>,
+        val payload: MergedChatsPayload,
+        val contactsCount: Int,
+    )
+
+    private suspend fun runAutoMergeIfEnabled(rooms: List<ChatRoomSummary>, force: Boolean = false) {
+        // Finché non conosciamo il payload remoto, i gruppi automatici sovrascriverebbero quelli dell'utente.
+        if (!remoteMergedLoaded) return
+        val contacts = loadDeviceContacts()
+        val signatures = rooms.map {
+            AutoMergeRoomSignature(
+                id = it.id,
+                displayName = it.displayName,
+                network = it.network,
+                isDirect = it.isDirect,
+                isBridgeBotRoom = !it.isConversation,
+                isMerged = it.isMerged,
+                memberUserIds = it.memberUserIds,
+            )
         }
-        val next = applyAutoMerge(
-            rooms = rooms,
-            payload = basePayload,
-            nowMs = System.currentTimeMillis(),
-            deviceContacts = contactNameResolver.getDeviceContacts(),
-        ) ?: if (basePayload !== current) basePayload else return
-        val addedCount = next.groups.size - current.groups.size
-        Log.d(
-            "ConfluoMerge",
-            "Auto-merge applied: totalGroups=${next.groups.size}, deltaGroups=$addedCount, eligibleRooms=${rooms.count { !it.isBridgeBotRoom && it.isDirect }}",
-        )
-        persistMergedPayload(next)
+        val gen = sessionGeneration.get()
+        mergedMutex.withLock {
+            if (gen != sessionGeneration.get()) return
+            val current = _mergedPayload.value
+            val input = AutoMergeInput(signatures, current, contacts.size)
+            // Stesse stanze, stesso payload, stessa rubrica: il risultato non cambierebbe.
+            if (!force && input == lastAutoMergeInput) return
+            lastAutoMergeInput = input
+            val roomsById = rooms.associateBy { it.id }
+            val cleanedGroups = current.groups.filterNot { isInvalidSingleWordHandleGroup(it, roomsById) }
+            val basePayload = if (cleanedGroups.size != current.groups.size) {
+                current.copy(groups = cleanedGroups, updatedAtMs = System.currentTimeMillis())
+            } else {
+                current
+            }
+            val next = applyAutoMerge(
+                rooms = rooms,
+                payload = basePayload,
+                nowMs = System.currentTimeMillis(),
+                deviceContacts = contacts,
+            ) ?: if (basePayload !== current) basePayload else return
+            val addedCount = next.groups.size - current.groups.size
+            logDebug(
+                "ConfluoMerge",
+                "Auto-merge applied: totalGroups=${next.groups.size}, deltaGroups=$addedCount, eligibleRooms=${rooms.count { !it.isBridgeBotRoom && it.isDirect }}",
+            )
+            persistMergedPayloadLocked(next)
+            lastAutoMergeInput = AutoMergeInput(signatures, next, contacts.size)
+        }
     }
 
     suspend fun dismissMergeSuggestion(key: String) = withContext(Dispatchers.IO) {
-        val current = _mergedPayload.value
-        if (key in current.dismissedSuggestionKeys) return@withContext
         val now = System.currentTimeMillis()
-        persistMergedPayload(
-            current.copy(
-                dismissedSuggestionKeys = current.dismissedSuggestionKeys + key,
-                updatedAtMs = now,
-            ),
-        )
+        mutateMergedPayload { current ->
+            if (key in current.dismissedSuggestionKeys) {
+                null
+            } else {
+                current.copy(
+                    dismissedSuggestionKeys = current.dismissedSuggestionKeys + key,
+                    updatedAtMs = now,
+                )
+            }
+        }
+        Unit
     }
 
     private suspend fun leaveAndForgetRoom(room: Room) {

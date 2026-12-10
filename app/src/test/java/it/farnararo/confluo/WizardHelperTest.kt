@@ -1,5 +1,6 @@
 package it.farnararo.confluo
 
+import it.farnararo.confluo.ui.describeWizardCommand
 import it.farnararo.confluo.ui.extractCancelCommand
 import it.farnararo.confluo.ui.isOngoingLoginMessage
 import org.junit.Assert.assertEquals
@@ -26,5 +27,14 @@ class WizardHelperTest {
             "cancel",
             extractCancelCommand("You already have a login in progress."),
         )
+    }
+
+    @Test
+    fun `wizard command description never contains arguments`() {
+        val secretCmd = "login cookies {\"li_at\":\"secret-token\"}"
+        val described = describeWizardCommand(secretCmd)
+        assertEquals("'login' (length=${secretCmd.length})", described)
+        assertFalse(described.contains("secret"))
+        assertEquals("'!wa login' (length=20)", describeWizardCommand("!wa login +393331234"))
     }
 }

@@ -18,12 +18,14 @@ Before running any installation commands, ask the user for the following (in a s
    - Matrix server name (`MATRIX_DOMAIN`, e.g. `example.com`)
    - Homeserver subdomain (e.g. `matrix.example.com`)
    - Push subdomain if enabling UnifiedPush (e.g. `ntfy.example.com`)
-2. **Initial Matrix admin username** (e.g. `alice`) and whether federation should be **disabled** (recommended for personal/family servers) or enabled.
+2. **Initial Matrix admin username** (e.g. `alice`). Federation is **disabled by default** (`federation_domain_whitelist: []`, as `confluo_setup.py` configures it); only ask whether the user explicitly wants to enable it.
 3. **Bridges to enable** from `docker-compose.yml` profiles: `whatsapp`, `telegram`, `signal`, `meta` (Messenger), `instagram` (Instagram DM), `discord`.
    - If `telegram` is selected, the user will need a Telegram `api_id` and `api_hash` from <https://my.telegram.org>.
 4. **Push notifications** (`push` profile using `ntfy` as UnifiedPush + Matrix push gateway): yes/no (recommended: yes).
 5. **AI Assistants** (`ai` profile): which bots to enable (`claudebot`, `chatgptbot`, `grokbot`, `musebot`) and their API keys or local OpenAI-compatible URL (e.g. Ollama).
-6. **Reverse proxy**: whether Caddy (recommended, see [`Caddyfile.example`](Caddyfile.example)) or an existing Nginx/Traefik/NPM instance will handle TLS.
+6. **Marketplace bridges** (`custom` profile, alias `subito`): whether to enable the custom bridge for Subito.it, Vinted and eBay.
+7. **`ALLOWED_USERS`**: the Matrix IDs allowed to use the AI bots and the custom bridge (usually just `@<admin_user>:<MATRIX_DOMAIN>`). Both services refuse everyone when it is empty.
+8. **Reverse proxy**: whether Caddy (recommended, see [`Caddyfile.example`](Caddyfile.example)) or an existing Nginx/Traefik/NPM instance will handle TLS.
 
 ---
 
@@ -58,6 +60,7 @@ POSTGRES_USER=synapse
 POSTGRES_PASSWORD=<generated_strong_password>
 POSTGRES_DB=synapse
 NTFY_BASE_URL=https://ntfy.example.com
+ALLOWED_USERS=@<admin_user>:example.com
 ```
 
 ---
@@ -92,7 +95,7 @@ docker compose run --rm synapse generate
      experimental_features:
        msc4186_enabled: true
      ```
-   - **If private (no federation)** and increase upload limit for media bridges:
+   - **Disable federation** (default for Confluo: private server) and increase the upload limit for media bridges:
      ```yaml
      federation_domain_whitelist: []
      max_upload_size: 100M
@@ -135,7 +138,7 @@ Configure the reverse proxy to terminate TLS and route traffic (see [`Caddyfile.
    - `Content-Type: application/json`
    - `Access-Control-Allow-Origin: *`
    - Body: `{"m.homeserver":{"base_url":"https://matrix.<MATRIX_DOMAIN>"}}`
-2. `https://<MATRIX_DOMAIN>/.well-known/matrix/server` (needed if federation is enabled):
+2. `https://<MATRIX_DOMAIN>/.well-known/matrix/server`: **skip it** with the default setup, where federation is disabled. Only if the user asked for federation (and you removed `federation_domain_whitelist: []`), serve:
    - `Content-Type: application/json`
    - Body: `{"m.server":"matrix.<MATRIX_DOMAIN>:443"}`
 3. `https://matrix.<MATRIX_DOMAIN>`:
@@ -213,7 +216,9 @@ Repeat for **each** requested bridge `<name>`:
 4. **Register the appservice in Synapse**:
    ```bash
    cp ./data/bridges/<name>/registration.yaml ./data/synapse/appservices/<name>.yaml
-   chmod 644 ./data/synapse/appservices/<name>.yaml
+   # Contains the appservice tokens: readable only by the Synapse user (owner of ./data/synapse).
+   sudo chown --reference=./data/synapse ./data/synapse/appservices/<name>.yaml
+   chmod 600 ./data/synapse/appservices/<name>.yaml
    ```
    Add `/data/appservices/<name>.yaml` under `app_service_config_files:` in `./data/synapse/homeserver.yaml`:
    ```yaml
@@ -272,16 +277,43 @@ The `ai-bot` service runs `@claudebot`, `@chatgptbot`, `@grokbot`, and `@musebot
 2. Create the state directory with writable permissions for the container user (`1000`):
    ```bash
    mkdir -p ./data/ai-bot
-   chown 1000:1000 ./data/ai-bot
+   sudo chown 1000:1000 ./data/ai-bot
+   chmod 700 ./data/ai-bot
    ```
 
 3. Update `.env` with `ALLOWED_USERS=@<admin_user>:<MATRIX_DOMAIN>` and the credentials/keys for the enabled bots (`CLAUDE_BOT_PASSWORD` + `ANTHROPIC_API_KEY`, etc.).
 
-4. Build and start:
+4. Build and start (only after step 1: a bot whose user does not exist keeps retrying the login with backoff):
    ```bash
    docker compose --profile ai up -d --build
    docker compose logs --tail=20 ai-bot
    ```
+
+---
+
+## 7b. Marketplace Bridges (`--profile custom`, Optional)
+
+The `custom-bridge` service is a Matrix Application Service for Subito.it (`@subitobot`), Vinted (`@vintedbot`) and eBay (`@ebaybot`). See [`custom-bridge/README.md`](custom-bridge/README.md).
+
+1. Prepare the data directory and registration (random tokens):
+   ```bash
+   mkdir -p ./data/bridges/custom
+   sudo chown 1000:1000 ./data/bridges/custom
+   cp custom-bridge/registration.yaml.example ./data/bridges/custom/registration.yaml
+   sed -i "s/REPLACE_WITH_RANDOM_AS_TOKEN/$(openssl rand -hex 32)/; s/REPLACE_WITH_RANDOM_HS_TOKEN/$(openssl rand -hex 32)/" ./data/bridges/custom/registration.yaml
+   cp ./data/bridges/custom/registration.yaml ./data/synapse/appservices/custom-bridge-registration.yaml
+   ```
+   Make both copies readable only by the container user that reads them (`custom-bridge` runs as `1000`, Synapse as the owner of `./data/synapse`).
+2. Register `/data/appservices/custom-bridge-registration.yaml` under `app_service_config_files:` in `homeserver.yaml`.
+3. Make sure `ALLOWED_USERS` is set in `.env`: with an empty value the bridge ignores every user (the startup log warns about it), and new chat rooms are always created for the **first** user in the list (sessions are per bridge, not per user).
+4. Start and check the health:
+   ```bash
+   docker compose restart synapse
+   docker compose --profile custom up -d --build
+   docker compose ps custom-bridge   # should become "healthy"
+   ```
+
+> **Note for the user:** the bridge stores portal cookies/tokens in plaintext in `./data/bridges/custom/bridge.db`. Login messages are redacted from the management room when the bot has permission; otherwise the user must delete them.
 
 ---
 
@@ -295,4 +327,5 @@ Run these checks before reporting completion to the user:
 - [ ] `enable_registration: false` is set in `data/synapse/homeserver.yaml`
 - [ ] Every enabled bridge has restricted `permissions` (no `*` wildcard) and no errors in `docker compose logs`
 - [ ] `ntfy` health endpoint returns `{"healthy":true}` (if `push` enabled)
+- [ ] `ALLOWED_USERS` is set in `.env` (if `ai` or `custom` enabled) and `custom-bridge` is `healthy`
 - [ ] `.env` has `chmod 600` and `git status` shows no untracked secrets
