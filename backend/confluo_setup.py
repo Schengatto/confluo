@@ -34,6 +34,9 @@ MAUTRIX_BRIDGES = {
     "meta": "mautrix-meta",
     "instagram": "mautrix-instagram",
     "discord": "mautrix-discord",
+    "linkedin": "mautrix-linkedin",
+    "gmessages": "mautrix-gmessages",
+    "slack": "mautrix-slack",
 }
 
 DEFAULT_PROFILES = [
@@ -43,6 +46,9 @@ DEFAULT_PROFILES = [
     "meta",
     "instagram",
     "discord",
+    "linkedin",
+    "gmessages",
+    "slack",
     "push",
     "custom",
 ]
@@ -54,6 +60,9 @@ ALL_PROFILES = [
     "meta",
     "instagram",
     "discord",
+    "linkedin",
+    "gmessages",
+    "slack",
     "push",
     "ai",
     "custom",
@@ -565,7 +574,7 @@ def prompt_interactive(detected_ts_domain: str | None) -> SetupConfig:
         print("  -> Password admin generata automaticamente.")
 
     print("\nProfili disponibili:")
-    print("  Messaggistica: whatsapp, telegram, signal, meta, instagram, discord")
+    print("  Messaggistica: whatsapp, telegram, signal, meta, instagram, discord, linkedin, gmessages, slack")
     print("  Extra:         push (notifiche ntfy), ai (bot AI), custom (Subito/Vinted/eBay)")
     default_csv = ",".join(DEFAULT_PROFILES)
     raw_profiles = input(f"Quali profili vuoi attivare? [{default_csv}]: ").strip()

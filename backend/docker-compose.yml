@@ -117,6 +117,42 @@ services:
     volumes:
       - ./data/bridges/discord:/data
 
+  mautrix-linkedin:
+    image: dock.mau.dev/mautrix/linkedin:latest
+    profiles: ["linkedin"]
+    restart: unless-stopped
+    environment:
+      UID: ${HOST_UID:-1337}
+      GID: ${HOST_GID:-1337}
+    depends_on:
+      - synapse
+    volumes:
+      - ./data/bridges/linkedin:/data
+
+  mautrix-gmessages:
+    image: dock.mau.dev/mautrix/gmessages:latest
+    profiles: ["gmessages"]
+    restart: unless-stopped
+    environment:
+      UID: ${HOST_UID:-1337}
+      GID: ${HOST_GID:-1337}
+    depends_on:
+      - synapse
+    volumes:
+      - ./data/bridges/gmessages:/data
+
+  mautrix-slack:
+    image: dock.mau.dev/mautrix/slack:latest
+    profiles: ["slack"]
+    restart: unless-stopped
+    environment:
+      UID: ${HOST_UID:-1337}
+      GID: ${HOST_GID:-1337}
+    depends_on:
+      - synapse
+    volumes:
+      - ./data/bridges/slack:/data
+
   # --- Optional Push (enable via --profile push) ---
   # ntfy fa sia da server UnifiedPush sia da gateway push Matrix
   # (https://ntfy.example.com/_matrix/push/v1/notify): Sygnal non serve.
