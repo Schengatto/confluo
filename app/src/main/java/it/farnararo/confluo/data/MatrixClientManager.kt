@@ -335,6 +335,7 @@ class MatrixClientManager(
     private val autoMarkedOwnReadTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val initialSyncAutoReadDeadlines = java.util.concurrent.ConcurrentHashMap<BridgeNetwork, Long>()
     private val ownBridgeGhostIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val confirmedOwnCustomGhosts = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val dmRoomNonBotMembersCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Set<String>>>()
     private val lastValidMessageCache = java.util.concurrent.ConcurrentHashMap<String, RoomMessagePreview>()
     private val previewFallbackAttemptedRooms = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -578,6 +579,7 @@ class MatrixClientManager(
         }
         autoMarkedOwnReadTimestamps.clear()
         ownBridgeGhostIds.clear()
+        confirmedOwnCustomGhosts.clear()
         dmRoomNonBotMembersCache.clear()
         lastValidMessageCache.clear()
         previewFallbackAttemptedRooms.clear()
@@ -1153,8 +1155,12 @@ class MatrixClientManager(
         val info = room.roomInfo()
         val latest = room.latestEvent()
         val myId = _currentUserId.value
-        val currentOwnGhosts = synchronized(ownBridgeGhostIds) { ownBridgeGhostIds.toSet() }
-        val (livePreview, serviceTs) = extractLiveMessagePreview(latest)
+        val homeserverDomain = myId?.substringAfter(':', "")?.takeIf { it.isNotBlank() }
+        val heroNames = info.heroes.associate { it.userId to it.displayName }
+        val (livePreview, serviceTs) = extractLiveMessagePreview(latest, heroNames, homeserverDomain)
+        val currentOwnGhosts = synchronized(ownBridgeGhostIds) {
+            ownBridgeGhostIds.toSet() + synchronized(confirmedOwnCustomGhosts) { confirmedOwnCustomGhosts.toSet() }
+        }
         if (livePreview != null && !livePreview.isLocalPending) {
             lastValidMessageCache[info.id] = livePreview
             previewFallbackAttemptedRooms.remove(info.id)
@@ -1269,17 +1275,26 @@ class MatrixClientManager(
         }
     }
 
-    private fun extractLiveMessagePreview(latest: LatestEventValue): Pair<RoomMessagePreview?, Long> {
+    private fun extractLiveMessagePreview(
+        latest: LatestEventValue,
+        heroDisplayNames: Map<String, String?>,
+        homeserverDomain: String?,
+    ): Pair<RoomMessagePreview?, Long> {
         return when (latest) {
             is LatestEventValue.Remote -> {
                 val ts = latest.timestamp.toLong()
                 val text = extractPreviewText(latest.content)
+                val senderName = heroDisplayNames[latest.sender]
+                val isCustomSelf = isOwnCustomBridgeGhost(latest.sender, senderName, homeserverDomain)
+                if (isCustomSelf) {
+                    confirmedOwnCustomGhosts.add(latest.sender)
+                }
                 if (text != null) {
                     RoomMessagePreview(
                         text = text,
                         timestampMs = ts,
                         senderId = latest.sender,
-                        isOwn = latest.isOwn,
+                        isOwn = latest.isOwn || isCustomSelf,
                     ) to ts
                 } else {
                     null to ts
@@ -1376,15 +1391,21 @@ class MatrixClientManager(
     }
 
     private fun findLatestValidPreviewInItems(items: List<TimelineItem>): RoomMessagePreview? {
+        val homeserverDomain = _currentUserId.value?.substringAfter(':', "")?.takeIf { it.isNotBlank() }
         synchronized(items) {
             for (i in items.lastIndex downTo 0) {
                 val event = items[i].asEvent() ?: continue
                 val text = extractPreviewText(event.content) ?: continue
+                val senderName = (event.senderProfile as? ProfileDetails.Ready)?.displayName
+                val isCustomSelf = isOwnCustomBridgeGhost(event.sender, senderName, homeserverDomain)
+                if (isCustomSelf) {
+                    confirmedOwnCustomGhosts.add(event.sender)
+                }
                 return RoomMessagePreview(
                     text = text,
                     timestampMs = event.timestamp.toLong(),
                     senderId = event.sender,
-                    isOwn = event.isOwn,
+                    isOwn = event.isOwn || isCustomSelf,
                 )
             }
             return null
@@ -1411,12 +1432,22 @@ class MatrixClientManager(
             } else {
                 val collected = mutableSetOf<String>()
                 runCatching {
-                    room.roomInfo().heroes.forEach { collected.add(it.userId) }
+                    room.roomInfo().heroes.forEach { hero ->
+                        collected.add(hero.userId)
+                        if (isOwnCustomBridgeGhost(hero.userId, hero.displayName, domain)) {
+                            confirmedOwnCustomGhosts.add(hero.userId)
+                        }
+                    }
                 }
                 runCatching {
                     room.membersNoSync().use { iter ->
                         val chunk = iter.nextChunk(10u)
-                        chunk?.forEach { m -> collected.add(m.userId) }
+                        chunk?.forEach { m ->
+                            collected.add(m.userId)
+                            if (isOwnCustomBridgeGhost(m.userId, m.displayName, domain)) {
+                                confirmedOwnCustomGhosts.add(m.userId)
+                            }
+                        }
                     }
                 }
                 (runCatching { room.latestEvent() }.getOrNull() as? LatestEventValue.Remote)
@@ -1432,7 +1463,12 @@ class MatrixClientManager(
                     runCatching {
                         room.members().use { iter ->
                             val chunk = iter.nextChunk(10u)
-                            chunk?.forEach { m -> collected.add(m.userId) }
+                            chunk?.forEach { m ->
+                                collected.add(m.userId)
+                                if (isOwnCustomBridgeGhost(m.userId, m.displayName, domain)) {
+                                    confirmedOwnCustomGhosts.add(m.userId)
+                                }
+                            }
                         }
                         fetchedFromServer = true
                     }
@@ -1460,7 +1496,8 @@ class MatrixClientManager(
                 dmGhostsByNetwork.getOrPut(net) { mutableListOf() }.add(ghosts)
             }
         }
-        val detected = findOwnBridgeGhostIds(dmGhostsByNetwork)
+        val detected = findOwnBridgeGhostIds(dmGhostsByNetwork) +
+            synchronized(confirmedOwnCustomGhosts) { confirmedOwnCustomGhosts.toSet() }
         val changed = synchronized(ownBridgeGhostIds) {
             if (ownBridgeGhostIds == detected) {
                 false
