@@ -36,10 +36,17 @@ internal class EmailLoginFormState {
     var smtpHost by mutableStateOf("")
     var smtpPort by mutableStateOf<Int?>(null)
     var advancedExpanded by mutableStateOf(false)
+    var useMicrosoft by mutableStateOf(false)
 
-    val isValid: Boolean get() = isEmailLoginInputValid(email, password)
+    val isValid: Boolean
+        get() = if (useMicrosoft) isMicrosoftEmailLoginInputValid(email) else isEmailLoginInputValid(email, password)
 
-    fun toLoginCommand(): String = buildEmailLoginCommand(email, password, imapHost, smtpHost, smtpPort)
+    fun toLoginCommand(): String =
+        if (useMicrosoft) {
+            buildMicrosoftEmailLoginCommand(email)
+        } else {
+            buildEmailLoginCommand(email, password, imapHost, smtpHost, smtpPort)
+        }
 }
 
 @Composable
@@ -61,13 +68,21 @@ internal fun EmailLoginDialog(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = "Usa una password per le app (Gmail, iCloud, Yahoo). Outlook e Microsoft 365 non sono supportati.",
+                    text = "Usa una password per le app (Gmail, iCloud, Yahoo). Per Outlook, Hotmail e Microsoft 365 scegli Account Microsoft.",
                     color = ConfluoTextSecondary,
                     fontSize = 12.sp,
                 )
-                if (!errorMessage.isNullOrBlank()) {
+                val deviceCode = parseMicrosoftDeviceCode(errorMessage)
+                if (deviceCode != null) {
+                    MicrosoftDeviceCodePanel(deviceCode)
+                } else if (!errorMessage.isNullOrBlank()) {
                     Text(text = errorMessage, color = ConfluoError, fontSize = 12.sp)
                 }
+                FilterChip(
+                    selected = form.useMicrosoft,
+                    onClick = { form.useMicrosoft = !form.useMicrosoft },
+                    label = { Text("Account Microsoft (Outlook, Hotmail, 365)") },
+                )
                 OutlinedTextField(
                     value = form.email,
                     onValueChange = { form.email = it },
@@ -76,20 +91,8 @@ internal fun EmailLoginDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = form.password,
-                    onValueChange = { form.password = it },
-                    label = { Text("Password per le app") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                TextButton(onClick = { form.advancedExpanded = !form.advancedExpanded }) {
-                    Text(if (form.advancedExpanded) "Nascondi server avanzati" else "Server avanzati")
-                }
-                if (form.advancedExpanded) {
-                    EmailAdvancedServerFields(form)
+                if (!form.useMicrosoft) {
+                    EmailPasswordLoginFields(form)
                 }
             }
         },
@@ -108,6 +111,25 @@ internal fun EmailLoginDialog(
             }
         },
     )
+}
+
+@Composable
+private fun EmailPasswordLoginFields(form: EmailLoginFormState) {
+    OutlinedTextField(
+        value = form.password,
+        onValueChange = { form.password = it },
+        label = { Text("Password per le app") },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    TextButton(onClick = { form.advancedExpanded = !form.advancedExpanded }) {
+        Text(if (form.advancedExpanded) "Nascondi server avanzati" else "Server avanzati")
+    }
+    if (form.advancedExpanded) {
+        EmailAdvancedServerFields(form)
+    }
 }
 
 @Composable

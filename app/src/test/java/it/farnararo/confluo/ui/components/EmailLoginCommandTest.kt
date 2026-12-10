@@ -85,6 +85,30 @@ class EmailLoginCommandTest {
     }
 
     @Test
+    fun buildsMicrosoftCommand() {
+        assertEquals(
+            """login {"email":"mario@hotmail.it","provider":"microsoft"}""",
+            buildMicrosoftEmailLoginCommand(" mario@hotmail.it "),
+        )
+    }
+
+    @Test
+    fun escapesMicrosoftEmail() {
+        assertEquals(
+            """login {"email":"a\"b@c.it","provider":"microsoft"}""",
+            buildMicrosoftEmailLoginCommand("a\"b@c.it"),
+        )
+    }
+
+    @Test
+    fun validatesMicrosoftEmailWithoutPassword() {
+        assertTrue(isMicrosoftEmailLoginInputValid(" mario@outlook.com "))
+        assertFalse(isMicrosoftEmailLoginInputValid("mario"))
+        assertFalse(isMicrosoftEmailLoginInputValid("mario@localhost"))
+        assertFalse(isMicrosoftEmailLoginInputValid(""))
+    }
+
+    @Test
     fun keepsLeadingAndTrailingSpacesInPassword() {
         assertEquals(
             """login {"email":"a@b.it","password":"  pw  "}""",

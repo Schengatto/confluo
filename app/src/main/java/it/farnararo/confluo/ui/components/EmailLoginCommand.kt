@@ -10,6 +10,12 @@ internal fun emailLoginErrorMessage(botMessage: String?): String? =
 internal fun isEmailLoginInputValid(email: String, password: String): Boolean =
     isPlausibleEmailAddress(email.trim()) && password.isNotBlank()
 
+internal fun isMicrosoftEmailLoginInputValid(email: String): Boolean =
+    isPlausibleEmailAddress(email.trim())
+
+internal fun buildMicrosoftEmailLoginCommand(email: String): String =
+    """login {"email":${jsonString(email.trim())},"provider":"microsoft"}"""
+
 private fun isPlausibleEmailAddress(address: String): Boolean {
     if (address.count { it == '@' } != 1 || address.any { it.isWhitespace() }) return false
     val localPart = address.substringBefore('@')
