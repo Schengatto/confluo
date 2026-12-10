@@ -2,12 +2,16 @@
 
 import imaplib
 import ssl
+import re
 from datetime import date
+from typing import Any, Callable
 
 from ..base import ConnectorError, SessionExpiredError
 from .settings import ALLOWED_IMAP_PORTS, MailAccount
 
 CONNECTION_TIMEOUT_SECONDS = 20
+TRANSIENT_RESPONSE_MARKERS = ("[UNAVAILABLE]", "[ALERT]", "TOO MANY", "TEMPORARY")
+CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
 MAX_THREAD_MESSAGES = 50
 MONTH_ABBREVIATIONS = (
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -16,6 +20,19 @@ MONTH_ABBREVIATIONS = (
 
 def _imap_date(value: date) -> str:
     return f"{value.day:02d}-{MONTH_ABBREVIATIONS[value.month - 1]}-{value.year}"
+
+
+def _is_transient_rejection(message: str) -> bool:
+    upper = message.upper()
+    return any(marker in upper for marker in TRANSIENT_RESPONSE_MARKERS)
+
+
+def create_mailbox(factory: Callable[[MailAccount], Any], account: MailAccount) -> Any:
+    """Build a mailbox, turning an invalid stored configuration into ConnectorError."""
+    try:
+        return factory(account)
+    except ValueError as exc:
+        raise ConnectorError(f"Configurazione IMAP non valida: {exc}") from exc
 
 
 def _quoted(value: str) -> str:
@@ -33,23 +50,50 @@ class ImapMailbox:
         self._client: imaplib.IMAP4_SSL | None = None
 
     def login(self) -> None:
-        """Connect over TLS, authenticate and select INBOX read-only."""
+        """Connect over TLS, authenticate and select INBOX read-only.
+
+        Raises SessionExpiredError only when the server rejects the credentials;
+        connection, transient and mailbox errors raise ConnectorError.
+        """
+        self._connect()
+        self._authenticate()
+        self._select_inbox()
+
+    def _connect(self) -> None:
         try:
-            client = imaplib.IMAP4_SSL(
+            self._client = imaplib.IMAP4_SSL(
                 self._account.imap_host,
                 self._account.imap_port,
                 ssl_context=ssl.create_default_context(),
                 timeout=CONNECTION_TIMEOUT_SECONDS,
             )
-            self._client = client
-            client.login(self._account.address, self._account.password)
-            client.select("INBOX", readonly=True)
+        except (imaplib.IMAP4.error, OSError) as exc:
+            raise ConnectorError(f"Connessione IMAP fallita: {exc}") from exc
+
+    def _authenticate(self) -> None:
+        try:
+            self._connected().login(self._account.address, self._account.password)
+        except imaplib.IMAP4.abort as exc:
+            self.close()
+            raise ConnectorError(f"Connessione IMAP interrotta: {exc}") from exc
         except imaplib.IMAP4.error as exc:
             self.close()
+            if _is_transient_rejection(str(exc)):
+                raise ConnectorError(f"Server IMAP non disponibile: {exc}") from exc
             raise SessionExpiredError(f"Accesso IMAP rifiutato: {exc}") from exc
         except OSError as exc:
             self.close()
             raise ConnectorError(f"Connessione IMAP fallita: {exc}") from exc
+
+    def _select_inbox(self) -> None:
+        try:
+            status, _ = self._connected().select("INBOX", readonly=True)
+        except (imaplib.IMAP4.error, OSError) as exc:
+            self.close()
+            raise ConnectorError(f"Apertura INBOX fallita: {exc}") from exc
+        if status != "OK":
+            self.close()
+            raise ConnectorError("Apertura INBOX fallita")
 
     def uid_validity(self) -> int:
         """UIDVALIDITY of the selected INBOX."""
@@ -78,7 +122,7 @@ class ImapMailbox:
 
     def search_thread(self, root_id: str) -> list[bytes]:
         """Raw messages whose Message-ID or References contain root_id (newest last)."""
-        if not root_id.isascii():
+        if not root_id.isascii() or CONTROL_CHARACTERS.search(root_id):
             return []
         needle = _quoted(root_id)
         uids = self._search("OR", "HEADER", "Message-ID", needle, "HEADER", "References", needle)

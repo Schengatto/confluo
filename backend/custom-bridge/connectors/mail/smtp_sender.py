@@ -10,6 +10,7 @@ from .settings import ALLOWED_SMTP_PORTS, MailAccount
 
 CONNECTION_TIMEOUT_SECONDS = 20
 IMPLICIT_TLS_PORT = 465
+CREDENTIAL_REJECTION_CODES = frozenset({530, 534, 535})
 
 
 class SmtpSender:
@@ -91,7 +92,9 @@ class _AuthenticatedSmtp:
             client.login(account.address, account.password)
         except smtplib.SMTPAuthenticationError as exc:
             self._quit()
-            raise SessionExpiredError(f"Accesso SMTP rifiutato: {exc}") from exc
+            if exc.smtp_code in CREDENTIAL_REJECTION_CODES:
+                raise SessionExpiredError(f"Accesso SMTP rifiutato: {exc}") from exc
+            raise ConnectorError(f"Autenticazione SMTP temporaneamente non riuscita: {exc}") from exc
         except (smtplib.SMTPException, OSError) as exc:
             self._quit()
             raise ConnectorError(f"Connessione SMTP fallita: {exc}") from exc

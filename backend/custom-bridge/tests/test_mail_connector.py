@@ -39,6 +39,7 @@ class MailboxState:
         self.logins = 0
         self.closes = 0
         self.always_return_last = False
+        self.on_fetch = None
 
     def factory(self, account):
         return FakeMailbox(self)
@@ -68,6 +69,8 @@ class FakeMailbox:
         return uids
 
     def fetch(self, uid):
+        if self.state.on_fetch:
+            self.state.on_fetch(uid)
         return self.state.messages[uid]
 
     def search_thread(self, root_id):
@@ -339,6 +342,7 @@ def test_rejected_ports_never_open_socket(monkeypatch):
 class RecordingSmtp:
     instances = []
     auth_error = False
+    auth_code = 535
 
     def __init__(self, host, port, **kwargs):
         self.kind = type(self).__name__
@@ -351,7 +355,7 @@ class RecordingSmtp:
 
     def login(self, user, password):
         if RecordingSmtp.auth_error:
-            raise smtplib.SMTPAuthenticationError(535, b"bad")
+            raise smtplib.SMTPAuthenticationError(RecordingSmtp.auth_code, b"bad")
         self.calls.append(("login", user))
 
     def send_message(self, message):
@@ -369,6 +373,7 @@ class RecordingSmtpSsl(RecordingSmtp):
 def smtp_recorder(monkeypatch):
     RecordingSmtp.instances = []
     RecordingSmtp.auth_error = False
+    RecordingSmtp.auth_code = 535
     monkeypatch.setattr(smtplib, "SMTP", RecordingSmtp)
     monkeypatch.setattr(smtplib, "SMTP_SSL", RecordingSmtpSsl)
 
@@ -461,3 +466,207 @@ def test_imap_auth_failure_is_session_expired(imap_recorder):
     RecordingImap.login_error = True
     with pytest.raises(SessionExpiredError):
         ImapMailbox(smtp_account(465)).login()
+
+
+class ScriptedImap:
+    connect_error = None
+    login_error = None
+    select_result = ("OK", [b"3"])
+    select_error = None
+
+    def __init__(self, host, port, **kwargs):
+        if ScriptedImap.connect_error:
+            raise ScriptedImap.connect_error
+
+    def login(self, user, password):
+        if ScriptedImap.login_error:
+            raise ScriptedImap.login_error
+
+    def select(self, folder, readonly=False):
+        if ScriptedImap.select_error:
+            raise ScriptedImap.select_error
+        return ScriptedImap.select_result
+
+    def logout(self):
+        return "BYE", []
+
+
+@pytest.fixture
+def scripted_imap(monkeypatch):
+    ScriptedImap.connect_error = None
+    ScriptedImap.login_error = None
+    ScriptedImap.select_error = None
+    ScriptedImap.select_result = ("OK", [b"3"])
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", ScriptedImap)
+
+
+def assert_transient_imap_failure(exception_type=ConnectorError):
+    with pytest.raises(ConnectorError) as raised:
+        ImapMailbox(smtp_account(465)).login()
+    assert raised.type is exception_type
+
+
+def test_imap_abort_on_connect_is_transient(scripted_imap):
+    ScriptedImap.connect_error = imaplib.IMAP4.abort("socket error: EOF")
+    assert_transient_imap_failure()
+
+
+def test_imap_socket_timeout_on_connect_is_transient(scripted_imap):
+    ScriptedImap.connect_error = TimeoutError("timed out")
+    assert_transient_imap_failure()
+
+
+def test_imap_abort_on_login_is_transient(scripted_imap):
+    ScriptedImap.login_error = imaplib.IMAP4.abort("socket error: EOF")
+    assert_transient_imap_failure()
+
+
+@pytest.mark.parametrize("reply", ["[UNAVAILABLE] try later", "[ALERT] busy", "Too many connections"])
+def test_imap_transient_login_reply_is_not_session_expired(scripted_imap, reply):
+    ScriptedImap.login_error = imaplib.IMAP4.error(reply)
+    assert_transient_imap_failure()
+
+
+def test_imap_rejected_credentials_are_session_expired(scripted_imap):
+    ScriptedImap.login_error = imaplib.IMAP4.error("[AUTHENTICATIONFAILED] Invalid credentials")
+    assert_transient_imap_failure(SessionExpiredError)
+
+
+@pytest.mark.parametrize(
+    "scripted",
+    [{"select_error": imaplib.IMAP4.error("SELECT failed")},
+     {"select_error": imaplib.IMAP4.abort("EOF")},
+     {"select_result": ("NO", [b"nope"])}],
+)
+def test_imap_select_failure_is_transient(scripted_imap, scripted):
+    for name, value in scripted.items():
+        setattr(ScriptedImap, name, value)
+    assert_transient_imap_failure()
+
+
+def test_smtp_transient_auth_code_is_not_session_expired(smtp_recorder):
+    RecordingSmtp.auth_error = True
+    RecordingSmtp.auth_code = 454
+    with pytest.raises(ConnectorError) as raised:
+        SmtpSender(smtp_account(587)).verify_login()
+    assert raised.type is ConnectorError
+
+
+@pytest.mark.parametrize("code", [530, 534, 535])
+def test_smtp_credential_codes_are_session_expired(smtp_recorder, code):
+    RecordingSmtp.auth_error = True
+    RecordingSmtp.auth_code = code
+    with pytest.raises(SessionExpiredError):
+        SmtpSender(smtp_account(465)).verify_login()
+
+
+def test_search_thread_with_control_characters_returns_empty(imap_recorder):
+    mailbox = ImapMailbox(smtp_account(465))
+    mailbox.login()
+    for root_id in ("<a\x00b@x>", "<a\nb@x>", "<a\x7fb@x>"):
+        assert mailbox.search_thread(root_id) == []
+    assert RecordingImap.searched == []
+
+
+def test_bad_message_is_skipped_and_cursor_advances(monkeypatch, caplog):
+    from connectors.mail import inbox_sync
+
+    real_parse = inbox_sync.parse_mail
+
+    def parse_or_fail(raw, fallback_id):
+        if b"BADMAIL" in raw:
+            raise RuntimeError("secret body BADMAIL")
+        return real_parse(raw, fallback_id)
+
+    monkeypatch.setattr(inbox_sync, "parse_mail", parse_or_fail)
+    state = MailboxState({1: b"BADMAIL", 2: raw_mail(message_id="<m2@x>")})
+    connector = make_connector(state)
+
+    async def scenario():
+        await connector.configure((await connector.login_with_input(LOGIN)))
+        first = await connector.fetch_updates()
+        await connector.fetch_updates()
+        return first
+
+    with caplog.at_level("WARNING"):
+        _, messages = asyncio.run(scenario())
+    assert [m.id for m in messages] == ["<m2@x>"]
+    assert state.after_calls == [2]
+    assert "UID 1" in caplog.text and "BADMAIL" not in caplog.text
+
+
+def test_transport_error_aborts_poll_without_advancing_cursor():
+    state = MailboxState({1: raw_mail()})
+    failing = {"active": True}
+
+    def fail_once(uid):
+        if failing["active"]:
+            raise ConnectorError("Errore IMAP: EOF")
+
+    state.on_fetch = fail_once
+    connector = make_connector(state)
+
+    async def scenario():
+        await connector.configure((await connector.login_with_input(LOGIN)))
+        with pytest.raises(ConnectorError):
+            await connector.fetch_updates()
+        failing["active"] = False
+        return await connector.fetch_updates()
+
+    _, messages = asyncio.run(scenario())
+    assert [m.id for m in messages] == ["<m1@x>"] and state.since_calls == 2
+
+
+def test_incremental_poll_takes_oldest_first_without_dropping(monkeypatch):
+    monkeypatch.setenv("EMAIL_MAX_MESSAGES_PER_POLL", "2")
+    state = MailboxState({1: raw_mail(message_id="<m1@x>")})
+    connector = make_connector(state)
+
+    async def scenario():
+        await connector.configure((await connector.login_with_input(LOGIN)))
+        await connector.fetch_updates()
+        for uid in range(2, 7):
+            state.messages[uid] = raw_mail(message_id=f"<m{uid}@x>")
+        polls = [await connector.fetch_updates() for _ in range(4)]
+        return [[m.id for m in messages] for _, messages in polls]
+
+    assert asyncio.run(scenario()) == [["<m2@x>", "<m3@x>"], ["<m4@x>", "<m5@x>"], ["<m6@x>"], []]
+
+
+def test_reset_during_poll_discards_stale_cursor_and_results():
+    from connectors.mail.inbox_sync import InboxSync
+
+    state = MailboxState({1: raw_mail()})
+    sync = InboxSync(state.factory, True, 7, 50)
+    account = parse_login_input(LOGIN)
+    state.on_fetch = lambda uid: sync.reset()
+    batch = sync.poll(account)
+    assert sync._last_uid is None and sync._uid_validity is None
+    assert sync.bridge(account, batch) == ([], [])
+    state.on_fetch = None
+    assert len(sync.bridge(account, sync.poll(account))[1]) == 1
+
+
+def test_invalid_stored_port_raises_connector_error_in_poll():
+    stored = {**parse_login_input(LOGIN).to_session(), "imap_port": 143}
+    connector = EmailConnector()
+
+    async def scenario():
+        await connector.configure(stored)
+        await connector.fetch_updates()
+
+    with pytest.raises(ConnectorError, match="Configurazione IMAP non valida"):
+        asyncio.run(scenario())
+
+
+def test_reply_to_mail_without_subject_sends_empty_subject():
+    state = MailboxState({1: raw_mail(subject="", message_id="<m1@x>")})
+    connector = make_connector(state)
+
+    async def scenario():
+        await connector.configure((await connector.login_with_input(LOGIN)))
+        await connector.fetch_updates()
+        await connector.send_message("<m1@x>", "ok")
+
+    asyncio.run(scenario())
+    assert FakeSender.sent[0][1] == ""

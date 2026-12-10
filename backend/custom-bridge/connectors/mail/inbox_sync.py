@@ -1,12 +1,26 @@
 """Incremental INBOX polling: UID cursor, de-duplication and thread reply targets."""
 
+import logging
+import threading
+from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Callable
 
 from ..base import ExternalMessage, ExternalSender, ExternalThread
+from .imap_mailbox import create_mailbox
 from .parsing import ParsedMail, parse_mail
 from .settings import MailAccount
 from .thread_cache import ReplyTarget, reply_target_from
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class PollBatch:
+    """Mails fetched by one poll, tagged with the state generation they belong to."""
+
+    generation: int
+    mails: list[ParsedMail]
 
 
 class InboxSync:
@@ -23,56 +37,79 @@ class InboxSync:
         self._filter_bulk = filter_bulk
         self._lookback_days = lookback_days
         self._max_messages = max_messages_per_poll
+        self._state_lock = threading.Lock()
+        self._generation = 0
         self.reset()
 
     def reset(self) -> None:
-        """Forget cursor, emitted ids and reply targets."""
-        self._uid_validity: int | None = None
-        self._last_uid: int | None = None
-        self._emitted_thread_by_message: dict[str, str] = {}
-        self.reply_targets: dict[str, ReplyTarget] = {}
+        """Forget cursor, emitted ids and reply targets; in-flight polls become stale."""
+        with self._state_lock:
+            self._generation += 1
+            self._uid_validity: int | None = None
+            self._last_uid: int | None = None
+            self._emitted_thread_by_message: dict[str, str] = {}
+            self.reply_targets: dict[str, ReplyTarget] = {}
 
     def invalidate_thread(self, thread_id: str) -> None:
         """Make the next poll re-emit the thread's messages."""
-        self.reply_targets.pop(thread_id, None)
-        self._emitted_thread_by_message = {
-            message_id: root_id
-            for message_id, root_id in self._emitted_thread_by_message.items()
-            if root_id != thread_id
-        }
-        self._last_uid = None
+        with self._state_lock:
+            self._generation += 1
+            self.reply_targets.pop(thread_id, None)
+            self._emitted_thread_by_message = {
+                message_id: root_id
+                for message_id, root_id in self._emitted_thread_by_message.items()
+                if root_id != thread_id
+            }
+            self._last_uid = None
 
-    def poll(self, account: MailAccount) -> list[ParsedMail]:
-        """Blocking: fetch and parse the new messages (oldest first)."""
-        mailbox = self._mailbox_factory(account)
+    def poll(self, account: MailAccount) -> PollBatch:
+        """Blocking: fetch and parse new messages (oldest first); transport errors propagate."""
+        with self._state_lock:
+            generation, known_validity, last_uid = (
+                self._generation, self._uid_validity, self._last_uid,
+            )
+        mailbox = create_mailbox(self._mailbox_factory, account)
         mailbox.login()
         try:
             uid_validity = mailbox.uid_validity()
-            if uid_validity != self._uid_validity:
-                self._uid_validity, self._last_uid = uid_validity, None
-            uids = self._new_uids(mailbox)[-self._max_messages:]
-            mails = [
-                parse_mail(mailbox.fetch(uid), f"uid-{uid_validity}-{uid}@confluo")
-                for uid in uids
-            ]
+            if uid_validity != known_validity:
+                last_uid = None
+            uids = self._select_uids(mailbox, last_uid)
+            mails = self._fetch_mails(mailbox, uids, uid_validity)
         finally:
             mailbox.close()
-        if uids:
-            self._last_uid = max(uids)
+        with self._state_lock:
+            if generation == self._generation:
+                self._uid_validity = uid_validity
+                self._last_uid = max(uids) if uids else last_uid
+        return PollBatch(generation, mails)
+
+    def _select_uids(self, mailbox: Any, last_uid: int | None) -> list[int]:
+        if last_uid is None:
+            since = date.today() - timedelta(days=self._lookback_days)
+            return sorted(mailbox.search_uids_since(since))[-self._max_messages:]
+        return sorted(mailbox.search_uids_after(last_uid))[: self._max_messages]
+
+    @staticmethod
+    def _fetch_mails(mailbox: Any, uids: list[int], uid_validity: int) -> list[ParsedMail]:
+        mails: list[ParsedMail] = []
+        for uid in uids:
+            raw = mailbox.fetch(uid)
+            try:
+                mails.append(parse_mail(raw, f"uid-{uid_validity}-{uid}@confluo"))
+            except Exception:
+                logger.warning("Skipping unparseable email with UID %s", uid)
         return mails
 
-    def _new_uids(self, mailbox: Any) -> list[int]:
-        if self._last_uid is None:
-            return mailbox.search_uids_since(date.today() - timedelta(days=self._lookback_days))
-        return mailbox.search_uids_after(self._last_uid)
-
     def bridge(
-        self, account: MailAccount, mails: list[ParsedMail]
+        self, account: MailAccount, batch: PollBatch
     ) -> tuple[list[ExternalThread], list[ExternalMessage]]:
         """Convert polled mails to bridge objects and remember reply targets."""
+        if batch.generation != self._generation:
+            return [], []
         threads: dict[str, ExternalThread] = {}
         messages: list[ExternalMessage] = []
-        for mail in mails:
+        for mail in batch.mails:
             if mail.message_id in self._emitted_thread_by_message:
                 continue
             if self._filter_bulk and mail.is_bulk:

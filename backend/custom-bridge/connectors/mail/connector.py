@@ -11,9 +11,9 @@ from ..base import (
     ExternalMessage,
     ExternalThread,
 )
-from .imap_mailbox import ImapMailbox
+from .imap_mailbox import ImapMailbox, create_mailbox
 from .inbox_sync import InboxSync
-from .parsing import parse_mail
+from .parsing import NO_SUBJECT, parse_mail
 from .settings import MailAccount, parse_login_input
 from .smtp_sender import SmtpSender
 from .thread_cache import ReplyTarget, latest_peer_message, reply_target_from
@@ -81,12 +81,12 @@ class EmailConnector(BaseConnector):
         return account.to_session()
 
     def _verify_credentials(self, account: MailAccount) -> None:
-        mailbox = self._mailbox_factory(account)
+        mailbox = create_mailbox(self._mailbox_factory, account)
         try:
             mailbox.login()
         finally:
             mailbox.close()
-        self._sender_factory(account).verify_login()
+        self._create_sender(account).verify_login()
 
     async def logout(self) -> None:
         self._account = None
@@ -107,8 +107,8 @@ class EmailConnector(BaseConnector):
     async def fetch_updates(self) -> tuple[list[ExternalThread], list[ExternalMessage]]:
         if self._account is None:
             return [], []
-        mails = await asyncio.to_thread(self._inbox.poll, self._account)
-        return self._inbox.bridge(self._account, mails)
+        batch = await asyncio.to_thread(self._inbox.poll, self._account)
+        return self._inbox.bridge(self._account, batch)
 
     async def send_message(self, thread_id: str, text: str) -> str:
         if self._account is None:
@@ -117,9 +117,9 @@ class EmailConnector(BaseConnector):
         if target is None:
             target = await self._rebuild_reply_target(self._account, thread_id)
         return await asyncio.to_thread(
-            self._sender_factory(self._account).send,
+            self._create_sender(self._account).send,
             target.peer_address,
-            f"Re: {target.subject}",
+            "" if target.subject == NO_SUBJECT else f"Re: {target.subject}",
             text,
             target.last_message_id,
             target.reply_references(),
@@ -135,8 +135,14 @@ class EmailConnector(BaseConnector):
         self._inbox.reply_targets[thread_id] = target
         return target
 
+    def _create_sender(self, account: MailAccount) -> Any:
+        try:
+            return self._sender_factory(account)
+        except ValueError as exc:
+            raise ConnectorError(f"Configurazione SMTP non valida: {exc}") from exc
+
     def _load_thread(self, account: MailAccount, thread_id: str) -> list[bytes]:
-        mailbox = self._mailbox_factory(account)
+        mailbox = create_mailbox(self._mailbox_factory, account)
         mailbox.login()
         try:
             return mailbox.search_thread(thread_id)
