@@ -322,7 +322,7 @@
                                         Width="20"
                                         Height="20"
                                         CornerRadius="10"
-                                        Background="{x:Bind NetworkColorHex, Converter={StaticResource HexToBrushConverter}}"
+                                        Background="{Binding NetworkColorHex, Converter={StaticResource HexToBrushConverter}}"
                                         BorderBrush="{StaticResource ConfluoSurfaceBrush}"
                                         BorderThickness="2"
                                         HorizontalAlignment="Right"
@@ -364,7 +364,7 @@
                                             Glyph="&#xE718;"
                                             FontSize="11"
                                             Foreground="{StaticResource ConfluoPrimaryBrush}"
-                                            Visibility="{x:Bind IsPinned, Converter={StaticResource BoolToVisibilityConverter}}"
+                                            Visibility="{Binding IsPinned, Converter={StaticResource BoolToVisibilityConverter}}"
                                             VerticalAlignment="Center" />
 
                                         <TextBlock
@@ -396,7 +396,7 @@
                                             MinWidth="18"
                                             Height="18"
                                             Padding="5,0"
-                                            Visibility="{x:Bind HasUnread, Converter={StaticResource BoolToVisibilityConverter}}">
+                                            Visibility="{Binding HasUnread, Converter={StaticResource BoolToVisibilityConverter}}">
                                             <TextBlock
                                                 Text="{x:Bind UnreadBadgeText}"
                                                 FontSize="10"
@@ -563,7 +563,7 @@
                             <ListView.ItemTemplate>
                                 <DataTemplate x:DataType="models:ChatMessage">
                                     <StackPanel
-                                        HorizontalAlignment="{x:Bind IsOwn, Converter={StaticResource MessageAlignmentConverter}}"
+                                        HorizontalAlignment="{Binding IsOwn, Converter={StaticResource MessageAlignmentConverter}}"
                                         MaxWidth="560"
                                         Spacing="4">
 
@@ -574,11 +574,11 @@
                                             FontWeight="SemiBold"
                                             Foreground="{StaticResource ConfluoTextSecondaryBrush}"
                                             Margin="4,0,0,0"
-                                            Visibility="{x:Bind IsOwn, Converter={StaticResource BoolToVisibilityConverter}, ConverterParameter=Invert}" />
+                                            Visibility="{Binding IsOwn, Converter={StaticResource BoolToVisibilityConverter}, ConverterParameter=Invert}" />
 
                                         <!-- Message Bubble -->
                                         <Border
-                                            Background="{x:Bind IsOwn, Converter={StaticResource MessageBubbleBrushConverter}}"
+                                            Background="{Binding IsOwn, Converter={StaticResource MessageBubbleBrushConverter}}"
                                             CornerRadius="14"
                                             Padding="12,9">
                                             <Border.ContextFlyout>
@@ -597,7 +597,7 @@
                                             <StackPanel Spacing="6">
                                                 <!-- Quoted Reply Preview -->
                                                 <Border
-                                                    Visibility="{x:Bind HasReply, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                    Visibility="{Binding HasReply, Converter={StaticResource BoolToVisibilityConverter}}"
                                                     Background="#26000000"
                                                     BorderBrush="{StaticResource ConfluoPrimaryHoverBrush}"
                                                     BorderThickness="3,0,0,0"
@@ -633,7 +633,7 @@
                                                         FontSize="10"
                                                         Opacity="0.75"
                                                         Foreground="{StaticResource ConfluoTextPrimaryBrush}"
-                                                        Visibility="{x:Bind IsEdited, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        Visibility="{Binding IsEdited, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                     <TextBlock
                                                         Text="{x:Bind FormattedTime}"
                                                         FontSize="10"
@@ -646,7 +646,7 @@
                                         <!-- Reactions Row -->
                                         <ItemsRepeater
                                             ItemsSource="{x:Bind SafeReactions}"
-                                            Visibility="{x:Bind HasReactions, Converter={StaticResource BoolToVisibilityConverter}}">
+                                            Visibility="{Binding HasReactions, Converter={StaticResource BoolToVisibilityConverter}}">
                                             <ItemsRepeater.Layout>
                                                 <StackLayout Orientation="Horizontal" Spacing="4" />
                                             </ItemsRepeater.Layout>
