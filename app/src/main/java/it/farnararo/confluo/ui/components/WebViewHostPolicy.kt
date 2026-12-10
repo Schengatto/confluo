@@ -22,6 +22,8 @@ private val SUBITO_SSO_DOMAINS = listOf(
     "apple.com",
     "facebook.com", "facebook.net",
     "adevinta.com", "adevinta.it",
+    // DataDome, l'anti-bot di Subito: la pagina di verifica può aprirsi nel frame principale.
+    "captcha-delivery.com",
 )
 
 internal fun hostMatchesDomain(host: String?, domain: String): Boolean {
