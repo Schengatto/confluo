@@ -22,6 +22,7 @@ class FakeMatrixTransport(httpx.AsyncBaseTransport):
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict[str, str], Any]] = []
         self.forbidden_rooms: set[str] = set()
+        self.left_rooms: set[str] = set()
         self._room_seq = 0
         self._event_seq = 0
 
@@ -30,6 +31,9 @@ class FakeMatrixTransport(httpx.AsyncBaseTransport):
         params = dict(request.url.params)
         self.calls.append((request.method, request.url.path, params, body))
 
+        if request.method == "GET" and "/state/m.room.member/" in request.url.path:
+            left = any(r in request.url.path or r.replace("!", "%21") in request.url.path for r in self.left_rooms)
+            return httpx.Response(200, json={"membership": "leave" if left else "join"})
         if request.url.path == "/_matrix/client/v3/createRoom":
             self._room_seq += 1
             return httpx.Response(200, json={"room_id": f"!room{self._room_seq}:example.com"})
@@ -312,6 +316,71 @@ def test_logout_cancels_in_progress_sync_and_replies_successfully_logged_out(bri
         ]
         assert any("successfully logged out" in text.lower() for text in sent_texts)
 
+        store.close()
+
+    asyncio.run(_run())
+
+
+SUBITO_LOGIN = json.dumps(
+    {
+        "api_key": "subito-key",
+        "token": "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyX2lkIjoic2VsbGVyXzEifQ.sig",
+        "user_id": "seller_1",
+    }
+)
+
+
+def test_owner_leaving_a_bridged_room_drops_the_mapping(bridge_env) -> None:
+    async def _run() -> None:
+        bridge, store, _, _, _ = bridge_env
+        store.save_bridged_room("subito", "messaging:subito-thread-1", "!old:example.com")
+        await bridge._handle_event(
+            {
+                "type": "m.room.member",
+                "sender": "@alice:example.com",
+                "state_key": "@alice:example.com",
+                "room_id": "!old:example.com",
+                "content": {"membership": "leave"},
+            }
+        )
+        assert store.get_matrix_room("subito", "messaging:subito-thread-1") is None
+        store.close()
+
+    asyncio.run(_run())
+
+
+def test_sync_recreates_abandoned_room_and_backfills_seen_messages(bridge_env) -> None:
+    async def _run() -> None:
+        bridge, store, matrix_transport, _, subito = bridge_env
+        await subito.login_with_input(SUBITO_LOGIN)
+        # Stato lasciato da un client che è uscito dalle stanze prima di questa correzione.
+        store.save_bridged_room("subito", "messaging:subito-thread-1", "!abandoned:example.com")
+        store.mark_message_seen("subito", "ext-msg-1")
+        matrix_transport.left_rooms.add("!abandoned:example.com")
+
+        assert await bridge.sync_connector(subito) == 1
+        new_room = store.get_matrix_room("subito", "messaging:subito-thread-1")
+        assert new_room not in (None, "!abandoned:example.com")
+        sends = [c for c in matrix_transport.calls if "/send/m.room.message/" in c[1]]
+        assert any(new_room.replace("!", "%21") in c[1] or new_room in c[1] for c in sends)
+
+        # Il recupero avviene una volta sola: il sync successivo non ripubblica.
+        assert await bridge.sync_connector(subito) == 0
+        store.close()
+
+    asyncio.run(_run())
+
+
+def test_sync_keeps_rooms_the_owner_is_still_in(bridge_env) -> None:
+    async def _run() -> None:
+        bridge, store, matrix_transport, _, subito = bridge_env
+        await subito.login_with_input(SUBITO_LOGIN)
+        store.save_bridged_room("subito", "messaging:subito-thread-1", "!live:example.com")
+        store.mark_message_seen("subito", "ext-msg-1")
+
+        assert await bridge.sync_connector(subito) == 0
+        assert store.get_matrix_room("subito", "messaging:subito-thread-1") == "!live:example.com"
+        assert not [c for c in matrix_transport.calls if c[1].endswith("/createRoom")]
         store.close()
 
     asyncio.run(_run())

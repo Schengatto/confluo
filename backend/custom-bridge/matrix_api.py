@@ -136,6 +136,21 @@ class MatrixAppserviceClient:
             json_body={},
         )
 
+    async def get_membership(self, as_user: str, room_id: str, target_mxid: str) -> str | None:
+        """Membership of target_mxid in room_id as seen by as_user (None if unknown or no access)."""
+        try:
+            data = await self._request(
+                "GET",
+                f"/_matrix/client/v3/rooms/{quote(room_id)}/state/m.room.member/{quote(target_mxid)}",
+                user_id=as_user,
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (403, 404):
+                return None
+            raise
+        membership = data.get("membership")
+        return str(membership) if membership else None
+
     async def invite_user(self, inviter_mxid: str, room_id: str, target_mxid: str) -> None:
         """Invite a managed user to an existing room."""
         await self._request(

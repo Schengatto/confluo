@@ -94,6 +94,16 @@ class BridgeStore:
                 (connector, external_thread_id, matrix_room_id, title, topic),
             )
 
+    def forget_bridged_room(self, matrix_room_id: str) -> tuple[str, str] | None:
+        """Drop the mapping of a room the owner left; returns (connector, thread) if it existed."""
+        found = self.get_external_thread(matrix_room_id)
+        if found:
+            with self._conn:
+                self._conn.execute(
+                    "DELETE FROM bridged_rooms WHERE matrix_room_id = ?", (matrix_room_id,)
+                )
+        return found
+
     def get_management_room(self, connector: str, owner_mxid: str) -> str | None:
         row = self._conn.execute(
             "SELECT matrix_room_id FROM management_rooms WHERE connector = ? AND owner_mxid = ?",
