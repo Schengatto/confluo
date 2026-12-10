@@ -23,6 +23,7 @@ from connectors.base import (
     SessionExpiredError,
     sanitize_localpart_suffix,
 )
+from connectors.airbnb import AirbnbConnector
 from connectors.ebay import EbayConnector
 from connectors.subito import SubitoConnector
 from connectors.vinted import VintedConnector
@@ -871,6 +872,7 @@ async def main() -> None:
         SubitoConnector(),
         VintedConnector(),
         EbayConnector(),
+        AirbnbConnector(),
     ]
 
     bridge = AppserviceBridge(

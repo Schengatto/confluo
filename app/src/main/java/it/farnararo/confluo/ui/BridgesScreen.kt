@@ -77,6 +77,7 @@ import it.farnararo.confluo.model.CountryDialCode
 import it.farnararo.confluo.model.PhoneCountryCodes
 import it.farnararo.confluo.ui.components.BridgeCookieWebViewDialog
 import it.farnararo.confluo.ui.components.BridgeCookieWebViewMode
+import it.farnararo.confluo.ui.components.AirbnbWebViewDialog
 import it.farnararo.confluo.ui.components.EbayWebViewDialog
 import it.farnararo.confluo.ui.components.SubitoWebViewDialog
 import it.farnararo.confluo.ui.components.VintedWebViewDialog
@@ -1092,6 +1093,25 @@ private fun BridgeWizardDialog(
                                     onDismiss = { showVintedWebView = false },
                                 )
                             }
+                        } else if (isCookiePrompt && network == BridgeNetwork.AIRBNB) {
+                            var showAirbnbWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
+                            Button(
+                                onClick = { showAirbnbWebView = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Apri browser Airbnb")
+                            }
+                            if (showAirbnbWebView) {
+                                AirbnbWebViewDialog(
+                                    onCapturedJson = { json ->
+                                        showAirbnbWebView = false
+                                        onSendCommand("login $json")
+                                    },
+                                    onDismiss = { showAirbnbWebView = false },
+                                )
+                            }
                         } else if (isCookiePrompt) {
                             OutlinedTextField(
                                 value = inputText,
@@ -1188,7 +1208,8 @@ private fun BridgeWizardDialog(
                                 network == BridgeNetwork.LINKEDIN ||
                                     network == BridgeNetwork.MESSENGER ||
                                     network == BridgeNetwork.SUBITO ||
-                                    network == BridgeNetwork.VINTED
+                                    network == BridgeNetwork.VINTED ||
+                                    network == BridgeNetwork.AIRBNB
                                 )) &&
                             !(network == BridgeNetwork.EBAY && (ebayAuthUrl != null || isCookiePrompt))
                         ) {

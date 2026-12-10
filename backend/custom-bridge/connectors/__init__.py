@@ -7,11 +7,13 @@ from connectors.base import (
     ExternalSender,
     ExternalThread,
 )
+from connectors.airbnb import AirbnbConnector
 from connectors.ebay import EbayConnector
 from connectors.subito import SubitoConnector
 from connectors.vinted import VintedConnector
 
 __all__ = [
+    "AirbnbConnector",
     "BaseConnector",
     "ConnectorStatus",
     "EbayConnector",

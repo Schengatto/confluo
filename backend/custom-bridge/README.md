@@ -11,6 +11,7 @@ Appservice Matrix leggero per integrare piattaforme di chat che non dispongono d
 - **`connectors/subito.py`**: connettore per Subito.it (basato sulle API REST di **Stream Chat** usate dalla chat web/mobile di Subito).
 - **`connectors/ebay.py`**: connettore per eBay: di default usa la **sessione web** (cookie del browser, `/cnt/ViewMessage` su `www.ebay.<tld>`); in alternativa **OAuth 2.0** con la **Commerce Message API** `/commerce/message/v1` (scope `https://api.ebay.com/oauth/api_scope/commerce.message`).
 - **`connectors/vinted.py`**: connettore per **Vinted** (basato sugli endpoint web v2 autenticati `/api/v2/inbox` e `/api/v2/conversations/<id>`).
+- **`connectors/airbnb.py`**: connettore per **Airbnb** (basato sulla sessione web e gli endpoint GraphQL v3 `ViaductInboxData`, `ViaductGetThreadAndDataQuery`, `CreateBulkMessagesMutation`).
 
 ## Configurazione Synapse (`registration.yaml`)
 
@@ -44,7 +45,7 @@ Lo script `setup.sh` / `setup.bat` con il profilo `custom` (o il suo alias `subi
 - **Un solo utente.** Le sessioni dei portali sono una per connettore, non per utente Matrix: chi fa `login` collega l'account Subito/Vinted/eBay per tutto il bridge, e le stanze delle conversazioni vengono create e invitate solo per il **primo** utente di `ALLOWED_USERS` (in ordine alfabetico). Usa il bridge con un solo account per portale e un solo utente Matrix.
 - **Credenziali in chiaro.** Cookie e token dei portali sono salvati in chiaro in `data/bridges/custom/bridge.db` (SQLite): proteggi la cartella (`chmod 700`, backup cifrati).
 - **Messaggi di login.** Dopo ogni `login`/`login-cookie` il bot cancella (redact) il messaggio con le credenziali dalla management room. Se il bot non ha i permessi per farlo te lo scrive: in quel caso elimina il messaggio a mano.
-- **`base_url`.** Per Vinted ed eBay sono accettati solo gli indirizzi `https://` ufficiali (`www.vinted.<tld>`, `www.ebay.<tld>`, es. `https://www.ebay.co.uk`).
+- **`base_url`.** Per Vinted, eBay e Airbnb sono accettati solo gli indirizzi `https://` ufficiali (`www.vinted.<tld>`, `www.ebay.<tld>`, `www.airbnb.<tld>`, es. `https://www.airbnb.it`).
 - **Polling.** Ogni `POLL_INTERVAL_SECONDS` (default 20) il bridge controlla i portali; dopo un errore il connettore rallenta con backoff esponenziale (fino a 30 minuti) e, se la sessione sembra scaduta o bloccata dall'anti-bot, il bot avvisa una sola volta nella management room. Il comando `sync` forza un controllo subito.
 
 ## Login Subito.it da Confluo
@@ -75,6 +76,14 @@ Lo script `setup.sh` / `setup.bat` con il profilo `custom` (o il suo alias `subi
      - `login {"access_token": "...", "refresh_token": "...", "client_id": "...", "client_secret": "...", "username": "..."}` (con `refresh_token`, `client_id` e `client_secret` il token scaduto viene rinnovato da solo)
      - `login {"code": "<auth_code>", "redirect_uri": "<RuName>", "client_id": "...", "client_secret": "...", "username": "..."}` (scambia l'authorization code con access/refresh token; se `EBAY_CLIENT_ID` e `EBAY_REDIRECT_URI` sono impostati, `help` mostra il link di autorizzazione)
      - `login <access_token>` (solo il token: niente rinnovo automatico; indica `EBAY_USERNAME` nel server per riconoscere i tuoi messaggi)
+   - `status`, `sync`, `logout`, `help`
+
+## Login Airbnb da Confluo
+
+1. In Confluo apri **Aggiungi Account & Bridge → Marketplace → Airbnb → Connetti** (invita `@airbnbbot:example.com`).
+2. Nella chat col bot puoi usare il browser in-app oppure inviare i cookie del browser:
+   - `login {"cookies": "_airbed_session_id=...; _aat=...", "base_url": "https://www.airbnb.it"}`
+   - `login-cookie <Cookie header estratto dal browser>`
    - `status`, `sync`, `logout`, `help`
 
 ## Aggiungere un nuovo portale

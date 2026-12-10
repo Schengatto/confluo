@@ -96,6 +96,10 @@ class ContactNameResolverTest {
             ContactNameResolver.sanitizeMatrixDisplayName("@subito_987654:example.org", isRoom = false),
         )
         assertEquals(
+            "Utente",
+            ContactNameResolver.sanitizeMatrixDisplayName("@airbnb_987654:example.org", isRoom = false),
+        )
+        assertEquals(
             "mario.rossi",
             ContactNameResolver.sanitizeMatrixDisplayName("@instagram_mario.rossi:example.org", isRoom = false),
         )
@@ -183,7 +187,9 @@ class ContactNameResolverTest {
     @Test
     fun recognizesOwnCustomBridgeGhostFromTuDisplayName() {
         assertTrue(isOwnCustomBridgeGhost("@vinted_3223688880:matrix.farnararo.it", "Tu", "matrix.farnararo.it"))
+        assertTrue(isOwnCustomBridgeGhost("@airbnb_777:matrix.farnararo.it", "Tu", "matrix.farnararo.it"))
         assertFalse(isOwnCustomBridgeGhost("@vinted_182946971:matrix.farnararo.it", "ctorresl", "matrix.farnararo.it"))
+        assertFalse(isOwnCustomBridgeGhost("@airbnb_888:matrix.farnararo.it", "Elena Rossi", "matrix.farnararo.it"))
         assertFalse(isOwnCustomBridgeGhost("@whatsapp_123:matrix.farnararo.it", "Tu", "matrix.farnararo.it"))
     }
 

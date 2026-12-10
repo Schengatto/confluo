@@ -78,6 +78,10 @@ class BridgeNetworkDetectorTest {
             BridgeNetworkDetector.detectNetwork("giulia_vintage — Giacca denim", null, null, listOf("@vinted_555:example.org")),
         )
         assertEquals(
+            BridgeNetwork.AIRBNB,
+            BridgeNetworkDetector.detectNetwork("Elena Rossi — Appartamento vista mare", null, null, listOf("@airbnb_888:example.org")),
+        )
+        assertEquals(
             BridgeNetwork.CLAUDE,
             BridgeNetworkDetector.detectNetwork("Claude", null, null, listOf("@claudebot:example.org")),
         )
@@ -144,6 +148,18 @@ class BridgeNetworkDetectorTest {
             BridgeNetworkDetector.isBridgeBotRoom(
                 displayName = "giulia_vintage — Giacca denim",
                 memberUserIds = listOf("@alice:example.org", "@vinted_555:example.org"),
+            ),
+        )
+        assertTrue(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "Airbnb",
+                memberUserIds = listOf("@alice:example.org", "@airbnbbot:example.org"),
+            ),
+        )
+        assertFalse(
+            BridgeNetworkDetector.isBridgeBotRoom(
+                displayName = "Elena Rossi — Appartamento vista mare",
+                memberUserIds = listOf("@alice:example.org", "@airbnb_888:example.org"),
             ),
         )
         assertTrue(

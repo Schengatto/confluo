@@ -236,4 +236,44 @@ class BridgeStatusBuilderTest {
         assertFalse(subito.isSyncing)
         assertTrue(subito.summary.contains("Scollegato"))
     }
+
+    @Test
+    fun emptyAccountStopsInitialSyncSpinnerAfterGraceWindow() {
+        val loginTs = 1_000_000L
+        val airbnbBotRoom = ChatRoomSummary(
+            id = "!airbnb-room:example.org",
+            displayName = "Airbnb",
+            lastMessage = "Successfully logged in as `777`.",
+            lastTimestampMs = loginTs,
+            unreadCount = 0,
+            isEncrypted = false,
+            isDirect = true,
+            isPinned = false,
+            isLowPriority = false,
+            network = BridgeNetwork.AIRBNB,
+            avatarUrl = null,
+            isBridgeBotRoom = true,
+            memberUserIds = listOf("@alice:example.org", "@airbnbbot:example.org"),
+            joinedMembersCount = 2,
+        )
+
+        val duringWindow = buildBridgeStatuses(
+            summaries = listOf(airbnbBotRoom),
+            domain = "example.org",
+            readyNetworks = readyNetworks + BridgeNetwork.AIRBNB,
+            nowMs = loginTs + 30_000L,
+        ).first { it.network == BridgeNetwork.AIRBNB }
+        assertTrue(duringWindow.isConnected)
+        assertTrue(duringWindow.isSyncing)
+
+        val afterWindow = buildBridgeStatuses(
+            summaries = listOf(airbnbBotRoom),
+            domain = "example.org",
+            readyNetworks = readyNetworks + BridgeNetwork.AIRBNB,
+            nowMs = loginTs + 150_000L,
+        ).first { it.network == BridgeNetwork.AIRBNB }
+        assertTrue(afterWindow.isConnected)
+        assertFalse(afterWindow.isSyncing)
+        assertTrue(afterWindow.summary.contains("nessuna chat ancora"))
+    }
 }
