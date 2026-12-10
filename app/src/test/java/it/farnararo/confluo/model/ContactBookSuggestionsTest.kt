@@ -1,0 +1,83 @@
+package it.farnararo.confluo.model
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ContactBookSuggestionsTest {
+    private fun room(
+        id: String,
+        name: String,
+        network: BridgeNetwork = BridgeNetwork.MATRIX,
+        bot: Boolean = false,
+    ) = ChatRoomSummary(
+        id = id,
+        displayName = name,
+        lastMessage = "",
+        lastTimestampMs = 0L,
+        unreadCount = 0,
+        isEncrypted = false,
+        isDirect = true,
+        isPinned = false,
+        isLowPriority = false,
+        network = network,
+        avatarUrl = null,
+        isBridgeBotRoom = bot,
+    )
+
+    private fun bookWithAnna(): ContactBook =
+        ContactBook().createContact("Anna", "!wa", contactId = "anna")
+
+    @Test
+    fun suggestionsMatchTheSameNameOnOtherNetworksIgnoringCaseAndSpaces() {
+        val current = room("!wa", "Anna", BridgeNetwork.WHATSAPP)
+        val telegram = room("!tg", "  anna ", BridgeNetwork.TELEGRAM)
+        val rooms = listOf(current, telegram, room("!other", "Bruno", BridgeNetwork.SIGNAL))
+
+        val suggestions = ContactBook().suggestedRoomsFor(current, rooms)
+
+        assertEquals(listOf(telegram), suggestions)
+    }
+
+    @Test
+    fun suggestionsExcludeRoomsOnTheSameNetwork() {
+        val current = room("!wa", "Anna", BridgeNetwork.WHATSAPP)
+        val rooms = listOf(current, room("!wa2", "Anna", BridgeNetwork.WHATSAPP))
+
+        assertTrue(ContactBook().suggestedRoomsFor(current, rooms).isEmpty())
+    }
+
+    @Test
+    fun suggestionsExcludeBridgeBotRooms() {
+        val current = room("!wa", "Anna", BridgeNetwork.WHATSAPP)
+        val rooms = listOf(current, room("!bot", "Anna", BridgeNetwork.TELEGRAM, bot = true))
+
+        assertTrue(ContactBook().suggestedRoomsFor(current, rooms).isEmpty())
+    }
+
+    @Test
+    fun suggestionsExcludeRoomsAlreadyLinkedToAContact() {
+        val current = room("!wa", "Anna", BridgeNetwork.WHATSAPP)
+        val linkedElsewhere = room("!tg", "Anna", BridgeNetwork.TELEGRAM)
+        val book = ContactBook().createContact("Other Anna", "!tg", contactId = "other")
+
+        assertTrue(book.suggestedRoomsFor(current, listOf(current, linkedElsewhere)).isEmpty())
+    }
+
+    @Test
+    fun suggestionsExcludeRoomsAlreadyLinkedToTheSameContact() {
+        val current = room("!wa", "Anna", BridgeNetwork.WHATSAPP)
+        val linked = room("!tg", "Anna", BridgeNetwork.TELEGRAM)
+        val book = bookWithAnna().linkRoom("anna", "!tg")
+
+        assertTrue(book.suggestedRoomsFor(current, listOf(current, linked)).isEmpty())
+    }
+
+    @Test
+    fun suggestionsAreEmptyForABlankRoomName() {
+        val current = room("!wa", "   ", BridgeNetwork.WHATSAPP)
+        val rooms = listOf(current, room("!tg", "", BridgeNetwork.TELEGRAM))
+
+        assertTrue(ContactBook().suggestedRoomsFor(current, rooms).isEmpty())
+    }
+}
