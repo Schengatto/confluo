@@ -1055,11 +1055,19 @@ class MatrixClientManager(
             }
             ?: info.rawName?.takeIf { it.isNotBlank() }
             ?: info.id
+        // Le stanze con un nome non hanno heroes: dopo un login nuovo memberIds può essere vuoto e la chat
+        // risulterebbe "Matrix". Per riconoscere la rete usiamo anche i membri già in cache e il mittente
+        // dell'ultimo evento (nelle chat bridged è un ghost, es. @subito_123).
+        val detectionIds = buildList {
+            addAll(memberIds)
+            dmRoomNonBotMembersCache[info.id]?.second?.let { addAll(it) }
+            (latest as? LatestEventValue.Remote)?.sender?.let { add(it) }
+        }.distinct()
         val network = BridgeNetworkDetector.detectNetwork(
             displayName = rawDisplayName,
             topic = info.topic,
             canonicalAlias = info.canonicalAlias,
-            memberUserIds = memberIds,
+            memberUserIds = detectionIds,
         )
         val isWhatsAppStatus = BridgeNetworkDetector.isWhatsAppStatusRoom(
             rawName = info.rawName ?: rawDisplayName,
