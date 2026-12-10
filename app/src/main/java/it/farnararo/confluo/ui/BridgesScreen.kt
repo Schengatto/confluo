@@ -190,10 +190,11 @@ fun BridgesScreen(
             val syncingBridges = remember(bridges, initialSyncState) {
                 bridges.filter { it.isConnected && it.isSyncing }
             }
-            if (syncingBridges.isNotEmpty() || initialSyncState.isAutoJoining) {
-                val names = (syncingBridges.map { it.network } + initialSyncState.autoJoinNetworks)
+            if (syncingBridges.isNotEmpty() || initialSyncState.isAutoJoining || initialSyncState.recentSyncNetworks.isNotEmpty()) {
+                val names = (syncingBridges.map { it.network } + initialSyncState.autoJoinNetworks + initialSyncState.recentSyncNetworks.keys)
                     .distinct()
                     .joinToString(", ") { it.displayName }
+                val importedCount = initialSyncState.recentSyncNetworks.values.sum()
                 Surface(
                     color = ConfluoWarning.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(10.dp),
@@ -213,10 +214,13 @@ fun BridgesScreen(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = if (initialSyncState.isAutoJoining) {
-                                "Sync iniziale in corso (${initialSyncState.autoJoinCompleted}/${initialSyncState.autoJoinTotal}): $names"
-                            } else {
-                                "Sync iniziale in corso per $names..."
+                            text = when {
+                                initialSyncState.isAutoJoining ->
+                                    "Sync iniziale in corso (${initialSyncState.autoJoinCompleted}/${initialSyncState.autoJoinTotal}): $names"
+                                initialSyncState.recentSyncNetworks.isNotEmpty() && importedCount > 0 ->
+                                    "Sincronizzazione $names in corso ($importedCount chat importate)..."
+                                else ->
+                                    "Sync iniziale in corso per $names..."
                             },
                             color = ConfluoTextPrimary,
                             fontSize = 12.sp,
@@ -1228,6 +1232,13 @@ private fun BridgeWizardDialog(
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp,
                         )
+                        if (network.category != BridgeCategory.AI && network != BridgeNetwork.MATRIX) {
+                            Text(
+                                text = "Le chat e i messaggi precedenti arriveranno progressivamente nella Inbox nei prossimi 1–2 minuti.",
+                                color = ConfluoTextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
                         if (!state.botMessage.isNullOrBlank()) {
                             Text(
                                 text = state.botMessage,

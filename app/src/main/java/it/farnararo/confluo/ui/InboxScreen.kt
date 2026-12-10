@@ -157,8 +157,10 @@ fun InboxScreen(
     var unmergeTargetGroupId by remember { mutableStateOf<String?>(null) }
     var dismissedWaitingKey by remember { mutableStateOf<String?>(null) }
     var contactsBannerDismissed by remember { mutableStateOf(false) }
-    val waitingKey = remember(initialSyncState.waitingNetworks) {
-        initialSyncState.waitingNetworks.joinToString(",") { it.name }
+    val waitingKey = remember(initialSyncState.waitingNetworks, initialSyncState.recentSyncNetworks.keys) {
+        (initialSyncState.waitingNetworks + initialSyncState.recentSyncNetworks.keys)
+            .distinct()
+            .joinToString(",") { it.name }
     }
 
     Scaffold(
@@ -305,7 +307,8 @@ fun InboxScreen(
 
             val showBanner = initialSyncState.isMatrixSyncing ||
                 initialSyncState.isAutoJoining ||
-                (initialSyncState.waitingNetworks.isNotEmpty() && dismissedWaitingKey != waitingKey)
+                ((initialSyncState.waitingNetworks.isNotEmpty() || initialSyncState.recentSyncNetworks.isNotEmpty()) &&
+                    dismissedWaitingKey != waitingKey)
             if (showBanner) {
                 InitialSyncBanner(
                     state = initialSyncState,
@@ -714,14 +717,16 @@ private fun SyncStatusPill(
     status: SyncStatus,
     initialSyncState: InitialSyncState,
 ) {
-    val isInitialSyncRunning = initialSyncState.isMatrixSyncing || initialSyncState.isAutoJoining
+    val isInitialSyncRunning = initialSyncState.isMatrixSyncing ||
+        initialSyncState.isAutoJoining ||
+        initialSyncState.recentSyncNetworks.isNotEmpty()
     val (color, label) = when {
         status == SyncStatus.OFFLINE -> ConfluoTextSecondary to "Offline"
         status == SyncStatus.ERROR -> ConfluoError to "Errore"
         status == SyncStatus.DISCONNECTED -> ConfluoTextSecondary to "Off"
         initialSyncState.isAutoJoining ->
             ConfluoWarning to "Sync ${initialSyncState.autoJoinCompleted}/${initialSyncState.autoJoinTotal}"
-        initialSyncState.isMatrixSyncing || status == SyncStatus.CONNECTING ->
+        initialSyncState.isMatrixSyncing || initialSyncState.recentSyncNetworks.isNotEmpty() || status == SyncStatus.CONNECTING ->
             ConfluoWarning to "Sync..."
         else -> ConfluoSuccess to "Live"
     }
@@ -806,11 +811,14 @@ private fun InitialSyncBanner(
     onDismiss: () -> Unit,
 ) {
     val activeNames = state.activeNetworks.joinToString(", ") { it.displayName }
+    val importedCount = state.recentSyncNetworks.values.sum()
     val title = when {
         state.isAutoJoining ->
             "Sincronizzazione chat in corso (${state.autoJoinCompleted}/${state.autoJoinTotal})"
         state.isMatrixSyncing ->
             "Sync iniziale in corso..."
+        state.recentSyncNetworks.isNotEmpty() && importedCount > 0 ->
+            "Sincronizzazione ${activeNames.ifEmpty { "bridge" }} ($importedCount chat importate)..."
         else ->
             "Sync iniziale ${activeNames.ifEmpty { "bridge" }}..."
     }
@@ -823,6 +831,8 @@ private fun InitialSyncBanner(
             "Caricamento conversazioni e sync $activeNames"
         state.isMatrixSyncing ->
             "Caricamento delle conversazioni dal server"
+        state.recentSyncNetworks.isNotEmpty() ->
+            "Le chat e lo storico dei messaggi arrivano progressivamente nei prossimi 1–2 minuti"
         else ->
             "In attesa delle prime chat dal bridge"
     }

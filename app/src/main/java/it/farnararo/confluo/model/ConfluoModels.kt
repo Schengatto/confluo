@@ -507,11 +507,13 @@ data class InitialSyncState(
     val autoJoinCompleted: Int = 0,
     val autoJoinNetworks: List<BridgeNetwork> = emptyList(),
     val waitingNetworks: List<BridgeNetwork> = emptyList(),
+    val recentSyncNetworks: Map<BridgeNetwork, Int> = emptyMap(),
 ) {
     val isAutoJoining: Boolean get() = autoJoinTotal > autoJoinCompleted
-    val isActive: Boolean get() = isMatrixSyncing || isAutoJoining || waitingNetworks.isNotEmpty()
+    val isActive: Boolean
+        get() = isMatrixSyncing || isAutoJoining || waitingNetworks.isNotEmpty() || recentSyncNetworks.isNotEmpty()
     val activeNetworks: List<BridgeNetwork>
-        get() = (autoJoinNetworks + waitingNetworks).distinct()
+        get() = (autoJoinNetworks + waitingNetworks + recentSyncNetworks.keys).distinct()
 }
 
 data class UserSearchHit(

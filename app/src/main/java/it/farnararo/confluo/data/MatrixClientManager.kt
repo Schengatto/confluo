@@ -111,6 +111,9 @@ import java.util.concurrent.atomic.AtomicLong
 /** app_id dei pusher Matrix registrati da Confluo. */
 const val PUSHER_APP_ID = "it.farnararo.confluo"
 private const val INITIAL_SYNC_AUTO_READ_WINDOW_MS = 180_000L
+private const val POST_LINK_SYNC_INITIAL_MS = 90_000L
+private const val POST_LINK_SYNC_IDLE_EXTEND_MS = 45_000L
+private const val POST_LINK_SYNC_MAX_MS = 300_000L
 private const val TEARDOWN_TIMEOUT_MS = 5_000L
 private const val FRESH_ROOMS_SETTLE_MS = 5_000L
 
@@ -334,6 +337,10 @@ class MatrixClientManager(
 
     private val autoMarkedOwnReadTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val initialSyncAutoReadDeadlines = java.util.concurrent.ConcurrentHashMap<BridgeNetwork, Long>()
+    private val postLinkSyncDeadlines = java.util.concurrent.ConcurrentHashMap<BridgeNetwork, Long>()
+    private val postLinkSyncStartedAt = java.util.concurrent.ConcurrentHashMap<BridgeNetwork, Long>()
+    private val postLinkSyncLastCount = java.util.concurrent.ConcurrentHashMap<BridgeNetwork, Int>()
+    private var postLinkSyncExpiryJob: Job? = null
     private val ownBridgeGhostIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val confirmedOwnCustomGhosts = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val dmRoomNonBotMembersCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Set<String>>>()
@@ -570,6 +577,11 @@ class MatrixClientManager(
     private fun resetSessionState(clearAccount: Boolean) {
         hiddenLeavingRoomIds.clear()
         initialSyncAutoReadDeadlines.clear()
+        postLinkSyncDeadlines.clear()
+        postLinkSyncStartedAt.clear()
+        postLinkSyncLastCount.clear()
+        postLinkSyncExpiryJob?.cancel()
+        postLinkSyncExpiryJob = null
         synchronized(attemptedAutoJoinRooms) {
             attemptedAutoJoinRooms.clear()
             pendingAutoJoinQueue.clear()
@@ -1577,18 +1589,65 @@ class MatrixClientManager(
         } else {
             emptyList()
         }
+        val now = System.currentTimeMillis()
+        val summaries = _rooms.value
+        val activeRecent = mutableMapOf<BridgeNetwork, Int>()
+        if (_isLoggedIn.value && status != SyncStatus.DISCONNECTED) {
+            val iterator = postLinkSyncDeadlines.entries.iterator()
+            while (iterator.hasNext()) {
+                val (net, deadline) = iterator.next()
+                if (now > deadline || net in disconnectedBridges.value) {
+                    iterator.remove()
+                    postLinkSyncStartedAt.remove(net)
+                    postLinkSyncLastCount.remove(net)
+                } else {
+                    val count = summaries.count { it.network == net && it.isConversation }
+                    val prev = postLinkSyncLastCount.put(net, count)
+                    if (prev != null && count > prev) {
+                        val started = postLinkSyncStartedAt[net] ?: now
+                        val maxDeadline = started + POST_LINK_SYNC_MAX_MS
+                        val extended = (now + POST_LINK_SYNC_IDLE_EXTEND_MS).coerceAtMost(maxDeadline)
+                        if (extended > deadline) {
+                            postLinkSyncDeadlines[net] = extended
+                        }
+                    }
+                    activeRecent[net] = count
+                }
+            }
+            schedulePostLinkSyncExpiry(now)
+        }
         _initialSyncState.value = InitialSyncState(
             isMatrixSyncing = isMatrixSyncing,
             autoJoinTotal = total,
             autoJoinCompleted = completed,
             autoJoinNetworks = joinNetworks,
             waitingNetworks = waitingNetworks,
+            recentSyncNetworks = activeRecent,
         )
+    }
+
+    private fun schedulePostLinkSyncExpiry(now: Long) {
+        postLinkSyncExpiryJob?.cancel()
+        val nextDeadline = postLinkSyncDeadlines.values.minOrNull() ?: return
+        val delayMs = (nextDeadline - now).coerceAtLeast(1_000L) + 250L
+        postLinkSyncExpiryJob = scope.launch {
+            delay(delayMs)
+            refreshInitialSyncState()
+        }
     }
 
     fun beginBridgeInitialSync(network: BridgeNetwork) {
         if (network == BridgeNetwork.MATRIX || network.category == BridgeCategory.AI) return
-        initialSyncAutoReadDeadlines[network] = System.currentTimeMillis() + INITIAL_SYNC_AUTO_READ_WINDOW_MS
+        val now = System.currentTimeMillis()
+        initialSyncAutoReadDeadlines[network] = now + INITIAL_SYNC_AUTO_READ_WINDOW_MS
+        postLinkSyncStartedAt.putIfAbsent(network, now)
+        val maxDeadline = (postLinkSyncStartedAt[network] ?: now) + POST_LINK_SYNC_MAX_MS
+        postLinkSyncDeadlines[network] = (now + POST_LINK_SYNC_INITIAL_MS).coerceAtMost(maxDeadline)
+        postLinkSyncLastCount.putIfAbsent(
+            network,
+            _rooms.value.count { it.network == network && it.isConversation },
+        )
+        refreshInitialSyncState()
     }
 
     private fun isInitialSyncAutoReadActive(network: BridgeNetwork): Boolean {
@@ -1607,6 +1666,9 @@ class MatrixClientManager(
         }
         if (disconnected) {
             initialSyncAutoReadDeadlines.remove(network)
+            postLinkSyncDeadlines.remove(network)
+            postLinkSyncStartedAt.remove(network)
+            postLinkSyncLastCount.remove(network)
             cancelPendingAutoJoinsForNetwork(network)
         } else {
             beginBridgeInitialSync(network)
