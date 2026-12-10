@@ -125,6 +125,49 @@ class BridgeNetworkDetectorTest {
     }
 
     @Test
+    fun emailGhostsNamedAfterOtherNetworksStayEmail() {
+        listOf(
+            "@email_noreply_vinted.it:s",
+            "@email_messages-noreply_linkedin.com:s",
+            "@email_ebay_ebay.com:s",
+            "@email_noreply_discord.com:s",
+            "@email_info_subito.it:s",
+            "@email_feedback_slack.com:s",
+        ).forEach { ghost ->
+            assertEquals(
+                ghost,
+                BridgeNetwork.EMAIL,
+                BridgeNetworkDetector.detectNetwork("Il tuo ordine", null, null, listOf("@emailbot:s", ghost)),
+            )
+        }
+    }
+
+    @Test
+    fun emailMembersWinOverNetworkNamedSubjectAndTopic() {
+        assertEquals(
+            BridgeNetwork.EMAIL,
+            BridgeNetworkDetector.detectNetwork(
+                "WhatsApp",
+                "Mario <m@linkedin.com>",
+                null,
+                listOf("@emailbot:s", "@email_m_x.it:s"),
+            ),
+        )
+    }
+
+    @Test
+    fun botRoomNamedAfterNetworkKeepsThatNetwork() {
+        assertEquals(
+            BridgeNetwork.WHATSAPP,
+            BridgeNetworkDetector.detectNetwork("WhatsApp", null, null, listOf("@alice:s", "@whatsappbot:s")),
+        )
+        assertEquals(
+            BridgeNetwork.TELEGRAM,
+            BridgeNetworkDetector.detectNetwork("Telegram", null, null, listOf("@alice:s")),
+        )
+    }
+
+    @Test
     fun doesNotDetectEmailFromTopicMentioningEmail() {
         val network = BridgeNetworkDetector.detectNetwork(
             displayName = "Progetto",

@@ -44,4 +44,50 @@ class EmailLoginCommandTest {
         assertFalse(isEmailLoginInputValid("@gmail.com", "secret"))
         assertFalse(isEmailLoginInputValid("mario@gmail.com", "  "))
     }
+
+    @Test
+    fun acceptsPlausibleAddresses() {
+        assertTrue(isEmailLoginInputValid(" mario.rossi+news@mail.example.co.uk ", "pw"))
+        assertTrue(isEmailLoginInputValid("a@b.it", "pw"))
+    }
+
+    @Test
+    fun rejectsMalformedAddresses() {
+        listOf(
+            "mario@",
+            "mario@@gmail.com",
+            "ma@rio@gmail.com",
+            "mario rossi@gmail.com",
+            "mario@gmail com",
+            "mario@localhost",
+            "mario@.gmail.com",
+            "mario@gmail.",
+        ).forEach { address ->
+            assertFalse(address, isEmailLoginInputValid(address, "pw"))
+        }
+    }
+
+    @Test
+    fun escapesControlCharacters() {
+        assertEquals(
+            """login {"email":"a@b.it","password":"a\u0001b"}""",
+            buildEmailLoginCommand("a@b.it", "a\u0001b", null, null, null),
+        )
+    }
+
+    @Test
+    fun keepsNonAsciiPasswordAsIs() {
+        assertEquals(
+            """login {"email":"a@b.it","password":"pàss"}""",
+            buildEmailLoginCommand("a@b.it", "pàss", null, null, null),
+        )
+    }
+
+    @Test
+    fun keepsLeadingAndTrailingSpacesInPassword() {
+        assertEquals(
+            """login {"email":"a@b.it","password":"  pw  "}""",
+            buildEmailLoginCommand("a@b.it", "  pw  ", null, null, null),
+        )
+    }
 }

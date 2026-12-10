@@ -146,6 +146,18 @@ class ContactNameResolverTest {
     }
 
     @Test
+    fun keepsEmailSubjectsAsRoomNames() {
+        assertEquals(
+            "(senza oggetto)",
+            ContactNameResolver.sanitizeMatrixDisplayName("(senza oggetto)", isRoom = true),
+        )
+        assertEquals(
+            "Fattura 2024-03-15",
+            ContactNameResolver.sanitizeMatrixDisplayName("Fattura 2024-03-15", isRoom = true),
+        )
+    }
+
+    @Test
     fun detectsOwnBridgeGhostAcrossDmRooms() {
         val own = "@whatsapp_lid-108293355778217:matrix.farnararo.it"
         val barbara = "@whatsapp_lid-55602730500349:matrix.farnararo.it"

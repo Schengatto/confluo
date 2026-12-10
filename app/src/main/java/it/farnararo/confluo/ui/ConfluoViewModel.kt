@@ -1492,7 +1492,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                 val pendingCmd = lastWizardCommand
                 if (!retriedAfterSetManagement &&
                     pendingCmd != null &&
-                    !pendingCmd.startsWith("!") &&
+                    canResendAfterSetManagement(latest.bridge.network, pendingCmd) &&
                     bridgeCommandPrefix(latest.bridge.network) != null
                 ) {
                     trySetManagementRoomAndRetry(latest.bridge.network, pendingCmd)

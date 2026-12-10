@@ -292,6 +292,8 @@ object BridgeNetworkDetector {
             topic?.let { append(it.lowercase()) }
         }
 
+        networkProvenByMembers(memberUserIds)?.let { return it }
+
         // Controlla se il displayName corrisponde esattamente al nome di una rete (es. bot room "X", "WhatsApp", "Telegram")
         val trimmedName = displayName?.trim()?.lowercase().orEmpty()
         if (trimmedName.isNotEmpty()) {
@@ -326,6 +328,19 @@ object BridgeNetworkDetector {
         }
 
         return BridgeNetwork.MATRIX
+    }
+
+    private fun networkProvenByMembers(memberUserIds: List<String>): BridgeNetwork? {
+        val lowerUserIds = memberUserIds.map { it.lowercase() }
+        return BridgeNetwork.entries.firstOrNull { network ->
+            network != BridgeNetwork.MATRIX && lowerUserIds.any { isAuthoritativeMember(network, it) }
+        }
+    }
+
+    private fun isAuthoritativeMember(network: BridgeNetwork, lowerUserId: String): Boolean {
+        val localpart = lowerUserId.removePrefix("@").substringBefore(":")
+        return localpart in network.botLocalpartPrefixes ||
+            network.userIdMarkers.any { marker -> marker.startsWith("@") && lowerUserId.startsWith(marker) }
     }
 
     /**

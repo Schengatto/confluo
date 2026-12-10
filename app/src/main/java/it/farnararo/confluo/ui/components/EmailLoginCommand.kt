@@ -3,8 +3,14 @@ package it.farnararo.confluo.ui.components
 internal val EMAIL_SMTP_PORTS = listOf(465, 587)
 
 internal fun isEmailLoginInputValid(email: String, password: String): Boolean =
-    email.trim().let { it.contains('@') && !it.startsWith('@') && !it.endsWith('@') } &&
-        password.isNotBlank()
+    isPlausibleEmailAddress(email.trim()) && password.isNotBlank()
+
+private fun isPlausibleEmailAddress(address: String): Boolean {
+    if (address.count { it == '@' } != 1 || address.any { it.isWhitespace() }) return false
+    val localPart = address.substringBefore('@')
+    val domain = address.substringAfter('@')
+    return localPart.isNotEmpty() && domain.contains('.') && !domain.startsWith('.') && !domain.endsWith('.')
+}
 
 internal fun buildEmailLoginCommand(
     email: String,
