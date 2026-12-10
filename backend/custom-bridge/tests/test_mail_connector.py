@@ -18,7 +18,8 @@ LOGIN = "me@example.org secret"
 
 def raw_mail(sender="Marta Rossi <marta@example.org>", subject="Cena", message_id="<m1@x>", **headers):
     message = EmailMessage()
-    message["From"] = sender
+    if sender:
+        message["From"] = sender
     message["To"] = "me@example.org"
     message["Subject"] = subject
     if message_id:
@@ -167,7 +168,7 @@ def test_fetch_updates_builds_thread_and_ghost():
     thread, message = threads[0], messages[0]
     assert (thread.id, thread.title) == ("<m1@x>", "Cena")
     assert thread.topic == "Marta Rossi <marta@example.org>"
-    assert [(p.id, p.display_name) for p in thread.participants] == [("marta@example.org", "Marta Rossi")]
+    assert thread.participants == []
     assert (message.id, message.thread_id, message.text) == ("<m1@x>", "<m1@x>", "Ci vediamo?")
     assert message.sender.is_self is False and message.timestamp_ms == 10_000
 
@@ -192,7 +193,32 @@ def test_fetch_updates_marks_self_messages():
     connector = make_connector(state)
     threads, messages = run_logged_in(connector, connector.fetch_updates)
     assert messages[0].sender.is_self and messages[0].sender.id == "me@example.org"
-    assert threads[0].participants == []
+    assert threads == []
+
+
+def test_fetch_updates_keeps_peer_topic_when_self_reply_follows():
+    state = MailboxState({
+        1: raw_mail(message_id="<root@x>"),
+        2: raw_mail(sender="Me <me@example.org>", message_id="<mine@x>", References="<root@x>"),
+    })
+    connector = make_connector(state)
+    threads, messages = run_logged_in(connector, connector.fetch_updates)
+    assert len(messages) == 2
+    assert [(t.id, t.topic) for t in threads] == [("<root@x>", "Marta Rossi <marta@example.org>")]
+
+
+def test_mail_without_sender_is_not_a_reply_target():
+    state = MailboxState({1: raw_mail(sender=None, message_id="<anon@x>")})
+    connector = make_connector(state)
+
+    async def scenario():
+        await connector.configure(await connector.login_with_input(LOGIN))
+        await connector.fetch_updates()
+        await connector.send_message("<anon@x>", "ciao")
+
+    with pytest.raises(ConnectorError):
+        asyncio.run(scenario())
+    assert FakeSender.sent == []
 
 
 def test_fetch_updates_without_message_id_uses_synthetic_id():

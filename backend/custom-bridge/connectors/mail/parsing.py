@@ -17,7 +17,7 @@ MESSAGE_ID_PATTERN = re.compile(r"<[^<>\s]+>")
 QUOTE_HEADER = re.compile(
     r"^(?:On|Il)\s[^\n]*"
     r"(?:(?:wrote|ha scritto):[ \t]*$"
-    r"|\n[^\n]*(?:wrote|ha scritto):[ \t]*\n+[ \t]*>)",
+    r"|\n[^\n]*(?:wrote|ha scritto):[ \t]*(?=\n+[ \t]*>))",
     re.MULTILINE,
 )
 EXCESS_NEWLINES = re.compile(r"\n{3,}")
@@ -75,10 +75,7 @@ def clean_subject(subject: str) -> str:
 
 def extract_reply_text(body: str) -> str:
     """Keep only the newly written text: no quotes, quote headers or signature."""
-    text = body.replace("\r\n", "\n").replace("\r", "\n")
-    quote_header = QUOTE_HEADER.search(text)
-    if quote_header:
-        text = text[: quote_header.start()]
+    text = _without_quote_header(body.replace("\r\n", "\n").replace("\r", "\n"))
     kept: list[str] = []
     for line in text.split("\n"):
         if line.rstrip() == "--":
@@ -86,6 +83,15 @@ def extract_reply_text(body: str) -> str:
         if not line.lstrip().startswith(">"):
             kept.append(line)
     return EXCESS_NEWLINES.sub("\n\n", "\n".join(kept)).strip()
+
+
+def _without_quote_header(text: str) -> str:
+    quote_header = QUOTE_HEADER.search(text)
+    if not quote_header:
+        return text
+    if text[: quote_header.start()].strip():
+        return text[: quote_header.start()]
+    return text[quote_header.end():]
 
 
 def _html_to_text(html: str) -> str:

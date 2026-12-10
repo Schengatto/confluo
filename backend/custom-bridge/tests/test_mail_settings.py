@@ -134,3 +134,18 @@ def test_session_roundtrip():
     restored = MailAccount.from_session(account.to_session())
     assert restored == account
     assert json.loads(json.dumps(account.to_session())) == account.to_session()
+
+
+def test_account_repr_hides_password():
+    account = parse_login_input("a@gmail.com supersecret")
+    assert "supersecret" not in repr(account)
+
+
+def test_parse_login_input_rejects_non_ascii_password():
+    with pytest.raises(ValueError, match="password deve contenere solo caratteri ASCII"):
+        parse_login_input("a@gmail.com pàssword")
+
+
+def test_parse_login_input_rejects_non_ascii_local_part():
+    with pytest.raises(ValueError, match="indirizzo email deve contenere solo caratteri ASCII"):
+        parse_login_input("josé@gmail.com secret")

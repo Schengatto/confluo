@@ -2,7 +2,7 @@
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 ALLOWED_IMAP_PORTS = frozenset({993})
@@ -28,7 +28,7 @@ class MailAccount:
     """Credentials and server endpoints of one mailbox."""
 
     address: str
-    password: str
+    password: str = field(repr=False)
     imap_host: str
     imap_port: int
     smtp_host: str
@@ -69,6 +69,8 @@ def _validated_address(value: Any) -> str:
     address = str(value or "").strip().lower()
     if not ADDRESS_PATTERN.match(address):
         raise ValueError("Indirizzo email non valido.")
+    if not address.isascii():
+        raise ValueError("L'indirizzo email deve contenere solo caratteri ASCII.")
     return address
 
 
@@ -76,6 +78,8 @@ def _validated_password(value: Any) -> str:
     password = str(value or "").strip()
     if not password:
         raise ValueError("Password mancante.")
+    if not password.isascii():
+        raise ValueError("La password deve contenere solo caratteri ASCII.")
     return password
 
 

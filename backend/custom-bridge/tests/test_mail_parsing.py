@@ -140,6 +140,15 @@ def test_reply_text_cuts_wrapped_gmail_header():
     assert extract_reply_text(wrapped_italian) == "Grazie"
 
 
+def test_reply_text_keeps_bottom_posted_reply():
+    english = "On Mon, Mario wrote:\n> ciao\n\nBene grazie, e tu?\n"
+    assert extract_reply_text(english) == "Bene grazie, e tu?"
+    italian = "Il giorno lun 1 gen 2024 Mario <m@x> ha scritto:\n> domanda?\n\nrisposta"
+    assert extract_reply_text(italian) == "risposta"
+    wrapped = "On Mon, 1 Jan 2024 at 10:00, Anna Rossi <anna@example.org>\nwrote:\n> old\n\nnew"
+    assert extract_reply_text(wrapped) == "new"
+
+
 def test_reply_text_keeps_wrapped_lookalike_without_quote():
     text = "On Monday I met Anna\nwho wrote:\nnothing else"
     assert extract_reply_text(text) == text

@@ -124,12 +124,13 @@ class InboxSync:
             messages.append(
                 ExternalMessage(mail.message_id, mail.root_id, sender, mail.text, mail.timestamp_ms)
             )
-            if not is_self:
+            if is_self:
+                continue
+            if mail.from_address:
                 self.reply_targets[mail.root_id] = reply_target_from(mail)
             threads[mail.root_id] = ExternalThread(
                 id=mail.root_id,
                 title=mail.subject,
                 topic=f"{sender.display_name} <{mail.from_address}>",
-                participants=[] if is_self else [sender],
             )
         return list(threads.values()), messages
