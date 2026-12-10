@@ -35,7 +35,7 @@ _CSRF_META_RE = re.compile(
     r'<meta[^>]+name=["\']csrf-token["\'][^>]+content=["\']([^"\']+)["\']',
     re.IGNORECASE,
 )
-_CSRF_JSON_RE = re.compile(r'"CSRF_TOKEN"\s*:\s*"([^"]+)"')
+_CSRF_JSON_RE = re.compile(r'\\?"CSRF_TOKEN\\?"\s*:\s*\\?"([^"\\]+)\\?"')
 
 
 def _normalize_base_url(raw: str | None) -> str:
@@ -124,6 +124,7 @@ class VintedConnector(BaseConnector):
     display_name = "Vinted"
     bot_localpart = "vintedbot"
     ghost_prefix = "vinted_"
+    bridge_self_messages = True
     login_help = (
         "Invia le credenziali Vinted estratte dal browser con uno di questi formati:\n"
         "- `login {\"cookies\": \"access_token_web=...; _vinted_fr_session=...\", \"base_url\": \"https://www.vinted.it\"}`\n"
@@ -466,24 +467,44 @@ class VintedConnector(BaseConnector):
         peer_id: str,
         peer_name: str,
     ) -> ExternalMessage | None:
-        msg_id = str(msg.get("id") or "").strip()
-        if not msg_id:
-            return None
+        entity = msg.get("entity") if isinstance(msg.get("entity"), dict) else {}
+        entity_type = str(msg.get("entity_type") or "").strip()
+        msg_id = str(
+            msg.get("id")
+            or entity.get("id")
+            or entity.get("offer_request_id")
+            or ""
+        ).strip()
 
-        entity = msg.get("entity") or {}
         text = str(msg.get("body") or entity.get("body") or "").strip()
         if not text:
             entity_title = str(entity.get("title") or entity.get("status_title") or "").strip()
-            entity_price = str(entity.get("price") or "").strip()
+            entity_subtitle = str(entity.get("subtitle") or "").strip()
+            entity_price = str(entity.get("price_label") or entity.get("price") or "").strip()
             if entity_title and entity_price:
                 text = f"[{entity_title}: {entity_price}]"
+            elif entity_title and entity_subtitle:
+                text = f"[{entity_title}] {entity_subtitle}"
             elif entity_title:
                 text = f"[{entity_title}]"
         if not text:
             return None
 
-        user = msg.get("user") or {}
-        sender_id = str(msg.get("user_id") or user.get("id") or "").strip()
+        ts_raw = msg.get("created_at_ts") or msg.get("created_at") or msg.get("updated_at_ts")
+        ts_ms = _parse_timestamp_ms(ts_raw)
+        if not msg_id:
+            if entity_type and ts_ms:
+                msg_id = f"{thread_id}:{entity_type}:{ts_ms}"
+            else:
+                return None
+
+        user = msg.get("user") if isinstance(msg.get("user"), dict) else {}
+        sender_id = str(
+            msg.get("user_id")
+            or entity.get("user_id")
+            or user.get("id")
+            or ""
+        ).strip()
         if not sender_id:
             sender_id = peer_id or "unknown"
 
@@ -499,9 +520,6 @@ class VintedConnector(BaseConnector):
             if is_self
             else str(user.get("login") or user.get("username") or peer_name or sender_id).strip()
         )
-        ts_ms = _parse_timestamp_ms(
-            msg.get("created_at_ts") or msg.get("created_at") or msg.get("updated_at_ts")
-        )
         return ExternalMessage(
             id=msg_id,
             thread_id=thread_id,
@@ -516,18 +534,22 @@ class VintedConnector(BaseConnector):
         if not self.csrf_token:
             await self._refresh_csrf_token()
 
-        url = f"{self.base_url}/api/v2/conversations/{thread_id}/messages"
-        payload = {"message": {"body": text}}
+        url = f"{self.base_url}/api/v2/conversations/{thread_id}/replies"
+        payload = {"reply": {"body": text, "photo_temp_uuids": None}}
+        headers = self._headers(include_csrf=True, is_json=True)
+        headers["Referer"] = f"{self.base_url}/inbox/{thread_id}"
         resp = await self._client.post(
             url,
-            headers=self._headers(include_csrf=True, is_json=True),
+            headers=headers,
             json=payload,
         )
         if resp.status_code == 403 and not _is_antibot_response(resp):
             await self._refresh_csrf_token()
+            headers = self._headers(include_csrf=True, is_json=True)
+            headers["Referer"] = f"{self.base_url}/inbox/{thread_id}"
             resp = await self._client.post(
                 url,
-                headers=self._headers(include_csrf=True, is_json=True),
+                headers=headers,
                 json=payload,
             )
 
@@ -538,5 +560,21 @@ class VintedConnector(BaseConnector):
             )
         resp.raise_for_status()
         data = resp.json()
-        msg_obj = data.get("message") or data
-        return str(msg_obj.get("id") or "")
+        msg_obj = data.get("msg") or data.get("reply") or data.get("message") or data
+        entity_obj = msg_obj.get("entity") if isinstance(msg_obj.get("entity"), dict) else {}
+        ext_id = str(msg_obj.get("id") or entity_obj.get("id") or "").strip()
+        if not ext_id:
+            # Alcune risposte di /replies non restituiscono l'id del messaggio creato:
+            # lo recuperiamo dalla conversazione per evitare che il poll successivo lo duplichi.
+            try:
+                raw_msgs = await self._fetch_conversation_messages(thread_id, {})
+                for raw in reversed(raw_msgs):
+                    parsed = self._parse_message(
+                        msg=raw, thread_id=thread_id, peer_id="", peer_name=""
+                    )
+                    if parsed and parsed.sender.is_self and parsed.text == text.strip():
+                        ext_id = parsed.id
+                        break
+            except Exception:
+                pass
+        return ext_id

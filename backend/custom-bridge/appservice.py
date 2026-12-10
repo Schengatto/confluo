@@ -278,12 +278,23 @@ class AppserviceBridge:
                     if ext_msg_id:
                         self.store.mark_message_seen(connector.name, ext_msg_id)
             except Exception as exc:
-                bot_mxid = f"@{connector.bot_localpart}:{self.domain}"
-                await self.matrix.send_text(
-                    bot_mxid,
-                    room_id,
-                    f"Errore invio su {connector.display_name}: {exc}",
+                log.warning(
+                    "Outbound send failed for %s thread %s: %s",
+                    connector.name,
+                    thread_id,
+                    exc,
                 )
+                bot_mxid = f"@{connector.bot_localpart}:{self.domain}"
+                err_text = f"Errore invio su {connector.display_name}: {exc}"
+                try:
+                    await self.matrix.send_text(bot_mxid, room_id, err_text)
+                except Exception:
+                    mgmt = self.store.get_management_room(connector.name, sender)
+                    if mgmt:
+                        try:
+                            await self.matrix.send_text(bot_mxid, mgmt, err_text)
+                        except Exception:
+                            log.warning("Could not report %s send error to %s", connector.name, mgmt)
 
     async def _handle_bot_command(
         self,

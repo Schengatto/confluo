@@ -3,6 +3,7 @@ package it.farnararo.confluo
 import it.farnararo.confluo.data.ContactNameResolver
 import it.farnararo.confluo.data.effectiveUnreadCount
 import it.farnararo.confluo.data.findOwnBridgeGhostIds
+import it.farnararo.confluo.data.isOwnCustomBridgeGhost
 import it.farnararo.confluo.model.BridgeNetwork
 import it.farnararo.confluo.model.DeviceContact
 import org.junit.Assert.assertEquals
@@ -143,6 +144,47 @@ class ContactNameResolverTest {
             ),
         )
         assertEquals(setOf(own), detected)
+    }
+
+    @Test
+    fun doesNotTreatRepeatedPeerInDuplicateRoomsAsOwnGhost() {
+        val own = "@vinted_3223688880:matrix.farnararo.it"
+        val peer = "@vinted_182946971:matrix.farnararo.it"
+        val otherPeer = "@vinted_3209264288:matrix.farnararo.it"
+
+        // Duplicate rooms with the exact same pair must not mark the peer as own.
+        assertEquals(
+            emptySet<String>(),
+            findOwnBridgeGhostIds(
+                mapOf(
+                    BridgeNetwork.VINTED to listOf(
+                        setOf(own, peer),
+                        setOf(own, peer),
+                    ),
+                ),
+            ),
+        )
+
+        // When a second distinct peer exists with our own ghost, only our own ghost is detected.
+        assertEquals(
+            setOf(own),
+            findOwnBridgeGhostIds(
+                mapOf(
+                    BridgeNetwork.VINTED to listOf(
+                        setOf(own, peer),
+                        setOf(own, peer),
+                        setOf(own, otherPeer),
+                    ),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun recognizesOwnCustomBridgeGhostFromTuDisplayName() {
+        assertTrue(isOwnCustomBridgeGhost("@vinted_3223688880:matrix.farnararo.it", "Tu", "matrix.farnararo.it"))
+        assertFalse(isOwnCustomBridgeGhost("@vinted_182946971:matrix.farnararo.it", "ctorresl", "matrix.farnararo.it"))
+        assertFalse(isOwnCustomBridgeGhost("@whatsapp_123:matrix.farnararo.it", "Tu", "matrix.farnararo.it"))
     }
 
     @Test

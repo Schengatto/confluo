@@ -16,14 +16,28 @@ private val EBAY_DOMAINS = listOf(
 /** Subito.it own domains. */
 private val SUBITO_DOMAINS = listOf("subito.it")
 
-/** Identity providers Subito's login may send the user to. */
-private val SUBITO_SSO_DOMAINS = listOf(
-    "google.com", "google.it", "gstatic.com",
+/** Vinted marketplaces' registrable domains (vinted.<tld>). */
+private val VINTED_DOMAINS = listOf(
+    "vinted.it", "vinted.fr", "vinted.de", "vinted.es", "vinted.co.uk", "vinted.com",
+    "vinted.nl", "vinted.be", "vinted.pt", "vinted.pl", "vinted.at", "vinted.cz",
+    "vinted.sk", "vinted.hu", "vinted.ro", "vinted.se", "vinted.dk", "vinted.fi",
+    "vinted.lt", "vinted.lu", "vinted.gr", "vinted.hr", "vinted.ie",
+)
+
+/** Identity providers and anti-bot challenge hosts allowed during marketplace login. */
+private val MARKETPLACE_SSO_DOMAINS = listOf(
+    "google.com", "google.it", "gstatic.com", "googleusercontent.com",
     "apple.com",
     "facebook.com", "facebook.net",
-    "adevinta.com", "adevinta.it",
-    // DataDome, l'anti-bot di Subito: la pagina di verifica può aprirsi nel frame principale.
     "captcha-delivery.com",
+    "challenges.cloudflare.com",
+    "hcaptcha.com",
+    "recaptcha.net",
+)
+
+/** Identity providers Subito's login may send the user to. */
+private val SUBITO_SSO_DOMAINS = MARKETPLACE_SSO_DOMAINS + listOf(
+    "adevinta.com", "adevinta.it",
 )
 
 internal fun hostMatchesDomain(host: String?, domain: String): Boolean {
@@ -36,9 +50,46 @@ internal fun isEbayHost(host: String?): Boolean = EBAY_DOMAINS.any { hostMatches
 
 internal fun isSubitoHost(host: String?): Boolean = SUBITO_DOMAINS.any { hostMatchesDomain(host, it) }
 
+internal fun isVintedHost(host: String?): Boolean = VINTED_DOMAINS.any { hostMatchesDomain(host, it) }
+
 /** Main-frame navigations allowed inside the Subito login WebView. */
 internal fun isAllowedSubitoNavigationHost(host: String?): Boolean =
     isSubitoHost(host) || SUBITO_SSO_DOMAINS.any { hostMatchesDomain(host, it) }
+
+/** Main-frame navigations allowed inside the Vinted login WebView. */
+internal fun isAllowedVintedNavigationHost(host: String?): Boolean =
+    isVintedHost(host) || MARKETPLACE_SSO_DOMAINS.any { hostMatchesDomain(host, it) }
+
+/** Main-frame navigations allowed inside the eBay login WebView. */
+internal fun isAllowedEbayNavigationHost(host: String?, oauthRedirectHost: String? = null): Boolean {
+    if (isEbayHost(host) || MARKETPLACE_SSO_DOMAINS.any { hostMatchesDomain(host, it) }) return true
+    if (!oauthRedirectHost.isNullOrBlank() && host.equals(oauthRedirectHost, ignoreCase = true)) return true
+    return false
+}
+
+/** True for eBay sign-in, OAuth, challenge, or error URLs where cookies must not be captured. */
+internal fun isEbayAuthOrErrorUrl(host: String?, path: String?): Boolean {
+    val h = host?.lowercase()?.trimEnd('.').orEmpty()
+    val p = path?.lowercase().orEmpty()
+    if (h.startsWith("signin.") || h.startsWith("auth.") || h.startsWith("auth2.") || h.startsWith("accounts.")) {
+        return true
+    }
+    return p.contains("/signin") ||
+        p.contains("/splashui") ||
+        p.contains("/n/error") ||
+        p.contains("/challenge") ||
+        p.contains("/captcha") ||
+        p.contains("/ws/ebayisapi.dll")
+}
+
+/** True for eBay web paths that host authenticated messaging or account views. */
+internal fun isEbayInboxOrAccountPath(path: String?): Boolean {
+    val p = path?.lowercase().orEmpty()
+    return p.startsWith("/cnt/viewmessage") ||
+        p.startsWith("/cnt/") ||
+        p.startsWith("/mye/") ||
+        p.startsWith("/mesg")
+}
 
 /** The parts of a URL the OAuth callback check needs (parsed by the caller, e.g. with android.net.Uri). */
 internal data class UrlParts(

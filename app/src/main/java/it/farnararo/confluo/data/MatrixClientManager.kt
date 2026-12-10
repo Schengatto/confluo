@@ -123,20 +123,42 @@ internal fun effectiveUnreadCount(rawUnreadCount: Int, isLatestFromMe: Boolean):
     return if (isLatestFromMe) 0 else rawUnreadCount.coerceAtLeast(0)
 }
 
+private val CUSTOM_BRIDGE_SELF_GHOST_NETWORKS = setOf(
+    BridgeNetwork.SUBITO,
+    BridgeNetwork.VINTED,
+    BridgeNetwork.EBAY,
+)
+
+internal fun isOwnCustomBridgeGhost(
+    senderUserId: String,
+    senderDisplayName: String?,
+    homeserverDomain: String?,
+): Boolean {
+    if (!senderDisplayName.equals("Tu", ignoreCase = true) || homeserverDomain.isNullOrBlank()) return false
+    val network = BridgeNetworkDetector.detectBridgeGhostNetwork(senderUserId, homeserverDomain)
+    return network in CUSTOM_BRIDGE_SELF_GHOST_NETWORKS
+}
+
 internal fun findOwnBridgeGhostIds(
     dmGhostsByNetwork: Map<BridgeNetwork, List<Set<String>>>,
 ): Set<String> {
     val result = mutableSetOf<String>()
     for ((_, roomGhostSets) in dmGhostsByNetwork) {
-        if (roomGhostSets.size < 2) continue
+        // Deduplica le coppie di membri: stanze duplicate o più chat con lo stesso acquirente
+        // (es. su Vinted/Subito per annunci diversi) non devono far scambiare il peer per noi.
+        val distinctSets = roomGhostSets.distinct()
+        if (distinctSets.size < 2) continue
         val counts = mutableMapOf<String, Int>()
-        for (ghosts in roomGhostSets) {
+        for (ghosts in distinctSets) {
             for (uid in ghosts) {
                 counts[uid] = (counts[uid] ?: 0) + 1
             }
         }
-        for ((uid, count) in counts) {
-            if (count >= 2) result.add(uid)
+        val maxCount = counts.values.maxOrNull() ?: continue
+        if (maxCount < 2) continue
+        val leaders = counts.filterValues { it == maxCount }.keys
+        if (leaders.size == 1) {
+            result.add(leaders.first())
         }
     }
     return result
@@ -1439,13 +1461,17 @@ class MatrixClientManager(
             }
         }
         val detected = findOwnBridgeGhostIds(dmGhostsByNetwork)
-        if (detected.isNotEmpty()) {
-            val added = synchronized(ownBridgeGhostIds) {
+        val changed = synchronized(ownBridgeGhostIds) {
+            if (ownBridgeGhostIds == detected) {
+                false
+            } else {
+                ownBridgeGhostIds.clear()
                 ownBridgeGhostIds.addAll(detected)
+                true
             }
-            if (added) {
-                logDebug("ConfluoMatrix", "Detected own bridge ghosts: $detected")
-            }
+        }
+        if (changed) {
+            logDebug("ConfluoMatrix", "Updated own bridge ghosts: $detected")
         }
     }
 
@@ -2139,7 +2165,11 @@ class MatrixClientManager(
             is ProfileDetails.Ready -> p.displayName ?: event.sender
             else -> event.sender
         }
-        val isOwnMessage = event.isOwn || synchronized(ownBridgeGhostIds) { event.sender in ownBridgeGhostIds }
+        val myId = _currentUserId.value
+        val homeserverDomain = myId?.substringAfter(':', "")?.takeIf { it.isNotBlank() }
+        val isOwnMessage = event.isOwn ||
+            synchronized(ownBridgeGhostIds) { event.sender in ownBridgeGhostIds } ||
+            isOwnCustomBridgeGhost(event.sender, rawSenderName, homeserverDomain)
         val senderAvatarUrl = (event.senderProfile as? ProfileDetails.Ready)?.avatarUrl
         val senderName = contactNameResolver.resolveSenderDisplayName(
             rawSenderName = rawSenderName,
@@ -2151,7 +2181,6 @@ class MatrixClientManager(
             is EventSendState.SendingFailed -> SendStatus.FAILED
             else -> SendStatus.SENT
         }
-        val myId = _currentUserId.value
         val reactions = event.reactions.map { r ->
             ReactionCount(
                 emoji = r.key,
@@ -2268,8 +2297,10 @@ class MatrixClientManager(
                 else -> details.sender
             }
             val myId = _currentUserId.value
+            val homeserverDomain = myId?.substringAfter(':', "")?.takeIf { it.isNotBlank() }
             val isOwnReply = (myId != null && details.sender == myId) ||
-                synchronized(ownBridgeGhostIds) { details.sender in ownBridgeGhostIds }
+                synchronized(ownBridgeGhostIds) { details.sender in ownBridgeGhostIds } ||
+                isOwnCustomBridgeGhost(details.sender, rawSender, homeserverDomain)
             val sender = contactNameResolver.resolveSenderDisplayName(
                 rawSenderName = rawSender,
                 senderUserId = details.sender,

@@ -95,17 +95,17 @@ class FakeVintedTransport(httpx.AsyncBaseTransport):
         if request.url.path == "/":
             return httpx.Response(
                 200,
-                text=f'<html><head><meta name="csrf-token" content="{self.csrf_token}"></head></html>',
+                text=f'<html><script>self.__next_f.push([1,"{{\\"CSRF_TOKEN\\":\\"{self.csrf_token}\\"}}"])</script></html>',
             )
         if request.url.path == "/api/v2/inbox":
             return httpx.Response(200, json=self.inbox_payload)
         if request.url.path == "/api/v2/conversations/98765":
             return httpx.Response(200, json=self.conversation_payload)
-        if request.url.path == "/api/v2/conversations/98765/messages":
+        if request.url.path == "/api/v2/conversations/98765/replies":
             body = json.loads(request.content.decode("utf-8"))
             headers = {k.lower(): v for k, v in request.headers.items()}
             self.sent_messages.append((request.url.path, body, headers))
-            return httpx.Response(200, json={"message": {"id": 2001}})
+            return httpx.Response(200, json={"reply": {"id": 2001}})
         return httpx.Response(404, json={"error": "not found"})
 
 
@@ -204,16 +204,16 @@ def test_vinted_invite_login_inbound_and_outbound(vinted_env):
             for _, path, params, body in matrix_transport.calls
             if "/send/m.room.message/" in path
         ]
-        # Inbound peer message is bridged; self message (user_id=777) is marked seen, not echoed
+        # Both peer and self messages (sent on Vinted web/app) are bridged
         assert ("@vinted_555:example.com", "Ciao! Spedisci oggi?") in sent_texts
-        assert not any(msg == "Si, spedisco nel pomeriggio." for _, msg in sent_texts)
+        assert ("@vinted_777:example.com", "Si, spedisco nel pomeriggio.") in sent_texts
         assert store.is_message_seen("vinted", "1002")
 
         # 3. Re-sync must not duplicate
         new_count = await bridge.sync_connector(vinted)
         assert new_count == 0
 
-        # 4. Outbound reply from Matrix room -> POST /api/v2/conversations/98765/messages with x-csrf-token
+        # 4. Outbound reply from Matrix room -> POST /api/v2/conversations/98765/replies with x-csrf-token
         await bridge.handle_transaction(
             [
                 {
@@ -226,8 +226,8 @@ def test_vinted_invite_login_inbound_and_outbound(vinted_env):
         )
         assert len(vinted_transport.sent_messages) == 1
         path, payload, headers = vinted_transport.sent_messages[0]
-        assert path == "/api/v2/conversations/98765/messages"
-        assert payload == {"message": {"body": "Perfetto, grazie!"}}
+        assert path == "/api/v2/conversations/98765/replies"
+        assert payload == {"reply": {"body": "Perfetto, grazie!", "photo_temp_uuids": None}}
         assert headers.get("x-csrf-token") == "csrf-tok-123"
         assert store.is_message_seen("vinted", "2001")
 
@@ -245,3 +245,56 @@ def test_vinted_antibot_login_error(vinted_env):
         store.close()
 
     asyncio.run(_run())
+
+
+def test_vinted_parse_entity_wrapped_messages(vinted_env):
+    _, store, _, _, vinted = vinted_env
+    vinted.user_id = "777"
+    vinted.username = "me"
+
+    incoming = vinted._parse_message(
+        msg={
+            "entity_type": "message",
+            "entity": {"id": 9001, "body": "Ciao, disponibile?", "user_id": 555},
+            "created_at_ts": "2026-12-10T14:19:18+01:00",
+        },
+        thread_id="502083706425",
+        peer_id="555",
+        peer_name="giulia_vintage",
+    )
+    assert incoming is not None
+    assert incoming.id == "9001"
+    assert incoming.text == "Ciao, disponibile?"
+    assert incoming.sender.id == "555"
+    assert incoming.sender.is_self is False
+
+    outgoing = vinted._parse_message(
+        msg={
+            "entity_type": "message",
+            "entity": {"id": 9002, "body": "Sì, ancora disponibile", "user_id": 777},
+            "created_at_ts": "2026-12-10T14:20:00+01:00",
+        },
+        thread_id="502083706425",
+        peer_id="555",
+        peer_name="giulia_vintage",
+    )
+    assert outgoing is not None
+    assert outgoing.id == "9002"
+    assert outgoing.sender.id == "777"
+    assert outgoing.sender.is_self is True
+
+    action = vinted._parse_message(
+        msg={
+            "entity_type": "action_message",
+            "entity": {"title": "Offerta accettata", "subtitle": "Paga entro 24h"},
+            "created_at_ts": "2026-12-10T14:21:00+01:00",
+        },
+        thread_id="502083706425",
+        peer_id="555",
+        peer_name="giulia_vintage",
+    )
+    assert action is not None
+    assert action.id.startswith("502083706425:action_message:")
+    assert action.text == "[Offerta accettata] Paga entro 24h"
+
+    store.close()

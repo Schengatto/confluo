@@ -1,8 +1,12 @@
 package it.farnararo.confluo.ui.components
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.charset.StandardCharsets
+import java.util.Base64
 
 class WebViewHostPolicyTest {
 
@@ -18,6 +22,29 @@ class WebViewHostPolicyTest {
         assertFalse(isEbayHost("notebay.it"))
         assertFalse(isEbayHost(""))
         assertFalse(isEbayHost(null))
+    }
+
+    @Test
+    fun ebayNavigationAndAuthPathsWorkCorrectly() {
+        assertTrue(isAllowedEbayNavigationHost("www.ebay.it"))
+        assertTrue(isAllowedEbayNavigationHost("signin.ebay.it"))
+        assertTrue(isAllowedEbayNavigationHost("accounts.google.com"))
+        assertTrue(isAllowedEbayNavigationHost("appleid.apple.com"))
+        assertTrue(isAllowedEbayNavigationHost("challenges.cloudflare.com"))
+        assertTrue(isAllowedEbayNavigationHost("bridge.example.org", oauthRedirectHost = "bridge.example.org"))
+        assertFalse(isAllowedEbayNavigationHost("evil.example"))
+        assertFalse(isAllowedEbayNavigationHost("evil.example", oauthRedirectHost = "bridge.example.org"))
+
+        assertTrue(isEbayAuthOrErrorUrl("signin.ebay.it", "/ws/eBayISAPI.dll"))
+        assertTrue(isEbayAuthOrErrorUrl("auth.ebay.com", "/oauth2/authorize"))
+        assertTrue(isEbayAuthOrErrorUrl("www.ebay.com", "/n/error"))
+        assertTrue(isEbayAuthOrErrorUrl("www.ebay.it", "/splashui/captcha"))
+        assertFalse(isEbayAuthOrErrorUrl("www.ebay.it", "/cnt/ViewMessage"))
+
+        assertTrue(isEbayInboxOrAccountPath("/cnt/ViewMessage"))
+        assertTrue(isEbayInboxOrAccountPath("/mye/myebay/summary"))
+        assertFalse(isEbayInboxOrAccountPath("/n/error"))
+        assertFalse(isEbayInboxOrAccountPath("/"))
     }
 
     @Test
@@ -53,5 +80,40 @@ class WebViewHostPolicyTest {
     fun subitoAllowsDataDomeChallengePage() {
         assertTrue(isAllowedSubitoNavigationHost("geo.captcha-delivery.com"))
         assertFalse(isAllowedSubitoNavigationHost("captcha-delivery.com.evil.example"))
+    }
+
+    @Test
+    fun vintedNavigationAllowsVintedAndSsoOrChallengeProvidersOnly() {
+        assertTrue(isVintedHost("www.vinted.it"))
+        assertTrue(isVintedHost("vinted.fr"))
+        assertTrue(isVintedHost("www.vinted.co.uk"))
+        assertFalse(isVintedHost("vinted.evil.com"))
+        assertFalse(isVintedHost("www.vinted.it.evil.com"))
+        assertTrue(isAllowedVintedNavigationHost("www.vinted.it"))
+        assertTrue(isAllowedVintedNavigationHost("accounts.google.com"))
+        assertTrue(isAllowedVintedNavigationHost("appleid.apple.com"))
+        assertTrue(isAllowedVintedNavigationHost("geo.captcha-delivery.com"))
+        assertTrue(isAllowedVintedNavigationHost("challenges.cloudflare.com"))
+        assertFalse(isAllowedVintedNavigationHost("evil.example"))
+    }
+
+    private fun fakeJwt(payloadJson: String): String {
+        val header = Base64.getUrlEncoder().withoutPadding().encodeToString("{\"alg\":\"HS256\"}".toByteArray(StandardCharsets.UTF_8))
+        val payload = Base64.getUrlEncoder().withoutPadding().encodeToString(payloadJson.toByteArray(StandardCharsets.UTF_8))
+        return "$header.$payload.sig"
+    }
+
+    @Test
+    fun extractVintedAccessTokenUserIdAcceptsAuthenticatedJwtOnly() {
+        val userJwt = fakeJwt("""{"sub":"123456","scope":"user"}""")
+        assertEquals("123456", extractVintedAccessTokenUserId("_vinted_fr_session=abc; access_token_web=$userJwt"))
+
+        val anonJwt = fakeJwt("""{"sub":"123456","scope":"anonymous"}""")
+        assertNull(extractVintedAccessTokenUserId("access_token_web=$anonJwt"))
+
+        val noSubJwt = fakeJwt("""{"scope":"user"}""")
+        assertNull(extractVintedAccessTokenUserId("access_token_web=$noSubJwt"))
+
+        assertNull(extractVintedAccessTokenUserId("_vinted_fr_session=abc"))
     }
 }

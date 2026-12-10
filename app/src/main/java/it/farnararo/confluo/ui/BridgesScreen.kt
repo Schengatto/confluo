@@ -79,6 +79,7 @@ import it.farnararo.confluo.ui.components.BridgeCookieWebViewDialog
 import it.farnararo.confluo.ui.components.BridgeCookieWebViewMode
 import it.farnararo.confluo.ui.components.EbayWebViewDialog
 import it.farnararo.confluo.ui.components.SubitoWebViewDialog
+import it.farnararo.confluo.ui.components.VintedWebViewDialog
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoError
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
@@ -1068,6 +1069,25 @@ private fun BridgeWizardDialog(
                                     onDismiss = { showSubitoWebView = false },
                                 )
                             }
+                        } else if (isCookiePrompt && network == BridgeNetwork.VINTED) {
+                            var showVintedWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
+                            Button(
+                                onClick = { showVintedWebView = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Apri browser Vinted")
+                            }
+                            if (showVintedWebView) {
+                                VintedWebViewDialog(
+                                    onCapturedJson = { json ->
+                                        showVintedWebView = false
+                                        onSendCommand("login $json")
+                                    },
+                                    onDismiss = { showVintedWebView = false },
+                                )
+                            }
                         } else if (isCookiePrompt) {
                             OutlinedTextField(
                                 value = inputText,
@@ -1160,7 +1180,12 @@ private fun BridgeWizardDialog(
                         if (
                             !isBrowserFallbackChoice &&
                             messengerFlowOptions.isEmpty() &&
-                            !(isCookiePrompt && (network == BridgeNetwork.LINKEDIN || network == BridgeNetwork.MESSENGER)) &&
+                            !(isCookiePrompt && (
+                                network == BridgeNetwork.LINKEDIN ||
+                                    network == BridgeNetwork.MESSENGER ||
+                                    network == BridgeNetwork.SUBITO ||
+                                    network == BridgeNetwork.VINTED
+                                )) &&
                             !(network == BridgeNetwork.EBAY && (ebayAuthUrl != null || isCookiePrompt))
                         ) {
                             Button(
