@@ -61,3 +61,70 @@ jobs:
 
       - name: Run ai-bot tests
         run: pytest backend/ai-bot/tests
+
+  apple:
+    name: Apple Core Tests & iOS/macOS Builds
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.ref }}"
+          git checkout FETCH_HEAD
+
+      - name: Run ConfluoCore Swift unit tests
+        working-directory: apple
+        run: swift test
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: apple
+        run: xcodegen generate
+
+      - name: Build macOS app
+        working-directory: apple
+        run: |
+          xcodebuild \
+            -project Confluo.xcodeproj \
+            -scheme ConfluoMac \
+            -configuration Debug \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Build iOS app (Simulator)
+        working-directory: apple
+        run: |
+          xcodebuild \
+            -project Confluo.xcodeproj \
+            -scheme ConfluoIOS \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+  windows:
+    name: Windows Core Tests & WinUI 3 Build
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        shell: bash
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.ref }}"
+          git checkout FETCH_HEAD
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run Confluo.Core unit tests
+        run: dotnet test windows/tests/Confluo.Core.Tests/Confluo.Core.Tests.csproj -c Release
+
+      - name: Build WinUI 3 desktop app (x64)
+        run: dotnet build windows/src/Confluo.Windows/Confluo.Windows.csproj -c Release -p:Platform=x64

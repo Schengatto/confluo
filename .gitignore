@@ -19,3 +19,9 @@ backend/data/
 backend/.env
 app/google-services.json
 backend/sygnal/config/
+apple/.build/
+apple/.swiftpm/
+apple/Confluo.xcodeproj/
+windows/**/bin/
+windows/**/obj/
+.vs/
