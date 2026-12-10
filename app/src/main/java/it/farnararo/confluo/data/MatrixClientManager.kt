@@ -27,6 +27,7 @@ import it.farnararo.confluo.model.unmergeGroupInPayload
 import it.farnararo.confluo.model.updateGroupInPayload
 import it.farnararo.confluo.push.NotificationHelper
 import it.farnararo.confluo.widget.InboxWidgetUpdater
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -139,6 +140,64 @@ internal fun findOwnBridgeGhostIds(
         }
     }
     return result
+}
+
+private val LEGACY_SERVICE_PREVIEW_TEXTS = setOf("Cambio membri", "Profilo aggiornato")
+
+internal fun isLegacyServicePreviewText(text: String): Boolean =
+    text.trim() in LEGACY_SERVICE_PREVIEW_TEXTS
+
+internal data class RoomMessagePreview(
+    val text: String,
+    val timestampMs: Long,
+    val senderId: String? = null,
+    val isOwn: Boolean = false,
+    val isLocalPending: Boolean = false,
+)
+
+internal data class ResolvedRoomPreview(
+    val text: String,
+    val timestampMs: Long,
+    val isFromMe: Boolean,
+    val needsTimelineFallback: Boolean,
+)
+
+internal fun resolveRoomPreview(
+    livePreview: RoomMessagePreview?,
+    serviceEventTimestampMs: Long,
+    cachedPreview: RoomMessagePreview?,
+    currentUserId: String?,
+    ownGhostIds: Set<String>,
+): ResolvedRoomPreview {
+    if (livePreview != null) {
+        val fromMe = livePreview.isLocalPending ||
+            livePreview.isOwn ||
+            (currentUserId != null && livePreview.senderId == currentUserId) ||
+            (livePreview.senderId != null && livePreview.senderId in ownGhostIds)
+        return ResolvedRoomPreview(
+            text = livePreview.text,
+            timestampMs = livePreview.timestampMs,
+            isFromMe = fromMe,
+            needsTimelineFallback = false,
+        )
+    }
+    if (cachedPreview != null) {
+        val fromMe = cachedPreview.isOwn ||
+            (currentUserId != null && cachedPreview.senderId == currentUserId) ||
+            (cachedPreview.senderId != null && cachedPreview.senderId in ownGhostIds)
+        return ResolvedRoomPreview(
+            text = cachedPreview.text,
+            timestampMs = cachedPreview.timestampMs,
+            isFromMe = fromMe,
+            needsTimelineFallback = false,
+        )
+    }
+    return ResolvedRoomPreview(
+        text = "",
+        timestampMs = serviceEventTimestampMs,
+        isFromMe = false,
+        needsTimelineFallback = serviceEventTimestampMs > 0L,
+    )
 }
 
 class MatrixClientManager(
@@ -255,6 +314,11 @@ class MatrixClientManager(
     private val initialSyncAutoReadDeadlines = java.util.concurrent.ConcurrentHashMap<BridgeNetwork, Long>()
     private val ownBridgeGhostIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val dmRoomNonBotMembersCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Set<String>>>()
+    private val lastValidMessageCache = java.util.concurrent.ConcurrentHashMap<String, RoomMessagePreview>()
+    private val previewFallbackAttemptedRooms = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val previewFallbackQueue = ArrayDeque<String>()
+    private val previewFallbackQueuedIds = mutableSetOf<String>()
+    private var previewFallbackJob: Job? = null
     private var syncStateHandle: TaskHandle? = null
     private var roomEntriesHandle: TaskHandle? = null
     private val attemptedAutoJoinRooms = mutableSetOf<String>()
@@ -493,6 +557,14 @@ class MatrixClientManager(
         autoMarkedOwnReadTimestamps.clear()
         ownBridgeGhostIds.clear()
         dmRoomNonBotMembersCache.clear()
+        lastValidMessageCache.clear()
+        previewFallbackAttemptedRooms.clear()
+        synchronized(previewFallbackQueue) {
+            previewFallbackQueue.clear()
+            previewFallbackQueuedIds.clear()
+            previewFallbackJob?.cancel()
+            previewFallbackJob = null
+        }
         syncedDmMemberRoomIds.clear()
         hasCompletedInitialRoomRefresh = false
         _rooms.value = emptyList()
@@ -544,7 +616,21 @@ class MatrixClientManager(
                 ?: uid?.substringAfter(":", "").orEmpty()
             _syncStatus.value = SyncStatus.CONNECTING
             hasCompletedInitialRoomRefresh = false
-            val cachedRooms = roomCacheStore.loadRooms()
+            val cachedRooms = roomCacheStore.loadRooms().map { cached ->
+                if (isLegacyServicePreviewText(cached.lastMessage)) {
+                    cached.copy(lastMessage = "")
+                } else {
+                    cached
+                }
+            }
+            cachedRooms.forEach { cached ->
+                if (cached.lastMessage.isNotBlank() && cached.lastTimestampMs > 0L) {
+                    lastValidMessageCache[cached.id] = RoomMessagePreview(
+                        text = cached.lastMessage,
+                        timestampMs = cached.lastTimestampMs,
+                    )
+                }
+            }
             if (cachedRooms.isNotEmpty()) {
                 _rooms.value = cachedRooms
             }
@@ -1044,7 +1130,25 @@ class MatrixClientManager(
     private suspend fun mapRoomSummary(room: Room): ChatRoomSummary {
         val info = room.roomInfo()
         val latest = room.latestEvent()
-        val (lastText, lastTs) = extractLatestMessage(latest)
+        val myId = _currentUserId.value
+        val currentOwnGhosts = synchronized(ownBridgeGhostIds) { ownBridgeGhostIds.toSet() }
+        val (livePreview, serviceTs) = extractLiveMessagePreview(latest)
+        if (livePreview != null && !livePreview.isLocalPending) {
+            lastValidMessageCache[info.id] = livePreview
+            previewFallbackAttemptedRooms.remove(info.id)
+        }
+        val resolvedPreview = resolveRoomPreview(
+            livePreview = livePreview,
+            serviceEventTimestampMs = serviceTs,
+            cachedPreview = lastValidMessageCache[info.id],
+            currentUserId = myId,
+            ownGhostIds = currentOwnGhosts,
+        )
+        if (resolvedPreview.needsTimelineFallback && info.id !in previewFallbackAttemptedRooms) {
+            enqueuePreviewFallback(info.id)
+        }
+        val lastText = resolvedPreview.text
+        val lastTs = resolvedPreview.timestampMs
         val memberIds = buildList {
             info.serviceMembers.forEach { add(it) }
             info.heroes.forEach { add(it.userId) }
@@ -1086,9 +1190,7 @@ class MatrixClientManager(
             isDirect = info.isDirect || info.isDm,
             joinedMembersCount = info.joinedMembersCount.toInt(),
         )
-        val myId = _currentUserId.value
-        val currentOwnGhosts = synchronized(ownBridgeGhostIds) { ownBridgeGhostIds.toSet() }
-        val isLatestFromMe = isLatestEventFromMe(latest, myId, currentOwnGhosts)
+        val isLatestFromMe = resolvedPreview.isFromMe
         val rawUnreadCount = info.numUnreadMessages.toInt()
         val suppressUnreadForInitialSync = network != BridgeNetwork.MATRIX &&
             !isBotRoom &&
@@ -1131,43 +1233,139 @@ class MatrixClientManager(
         )
     }
 
-    private fun extractLatestMessage(latest: LatestEventValue): Pair<String, Long> {
-        return when (latest) {
-            is LatestEventValue.Remote -> {
-                val ts = latest.timestamp.toLong()
-                val text = when (val content = latest.content) {
-                    is TimelineItemContent.MsgLike -> when (val kind = content.content.kind) {
-                        is MsgLikeKind.Message -> kind.content.body
-                        is MsgLikeKind.Redacted -> "Messaggio eliminato"
-                        is MsgLikeKind.Sticker -> "Sticker"
-                        is MsgLikeKind.Poll -> "Sondaggio: ${kind.question}"
-                        else -> "Messaggio"
-                    }
-                    is TimelineItemContent.RoomMembership -> "Cambio membri"
-                    is TimelineItemContent.ProfileChange -> "Profilo aggiornato"
-                    is TimelineItemContent.CallInvite -> "Chiamata"
-                    else -> ""
-                }
-                text to ts
+    private fun extractPreviewText(content: TimelineItemContent): String? {
+        return when (content) {
+            is TimelineItemContent.MsgLike -> when (val kind = content.content.kind) {
+                is MsgLikeKind.Message -> kind.content.body
+                is MsgLikeKind.Redacted -> "Messaggio eliminato"
+                is MsgLikeKind.Sticker -> "Sticker"
+                is MsgLikeKind.Poll -> "Sondaggio: ${kind.question}"
+                else -> "Messaggio"
             }
-            is LatestEventValue.Local -> "Invio in corso..." to System.currentTimeMillis()
-            else -> "" to 0L
+            is TimelineItemContent.CallInvite -> "Chiamata"
+            else -> null
         }
     }
 
-    private fun isLatestEventFromMe(
-        latest: LatestEventValue,
-        currentUserId: String?,
-        ownGhostIds: Set<String> = emptySet(),
-    ): Boolean {
+    private fun extractLiveMessagePreview(latest: LatestEventValue): Pair<RoomMessagePreview?, Long> {
         return when (latest) {
-            is LatestEventValue.Local -> true
             is LatestEventValue.Remote -> {
-                latest.isOwn ||
-                    (currentUserId != null && latest.sender == currentUserId) ||
-                    latest.sender in ownGhostIds
+                val ts = latest.timestamp.toLong()
+                val text = extractPreviewText(latest.content)
+                if (text != null) {
+                    RoomMessagePreview(
+                        text = text,
+                        timestampMs = ts,
+                        senderId = latest.sender,
+                        isOwn = latest.isOwn,
+                    ) to ts
+                } else {
+                    null to ts
+                }
             }
-            else -> false
+            is LatestEventValue.Local -> {
+                val now = System.currentTimeMillis()
+                RoomMessagePreview(
+                    text = "Invio in corso...",
+                    timestampMs = now,
+                    isOwn = true,
+                    isLocalPending = true,
+                ) to now
+            }
+            else -> null to 0L
+        }
+    }
+
+    private fun enqueuePreviewFallback(roomId: String) {
+        synchronized(previewFallbackQueue) {
+            if (!previewFallbackQueuedIds.add(roomId)) return
+            previewFallbackQueue.addLast(roomId)
+            if (previewFallbackJob?.isActive == true) return
+            val gen = sessionGeneration.get()
+            previewFallbackJob = sessionScope.launch {
+                var resolvedSinceRefresh = 0
+                try {
+                    while (true) {
+                        if (gen != sessionGeneration.get()) return@launch
+                        val nextRoomId = synchronized(previewFallbackQueue) {
+                            if (previewFallbackQueue.isEmpty()) {
+                                previewFallbackJob = null
+                                null
+                            } else {
+                                previewFallbackQueue.removeFirst().also { previewFallbackQueuedIds.remove(it) }
+                            }
+                        } ?: break
+                        if (lastValidMessageCache.containsKey(nextRoomId) || !previewFallbackAttemptedRooms.add(nextRoomId)) {
+                            continue
+                        }
+                        val found = runCatching { resolveRoomPreviewFromTimeline(nextRoomId) }
+                            .onFailure { err ->
+                                if (err is kotlinx.coroutines.CancellationException) throw err
+                                Log.w("ConfluoMatrix", "Preview fallback failed for $nextRoomId", err)
+                            }
+                            .getOrNull()
+                        if (found != null && gen == sessionGeneration.get()) {
+                            lastValidMessageCache[nextRoomId] = found
+                            resolvedSinceRefresh++
+                            if (resolvedSinceRefresh >= 4) {
+                                resolvedSinceRefresh = 0
+                                scheduleRoomRefresh()
+                            }
+                        }
+                        delay(50L)
+                    }
+                } finally {
+                    if (resolvedSinceRefresh > 0 && gen == sessionGeneration.get()) {
+                        scheduleRoomRefresh()
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveRoomPreviewFromTimeline(roomId: String): RoomMessagePreview? {
+        val room = getRoom(roomId) ?: return null
+        val timeline = room.timeline()
+        val items = mutableListOf<TimelineItem>()
+        val initialUpdate = CompletableDeferred<Unit>()
+        var handle: TaskHandle? = null
+        try {
+            handle = timeline.addListener(object : TimelineListener {
+                override fun onUpdate(diff: List<TimelineDiff>) {
+                    synchronized(items) {
+                        applyTimelineDiff(items, diff)
+                    }
+                    initialUpdate.complete(Unit)
+                }
+            })
+            withTimeoutOrNull(2_000L) { initialUpdate.await() }
+            findLatestValidPreviewInItems(items)?.let { return it }
+            repeat(2) {
+                val hitStart = runCatching { timeline.paginateBackwards(20u) }.getOrDefault(true)
+                delay(150L)
+                findLatestValidPreviewInItems(items)?.let { return it }
+                if (hitStart) return null
+            }
+            return null
+        } finally {
+            runCatching { handle?.destroy() }
+            runCatching { timeline.close() }
+        }
+    }
+
+    private fun findLatestValidPreviewInItems(items: List<TimelineItem>): RoomMessagePreview? {
+        synchronized(items) {
+            for (i in items.lastIndex downTo 0) {
+                val event = items[i].asEvent() ?: continue
+                val text = extractPreviewText(event.content) ?: continue
+                return RoomMessagePreview(
+                    text = text,
+                    timestampMs = event.timestamp.toLong(),
+                    senderId = event.sender,
+                    isOwn = event.isOwn,
+                )
+            }
+            return null
         }
     }
 
@@ -1865,6 +2063,23 @@ class MatrixClientManager(
                 synchronized(items) {
                     applyTimelineDiff(items, diff)
                     val mapped = items.mapNotNull { mapTimelineItem(it, roomId, resolvedNetwork) }
+                    mapped.lastOrNull()?.let { last ->
+                        val updated = RoomMessagePreview(
+                            text = last.body,
+                            timestampMs = last.timestampMs,
+                            senderId = last.senderId,
+                            isOwn = last.isOwn,
+                        )
+                        val prev = lastValidMessageCache.put(roomId, updated)
+                        if (prev != updated) {
+                            val currentSummary = _rooms.value.firstOrNull { it.id == roomId }
+                            if (currentSummary != null &&
+                                (currentSummary.lastMessage != updated.text || currentSummary.lastTimestampMs != updated.timestampMs)
+                            ) {
+                                scheduleRoomRefresh()
+                            }
+                        }
+                    }
                     onMessagesUpdated(mapped)
                 }
             }
