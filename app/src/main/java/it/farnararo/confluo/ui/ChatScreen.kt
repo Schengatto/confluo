@@ -883,9 +883,10 @@ private fun MessageBubble(
                 .padding(vertical = 4.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
+            LinkifiedMessageText(
                 text = message.body,
                 color = ConfluoTextSecondary,
+                linkColor = ConfluoIncomingLinkColor,
                 fontSize = 11.sp,
             )
         }
@@ -968,6 +969,7 @@ private fun MessageBubble(
                         Spacer(modifier = Modifier.height(4.dp))
                     }
 
+                    val linkColor = if (message.isOwn) Color.White else ConfluoIncomingLinkColor
                     when (message.kind) {
                         MessageKind.IMAGE -> {
                             val source = message.mediaSource
@@ -976,7 +978,11 @@ private fun MessageBubble(
                             }
                             if (message.body.isNotBlank() && message.body != message.filename) {
                                 Spacer(modifier = Modifier.height(4.dp))
-                                Text(text = message.body, color = Color.White, fontSize = 14.sp)
+                                LinkifiedMessageText(
+                                    text = message.body,
+                                    color = Color.White,
+                                    linkColor = linkColor,
+                                )
                             }
                         }
                         MessageKind.AUDIO -> {
@@ -993,11 +999,18 @@ private fun MessageBubble(
                                 Text(text = message.filename ?: message.body, color = Color.White, fontSize = 14.sp)
                             }
                         }
-                        else -> {
+                        MessageKind.REDACTED -> {
                             Text(
                                 text = message.body,
-                                color = if (message.kind == MessageKind.REDACTED) Color.White.copy(alpha = 0.6f) else Color.White,
+                                color = Color.White.copy(alpha = 0.6f),
                                 fontSize = 14.sp,
+                            )
+                        }
+                        else -> {
+                            LinkifiedMessageText(
+                                text = message.body,
+                                color = Color.White,
+                                linkColor = linkColor,
                             )
                         }
                     }
