@@ -260,6 +260,8 @@ services:
       EMAIL_FILTER_BULK: ${EMAIL_FILTER_BULK:-true}
       EMAIL_LOOKBACK_DAYS: ${EMAIL_LOOKBACK_DAYS:-7}
       EMAIL_MAX_MESSAGES_PER_POLL: ${EMAIL_MAX_MESSAGES_PER_POLL:-50}
+      EMAIL_MS_CLIENT_ID: ${EMAIL_MS_CLIENT_ID:-}
+      EMAIL_MS_TENANT: ${EMAIL_MS_TENANT:-common}
     volumes:
       - ./data/bridges/custom:/data
     healthcheck:

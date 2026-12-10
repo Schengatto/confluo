@@ -382,6 +382,9 @@ class AppserviceBridge:
             if lower.startswith(login_prefix):
                 arg = cmd_text[len(login_prefix) :].strip()
                 await self._redact_credentials(connector, room_id, event_id)
+                if connector.runs_login_in_background(arg):
+                    self._spawn(self._perform_login(connector, room_id, arg))
+                    return
                 await self._perform_login(connector, room_id, arg)
                 return
 
@@ -530,6 +533,7 @@ class AppserviceBridge:
     ) -> None:
         bot_mxid = f"@{connector.bot_localpart}:{self.domain}"
         login_gen = self._session_generation.get(connector.name, 0)
+        connector.set_login_notifier(lambda text: self.matrix.send_text(bot_mxid, room_id, text))
         try:
             session = await connector.login_with_input(credential_input)
             if self._session_generation.get(connector.name, 0) != login_gen:
@@ -550,6 +554,8 @@ class AppserviceBridge:
                 f"Login {connector.display_name} fallito: {exc}",
             )
             return
+        finally:
+            connector.set_login_notifier(None)
 
         # La prima sync può essere lunga: va in background per rispondere subito a Synapse.
         self._spawn(self._sync_and_report(connector, room_id, initial=True))

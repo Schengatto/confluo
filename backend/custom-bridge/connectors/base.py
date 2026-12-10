@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 import re
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+
+LoginNotifier = Callable[[str], Awaitable[None]]
 
 
 def sanitize_localpart_suffix(raw_id: str) -> str:
@@ -175,6 +178,17 @@ class BaseConnector(ABC):
         Called by the bridge when a message of the thread could not be delivered to Matrix.
         """
         return None
+
+    def set_login_notifier(self, notifier: LoginNotifier | None) -> None:
+        self._login_notifier = notifier
+
+    async def notify_login_progress(self, text: str) -> None:
+        notifier = getattr(self, "_login_notifier", None)
+        if notifier is not None:
+            await notifier(text)
+
+    def runs_login_in_background(self, raw_input: str) -> bool:
+        return False
 
     def consume_updated_session(self) -> dict[str, Any] | None:
         """Return updated session data to persist if the connector refreshed credentials."""
