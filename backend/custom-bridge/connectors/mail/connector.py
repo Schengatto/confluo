@@ -26,7 +26,6 @@ DEFAULT_LOOKBACK_DAYS = 7
 DEFAULT_MAX_MESSAGES_PER_POLL = 50
 
 
-
 class EmailConnector(BaseConnector):
     """Bridges one IMAP/SMTP mailbox: one email thread is one chat."""
 
@@ -83,6 +82,7 @@ class EmailConnector(BaseConnector):
         await asyncio.to_thread(self._verify_credentials, account)
         self._inbox.reset()
         self._account = account
+        self._updated_session = None
         return account.to_session()
 
     def _verify_credentials(self, account: MailAccount) -> None:

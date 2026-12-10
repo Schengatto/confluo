@@ -10,8 +10,9 @@ from typing import Any
 
 import httpx
 
-from ..base import ConnectorError, SessionExpiredError
+from ..base import ConnectorError
 from .oauth_tokens import OAuthTokens
+from .refresh_errors import refresh_rejection
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +29,6 @@ REQUEST_TIMEOUT_SECONDS = 20
 TENANT_PATTERN = re.compile(r"^[A-Za-z0-9.-]+$")
 ERROR_CODE_PATTERN = re.compile(r"[a-z_]{1,40}")
 UNREACHABLE = "unreachable"
-SESSION_EXPIRED_MESSAGE = "Sessione Microsoft scaduta o revocata: ripeti `login microsoft <email>`."
 REFRESH_TRANSIENT_MESSAGE = "Rinnovo token Microsoft non riuscito: riprovo più tardi."
 
 
@@ -160,17 +160,10 @@ class MicrosoftIdentityClient:
         if response.status_code >= 500:
             raise ConnectorError(REFRESH_TRANSIENT_MESSAGE)
         if response.status_code != 200:
-            raise self._refresh_rejection(response)
+            raise refresh_rejection(_error_code(response))
         body = _json_body(response)
         if not body:
             raise ConnectorError(REFRESH_TRANSIENT_MESSAGE)
         return OAuthTokens.from_token_response(
             body, self._clock(), previous_refresh_token=tokens.refresh_token
         )
-
-    @staticmethod
-    def _refresh_rejection(response: httpx.Response) -> ConnectorError:
-        error = _error_code(response)
-        if error == "invalid_grant":
-            return SessionExpiredError(SESSION_EXPIRED_MESSAGE)
-        return ConnectorError(f"Rinnovo token Microsoft rifiutato ({error}).")

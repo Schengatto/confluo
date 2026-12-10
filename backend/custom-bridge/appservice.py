@@ -369,7 +369,7 @@ class AppserviceBridge:
             active_sync = self._sync_tasks.pop(connector.name, None)
             if active_sync is not None and not active_sync.done():
                 active_sync.cancel()
-            self._cancel_login_task(connector)
+            await self._cancel_login_task(connector)
             self._reset_backoff(connector)
             await connector.logout()
             self.store.clear_session(connector.name)
@@ -389,7 +389,7 @@ class AppserviceBridge:
         for login_prefix in ("login-cookie ", "login "):
             if lower.startswith(login_prefix):
                 arg = cmd_text[len(login_prefix) :].strip()
-                self._cancel_login_task(connector)
+                await self._cancel_login_task(connector)
                 await self._redact_credentials(connector, room_id, event_id)
                 if connector.runs_login_in_background(arg):
                     self._start_background_login(connector, room_id, arg)
@@ -549,10 +549,12 @@ class AppserviceBridge:
         if self._login_tasks.get(name) is done:
             del self._login_tasks[name]
 
-    def _cancel_login_task(self, connector: BaseConnector) -> None:
+    async def _cancel_login_task(self, connector: BaseConnector) -> None:
         pending = self._login_tasks.pop(connector.name, None)
-        if pending is not None and not pending.done():
-            pending.cancel()
+        if pending is None or pending.done():
+            return
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
 
     async def _perform_login(
         self, connector: BaseConnector, room_id: str, credential_input: str

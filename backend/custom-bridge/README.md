@@ -130,13 +130,13 @@ Microsoft non accetta password per app: il bridge usa il flusso OAuth *device co
 4. Imposta in `.env` `EMAIL_MS_CLIENT_ID` (Application (client) ID dell'app) e, facoltativamente, `EMAIL_MS_TENANT` (`common` di default; oppure `consumers`, `organizations` o l'ID di un tenant). Poi `docker compose up -d custom-bridge`.
 5. Per Microsoft 365 l'amministratore deve abilitare **SMTP AUTH** per la casella.
 
-Login: nella chat col bot invia `login microsoft <email>` (oppure `login {"email": "<email>", "provider": "microsoft"}`). Il bot risponde con un indirizzo e un codice: aprilo nel browser, inserisci il codice e approva l'accesso. Il login resta in attesa fino alla scadenza del codice; un secondo `login microsoft` durante l'attesa viene rifiutato. Il messaggio con il comando viene cancellato subito.
+Login: nella chat col bot invia `login microsoft <email>` (oppure `login {"email": "<email>", "provider": "microsoft"}`). Il bot risponde con un indirizzo e un codice: aprilo nel browser, inserisci il codice e approva l'accesso. Il login resta in attesa fino alla scadenza del codice; un nuovo `login` durante l'attesa annulla quello in corso e ne avvia uno nuovo, con un nuovo codice. Il messaggio con il comando viene cancellato subito.
 
 Note:
 - Il token di accesso viene rinnovato automaticamente prima della scadenza; se Microsoft revoca la sessione il bridge chiede di ripetere `login microsoft <email>`.
 - Con `EMAIL_MS_CLIENT_ID` vuoto il login Microsoft è disattivato e il bot lo segnala. Un `EMAIL_MS_TENANT` non valido lo disattiva e scrive un avviso nel log.
 - I token (access e refresh) sono salvati come le altre credenziali; non compaiono mai nei log né nei messaggi Matrix (solo il codice di verifica e l'indirizzo di accesso).
-- Le password per app non sono accettate per gli indirizzi Microsoft personali (`outlook.*`, `hotmail.*`, `live.*`, `msn.com`).
+- Le password per app non sono accettate per gli indirizzi Microsoft personali (`outlook.com`, `outlook.it`, `hotmail.com`, `hotmail.it`, `hotmail.co.uk`, `hotmail.fr`, `hotmail.de`, `hotmail.es`, `live.com`, `live.it`, `live.co.uk`, `live.fr`, `msn.com`).
 
 ### Aggiornamento di un'installazione esistente
 

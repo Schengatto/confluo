@@ -5,7 +5,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 
-from ..base import ConnectorError, LoginNotifier
+from ..base import ConnectorError, LoginNotifier, SessionExpiredError
 from .device_login import device_code_message, wait_for_device_tokens
 from .microsoft_identity import MicrosoftIdentityClient, load_microsoft_identity_settings
 from .microsoft_settings import microsoft_account
@@ -58,7 +58,7 @@ class MicrosoftSessions:
         if not self._needs_refresh(account):
             return account
         if self._identity is None:
-            raise ConnectorError(NOT_CONFIGURED_MESSAGE)
+            raise SessionExpiredError(NOT_CONFIGURED_MESSAGE)
         async with self._refresh_lock:
             account = self._newest(account)
             if not self._needs_refresh(account):
