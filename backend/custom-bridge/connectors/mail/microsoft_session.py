@@ -54,6 +54,9 @@ class MicrosoftSessions:
         self._refreshed.pop(address, None)
         return microsoft_account(address, tokens)
 
+    def forget_refreshed_tokens(self) -> None:
+        self._refreshed.clear()
+
     async def ensure_fresh(self, account: MailAccount) -> MailAccount:
         if not self._needs_refresh(account):
             return account

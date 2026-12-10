@@ -56,6 +56,22 @@ def test_login_discards_rotated_session_of_previous_account():
     assert asyncio.run(scenario()) is None
 
 
+def test_logout_clears_refreshed_token_cache():
+    server = FakeIdentityServer()
+    connector = make_connector(server, RecordingFactories())
+
+    async def scenario():
+        await connector.configure(expiring_session())
+        await connector.fetch_updates()
+        await connector.logout()
+        await connector.configure(expiring_session())
+        await connector.fetch_updates()
+
+    asyncio.run(scenario())
+
+    assert len(server.token_requests) == 2
+
+
 @pytest.mark.parametrize("address", ["ma\x01rio@gmail.com", "mario\x7f@gmail.com", "ma\trio@gmail.com"])
 def test_validated_address_rejects_control_characters(address):
     with pytest.raises(ValueError):

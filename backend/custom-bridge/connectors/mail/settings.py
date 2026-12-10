@@ -19,7 +19,7 @@ ALLOWED_IMAP_PORTS = frozenset({993})
 ALLOWED_SMTP_PORTS = frozenset({465, 587})
 ADDRESS_PATTERN = re.compile(r"^[^@\s]+@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$")
 CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
-HOST_PATTERN =re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$")
+HOST_PATTERN = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$")
 
 GMAIL_SERVERS = ("imap.gmail.com", 993, "smtp.gmail.com", 465)
 ICLOUD_SERVERS = ("imap.mail.me.com", 993, "smtp.mail.me.com", 587)

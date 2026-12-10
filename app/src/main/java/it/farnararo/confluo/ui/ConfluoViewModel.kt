@@ -117,6 +117,14 @@ internal fun parseBridgeLogins(message: String): List<BridgeLoginEntry> {
 
 private val CANCEL_CMD_BACKTICK_REGEX = Regex("""`([^`]*\bcancel)`""", RegexOption.IGNORE_CASE)
 
+internal fun isWizardBotSender(senderId: String, bridge: BridgeStatus): Boolean {
+    val sender = senderId.trim().lowercase()
+    val botUserId = bridge.botUserId.lowercase()
+    val localpart = sender.removePrefix("@").substringBefore(":")
+    val sameServer = sender.substringAfter(":") == botUserId.substringAfter(":")
+    return sender == botUserId || (sameServer && localpart in bridge.network.botLocalpartPrefixes)
+}
+
 internal fun isOngoingLoginMessage(bodyLower: String): Boolean {
     if (bodyLower.contains("cancelled") || bodyLower.contains("canceled")) return false
     return bodyLower.contains("already have a login in progress") ||
@@ -1592,6 +1600,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         val state = _wizardState.value ?: return
         val recentBotMsgs = msgs.filter { msg ->
             !msg.isOwn &&
+                isWizardBotSender(msg.senderId, state.bridge) &&
                 msg.id !in ignoredWizardBotMsgIds &&
                 msg.timestampMs >= wizardStartMs - 10_000L &&
                 !msg.body.trim().lowercase().startsWith("hello, i'm a ")

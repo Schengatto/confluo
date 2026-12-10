@@ -3,13 +3,7 @@
 import asyncio
 from typing import Any, Callable
 
-from ..base import (
-    BaseConnector,
-    ConnectorError,
-    ConnectorStatus,
-    ExternalMessage,
-    ExternalThread,
-)
+from ..base import BaseConnector, ConnectorError, ConnectorStatus, ExternalMessage, ExternalThread
 from .env_options import env_flag, env_positive_int
 from .imap_mailbox import ImapMailbox, create_mailbox
 from .inbox_sync import InboxSync
@@ -96,6 +90,7 @@ class EmailConnector(BaseConnector):
     async def logout(self) -> None:
         self._account = None
         self._updated_session = None
+        self._microsoft.forget_refreshed_tokens()
         self._inbox.reset()
 
     async def status(self) -> ConnectorStatus:
