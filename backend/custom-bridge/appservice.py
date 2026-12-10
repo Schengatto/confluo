@@ -87,6 +87,10 @@ class AppserviceBridge:
         self._sync_failures: dict[str, int] = {}
         self._next_poll_at: dict[str, float] = {}
         self._session_alerted: set[str] = set()
+        # Stanze bridged di cui abbiamo già verificato che l'owner è ancora dentro (una volta per avvio).
+        self._verified_rooms: set[str] = set()
+        # Thread la cui stanza è stata ricreata: i loro messaggi recenti vanno ripubblicati anche se già visti.
+        self._backfill_threads: dict[str, set[str]] = {}
 
     def is_managed_user(self, mxid: str) -> bool:
         lower = mxid.lower()
@@ -204,7 +208,18 @@ class AppserviceBridge:
         self, event: dict[str, Any], sender: str, room_id: str
     ) -> None:
         content = event.get("content") or {}
-        if content.get("membership") != "invite":
+        membership = content.get("membership")
+        if membership in ("leave", "ban"):
+            target = str(event.get("state_key") or "")
+            if target and target.lower() == sender.lower() and self.is_authorized_user(sender):
+                # L'owner è uscito da una chat bridged (es. "Scollega" in Confluo): dimentichiamo la
+                # stanza, così al prossimo sync ne creiamo una nuova invece di scrivere nel vuoto.
+                forgotten = self.store.forget_bridged_room(room_id)
+                self._verified_rooms.discard(room_id)
+                if forgotten:
+                    log.info("Owner left %s room %s; mapping dropped", forgotten[0], room_id)
+            return
+        if membership != "invite":
             return
         target = str(event.get("state_key") or "").lower()
         connector = self.bot_to_connector.get(target)
@@ -562,12 +577,25 @@ class AppserviceBridge:
         *,
         force_recreate: bool = False,
     ) -> str | None:
+        owner = self._primary_owner()
+        recreating = force_recreate
         if not force_recreate:
             existing = self.store.get_matrix_room(connector.name, thread.id)
-            if existing:
+            if existing and (existing in self._verified_rooms or not owner):
                 return existing
+            if existing:
+                if await self._owner_still_in_room(connector, thread, existing, owner):
+                    self._verified_rooms.add(existing)
+                    return existing
+                log.info(
+                    "Owner no longer in %s room %s for thread %s; recreating",
+                    connector.name,
+                    existing,
+                    thread.id,
+                )
+                self.store.forget_bridged_room(existing)
+                recreating = True
 
-        owner = self._primary_owner()
         if not owner:
             log.warning("ALLOWED_USERS not set; cannot create room for thread %s", thread.id)
             return None
@@ -595,7 +623,29 @@ class AppserviceBridge:
             title=thread.title,
             topic=thread.topic,
         )
+        self._verified_rooms.add(room_id)
+        if recreating and not force_recreate:
+            # Stanza nuova al posto di una abbandonata: ripubblica i messaggi recenti del thread.
+            self._backfill_threads.setdefault(connector.name, set()).add(thread.id)
+            connector.invalidate_thread(thread.id)
         return room_id
+
+    async def _owner_still_in_room(
+        self,
+        connector: BaseConnector,
+        thread: ExternalThread,
+        room_id: str,
+        owner: str,
+    ) -> bool:
+        """True se l'owner è ancora joined/invited; in caso di dubbio (errori di rete) non ricrea."""
+        try:
+            membership = await self.matrix.get_membership(
+                self._thread_creator_mxid(connector, thread), room_id, owner
+            )
+        except httpx.HTTPError as exc:
+            log.warning("Membership check failed for %s: %s", room_id, exc)
+            return True
+        return membership in ("join", "invite")
 
     async def sync_connector(self, connector: BaseConnector) -> int:
         async with self._connector_lock(connector):
@@ -620,7 +670,8 @@ class AppserviceBridge:
         for msg in messages:
             if self._session_generation.get(connector.name, 0) != gen:
                 return bridged_count
-            if self.store.is_message_seen(connector.name, msg.id):
+            backfill = msg.thread_id in self._backfill_threads.get(connector.name, set())
+            if self.store.is_message_seen(connector.name, msg.id) and not backfill:
                 continue
             if msg.sender.is_self and not connector.bridge_self_messages:
                 self.store.mark_message_seen(connector.name, msg.id)
@@ -703,6 +754,10 @@ class AppserviceBridge:
             self.store.mark_message_seen(connector.name, msg.id)
             bridged_count += 1
 
+        pending_backfill = self._backfill_threads.get(connector.name)
+        if pending_backfill:
+            # Ripubblicati (o ritentati come messaggi normali se l'invio è fallito): fine del recupero.
+            pending_backfill.difference_update({m.thread_id for m in messages})
         return bridged_count
 
 
