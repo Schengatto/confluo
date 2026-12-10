@@ -521,10 +521,29 @@ def test_imap_abort_on_login_is_transient(scripted_imap):
     assert_transient_imap_failure()
 
 
-@pytest.mark.parametrize("reply", ["[UNAVAILABLE] try later", "[ALERT] busy", "Too many connections"])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "[UNAVAILABLE] try later",
+        "[ALERT] Too many simultaneous connections",
+        "Too many connections",
+    ],
+)
 def test_imap_transient_login_reply_is_not_session_expired(scripted_imap, reply):
     ScriptedImap.login_error = imaplib.IMAP4.error(reply)
     assert_transient_imap_failure()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "[ALERT] Application-specific password required: https://support.google.com/accounts/answer/185833",
+        "[ALERT] Please log in via your web browser: https://support.google.com/mail/accounts/answer/78754",
+    ],
+)
+def test_imap_gmail_alert_rejection_is_session_expired(scripted_imap, reply):
+    ScriptedImap.login_error = imaplib.IMAP4.error(reply)
+    assert_transient_imap_failure(SessionExpiredError)
 
 
 def test_imap_rejected_credentials_are_session_expired(scripted_imap):

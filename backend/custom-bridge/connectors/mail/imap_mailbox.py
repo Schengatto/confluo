@@ -1,8 +1,8 @@
 """Read-only IMAP access to the INBOX of one account (one short-lived connection)."""
 
 import imaplib
-import ssl
 import re
+import ssl
 from datetime import date
 from typing import Any, Callable
 
@@ -10,7 +10,7 @@ from ..base import ConnectorError, SessionExpiredError
 from .settings import ALLOWED_IMAP_PORTS, MailAccount
 
 CONNECTION_TIMEOUT_SECONDS = 20
-TRANSIENT_RESPONSE_MARKERS = ("[UNAVAILABLE]", "[ALERT]", "TOO MANY", "TEMPORARY")
+TRANSIENT_RESPONSE_MARKERS = ("[UNAVAILABLE]", "TOO MANY", "TEMPORARY")
 CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
 MAX_THREAD_MESSAGES = 50
 MONTH_ABBREVIATIONS = (
