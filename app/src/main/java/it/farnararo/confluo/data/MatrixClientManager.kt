@@ -130,6 +130,7 @@ private val CUSTOM_BRIDGE_SELF_GHOST_NETWORKS = setOf(
     BridgeNetwork.SUBITO,
     BridgeNetwork.VINTED,
     BridgeNetwork.EBAY,
+    BridgeNetwork.AIRBNB,
 )
 
 internal fun isOwnCustomBridgeGhost(
@@ -1550,6 +1551,7 @@ class MatrixClientManager(
         BridgeNetwork.SUBITO,
         BridgeNetwork.VINTED,
         BridgeNetwork.EBAY,
+        BridgeNetwork.AIRBNB,
         BridgeNetwork.MUSE,
     )
 
@@ -1563,6 +1565,7 @@ class MatrixClientManager(
             readyNetworks = readyNetworks,
             disconnectedNetworks = disconnectedBridges.value,
             autoJoiningNetworks = activeAutoJoinNetworks,
+            nowMs = System.currentTimeMillis(),
         )
         _bridgeStatuses.value = statuses
         refreshInitialSyncState(statuses)
@@ -2553,6 +2556,8 @@ class TimelineSession(
     }
 }
 
+private const val INITIAL_SYNC_WAIT_MS = 2 * 60 * 1000L
+
 /**
  * Calcola lo stato dei bridge a partire dalle stanze sincronizzate.
  */
@@ -2562,6 +2567,7 @@ internal fun buildBridgeStatuses(
     readyNetworks: Set<BridgeNetwork>,
     disconnectedNetworks: Set<BridgeNetwork> = emptySet(),
     autoJoiningNetworks: Set<BridgeNetwork> = emptySet(),
+    nowMs: Long = 0L,
 ): List<BridgeStatus> {
     val botRooms = summaries.filter { it.isBridgeBotRoom || it.network.category == BridgeCategory.AI }
     return BridgeNetwork.entries
@@ -2603,7 +2609,19 @@ internal fun buildBridgeStatuses(
             val isPresent = matchingBot != null || hasBridgedChats
             val isWip = !isPresent && net !in readyNetworks
             val isAutoJoining = net in autoJoiningNetworks
-            val isBridgeSyncing = isLinked && net.category != BridgeCategory.AI && (isAutoJoining || (hasBotConfirmedLogin && !hasBridgedChats))
+            val latestLoginTimestampMs = matchingBots
+                .firstOrNull { bot ->
+                    val msg = bot.lastMessage.lowercase()
+                    msg.contains("successfully logged in") || msg.contains("logged in as")
+                }
+                ?.lastTimestampMs
+                ?: 0L
+            val isInitialSyncPending = hasBotConfirmedLogin && !hasBridgedChats && (
+                nowMs <= 0L ||
+                    latestLoginTimestampMs <= 0L ||
+                    (nowMs - latestLoginTimestampMs) < INITIAL_SYNC_WAIT_MS
+                )
+            val isBridgeSyncing = isLinked && net.category != BridgeCategory.AI && (isAutoJoining || isInitialSyncPending)
             val defaultBotName = net.botLocalpartPrefixes.firstOrNull() ?: "${net.name.lowercase()}bot"
             BridgeStatus(
                 network = net,
@@ -2617,7 +2635,8 @@ internal fun buildBridgeStatuses(
                     isExplicitlyDisconnected -> "Scollegato • pronto per il pairing"
                     isAutoJoining -> "Sincronizzazione chat in corso..."
                     hasBridgedChats -> "Attivo • chat sincronizzate"
-                    hasBotConfirmedLogin -> "Collegato • sincronizzazione iniziale..."
+                    isInitialSyncPending -> "Collegato • sincronizzazione iniziale..."
+                    hasBotConfirmedLogin -> "Collegato • nessuna chat ancora"
                     matchingBot != null && net.category == BridgeCategory.AI -> "Assistente pronto"
                     matchingBot != null -> "Non collegato • tocca Collega"
                     isWip -> "Work in progress"

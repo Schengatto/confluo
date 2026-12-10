@@ -198,6 +198,14 @@ enum class BridgeNetwork(
         botLocalpartPrefixes = listOf("ebaybot"),
         userIdMarkers = listOf("@ebay_", "ebaybot", "ebay"),
     ),
+    AIRBNB(
+        displayName = "Airbnb",
+        shortLabel = "AB",
+        badgeColor = Color(0xFFFF5A5F),
+        category = BridgeCategory.MARKETPLACE,
+        botLocalpartPrefixes = listOf("airbnbbot"),
+        userIdMarkers = listOf("@airbnb_", "airbnbbot", "airbnb"),
+    ),
     CLAUDE(
         displayName = "Claude Duet",
         shortLabel = "CL",

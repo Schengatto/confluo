@@ -1300,6 +1300,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         BridgeNetwork.SUBITO -> "!subito"
         BridgeNetwork.VINTED -> "!vinted"
         BridgeNetwork.EBAY -> "!ebay"
+        BridgeNetwork.AIRBNB -> "!airbnb"
         else -> null
     }
 

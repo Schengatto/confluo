@@ -179,7 +179,7 @@ class ContactNameResolver(
         private val GHOST_PHONE_REGEX = Regex("""^@?(?:whatsapp|signal|gmessages|telegram)_(\d{7,18})(?::|$)""", RegexOption.IGNORE_CASE)
         private val MATRIX_ID_REGEX = Regex("""^[@!][^:\s]+:[^\s]+$""")
         private val INLINE_MATRIX_ID_REGEX = Regex("""[@!][^:\s]+:[^\s,)]+""")
-        private val OPAQUE_BRIDGE_ID_REGEX = Regex("""^(?:lid-\d+|(?:whatsapp|signal|gmessages|telegram|meta|instagram|facebook|messenger|linkedin|discord|slack|subito|vinted|google_messages)_(?:lid-)?\d+)$""", RegexOption.IGNORE_CASE)
+        private val OPAQUE_BRIDGE_ID_REGEX = Regex("""^(?:lid-\d+|(?:whatsapp|signal|gmessages|telegram|meta|instagram|facebook|messenger|linkedin|discord|slack|subito|vinted|airbnb|google_messages)_(?:lid-)?\d+)$""", RegexOption.IGNORE_CASE)
         private val PHONE_BRIDGE_PREFIXES = setOf("whatsapp", "signal", "gmessages")
         private val BRIDGE_GHOST_PREFIXES = setOf(
             "whatsapp",
@@ -195,6 +195,7 @@ class ContactNameResolver(
             "slack",
             "subito",
             "vinted",
+            "airbnb",
             "google_messages",
         )
         private val FALLBACK_ROOM_NAMES = setOf("empty room", "sconosciuto", "unknown", "~", ".")

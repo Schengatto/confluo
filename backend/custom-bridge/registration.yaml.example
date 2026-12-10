@@ -23,5 +23,9 @@ namespaces:
       regex: "@ebaybot:.*"
     - exclusive: true
       regex: "@ebay_.*:.*"
+    - exclusive: true
+      regex: "@airbnbbot:.*"
+    - exclusive: true
+      regex: "@airbnb_.*:.*"
   aliases: []
   rooms: []

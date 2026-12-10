@@ -24,6 +24,17 @@ private val VINTED_DOMAINS = listOf(
     "vinted.lt", "vinted.lu", "vinted.gr", "vinted.hr", "vinted.ie",
 )
 
+/** Airbnb regional registrable domains (airbnb.<tld>). */
+private val AIRBNB_DOMAINS = listOf(
+    "airbnb.com", "airbnb.it", "airbnb.co.uk", "airbnb.fr", "airbnb.de", "airbnb.es",
+    "airbnb.pt", "airbnb.nl", "airbnb.be", "airbnb.ch", "airbnb.at", "airbnb.ie",
+    "airbnb.pl", "airbnb.se", "airbnb.dk", "airbnb.no", "airbnb.fi", "airbnb.gr",
+    "airbnb.cz", "airbnb.hu", "airbnb.ro", "airbnb.hr", "airbnb.ca", "airbnb.com.au",
+    "airbnb.co.jp", "airbnb.com.br", "airbnb.mx", "airbnb.co.in", "airbnb.co.nz",
+    "airbnb.com.sg", "airbnb.com.hk", "airbnb.com.tw", "airbnb.co.kr", "airbnb.ae",
+    "airbnb.co.za",
+)
+
 /** Identity providers and anti-bot challenge hosts allowed during marketplace login. */
 private val MARKETPLACE_SSO_DOMAINS = listOf(
     "google.com", "google.it", "gstatic.com", "googleusercontent.com",
@@ -40,6 +51,11 @@ private val SUBITO_SSO_DOMAINS = MARKETPLACE_SSO_DOMAINS + listOf(
     "adevinta.com", "adevinta.it",
 )
 
+/** Identity providers and anti-bot challenge hosts Airbnb's login may use. */
+private val AIRBNB_SSO_DOMAINS = MARKETPLACE_SSO_DOMAINS + listOf(
+    "arkoselabs.com", "funcaptcha.com",
+)
+
 internal fun hostMatchesDomain(host: String?, domain: String): Boolean {
     val h = host?.lowercase()?.trimEnd('.') ?: return false
     if (h.isEmpty()) return false
@@ -52,6 +68,8 @@ internal fun isSubitoHost(host: String?): Boolean = SUBITO_DOMAINS.any { hostMat
 
 internal fun isVintedHost(host: String?): Boolean = VINTED_DOMAINS.any { hostMatchesDomain(host, it) }
 
+internal fun isAirbnbHost(host: String?): Boolean = AIRBNB_DOMAINS.any { hostMatchesDomain(host, it) }
+
 /** Main-frame navigations allowed inside the Subito login WebView. */
 internal fun isAllowedSubitoNavigationHost(host: String?): Boolean =
     isSubitoHost(host) || SUBITO_SSO_DOMAINS.any { hostMatchesDomain(host, it) }
@@ -59,6 +77,10 @@ internal fun isAllowedSubitoNavigationHost(host: String?): Boolean =
 /** Main-frame navigations allowed inside the Vinted login WebView. */
 internal fun isAllowedVintedNavigationHost(host: String?): Boolean =
     isVintedHost(host) || MARKETPLACE_SSO_DOMAINS.any { hostMatchesDomain(host, it) }
+
+/** Main-frame navigations allowed inside the Airbnb login WebView. */
+internal fun isAllowedAirbnbNavigationHost(host: String?): Boolean =
+    isAirbnbHost(host) || AIRBNB_SSO_DOMAINS.any { hostMatchesDomain(host, it) }
 
 /** Main-frame navigations allowed inside the eBay login WebView. */
 internal fun isAllowedEbayNavigationHost(host: String?, oauthRedirectHost: String? = null): Boolean {
@@ -89,6 +111,32 @@ internal fun isEbayInboxOrAccountPath(path: String?): Boolean {
         p.startsWith("/cnt/") ||
         p.startsWith("/mye/") ||
         p.startsWith("/mesg")
+}
+
+/** True for Airbnb login, signup, challenge, or error URLs where cookies must not be captured. */
+internal fun isAirbnbAuthOrErrorUrl(host: String?, path: String?): Boolean {
+    val h = host?.lowercase()?.trimEnd('.').orEmpty()
+    val p = path?.lowercase().orEmpty()
+    if (h.startsWith("auth.") || h.startsWith("accounts.")) return true
+    return p.contains("/login") ||
+        p.contains("/signup") ||
+        p.contains("/authenticate") ||
+        p.contains("/oauth") ||
+        p.contains("/challenge") ||
+        p.contains("/captcha") ||
+        p.contains("/error")
+}
+
+/** True for Airbnb web paths that host authenticated messaging or account views. */
+internal fun isAirbnbInboxOrAccountPath(path: String?): Boolean {
+    val p = path?.lowercase().orEmpty()
+    return p.startsWith("/guest/messages") ||
+        p.startsWith("/guest/inbox") ||
+        p.startsWith("/hosting/inbox") ||
+        p.startsWith("/hosting/messages") ||
+        p.startsWith("/messages") ||
+        p.startsWith("/inbox") ||
+        p.startsWith("/account-settings")
 }
 
 /** The parts of a URL the OAuth callback check needs (parsed by the caller, e.g. with android.net.Uri). */

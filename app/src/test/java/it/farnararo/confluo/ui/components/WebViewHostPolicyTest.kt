@@ -116,4 +116,44 @@ class WebViewHostPolicyTest {
 
         assertNull(extractVintedAccessTokenUserId("_vinted_fr_session=abc"))
     }
+
+    @Test
+    fun airbnbNavigationAndPathsWorkCorrectly() {
+        assertTrue(isAirbnbHost("www.airbnb.it"))
+        assertTrue(isAirbnbHost("airbnb.com"))
+        assertTrue(isAirbnbHost("www.airbnb.co.uk"))
+        assertTrue(isAirbnbHost("m.airbnb.fr"))
+        assertFalse(isAirbnbHost("airbnb.evil.com"))
+        assertFalse(isAirbnbHost("www.airbnb.it.evil.com"))
+        assertFalse(isAirbnbHost("notairbnb.it"))
+        assertFalse(isAirbnbHost(null))
+
+        assertTrue(isAllowedAirbnbNavigationHost("www.airbnb.it"))
+        assertTrue(isAllowedAirbnbNavigationHost("accounts.google.com"))
+        assertTrue(isAllowedAirbnbNavigationHost("appleid.apple.com"))
+        assertTrue(isAllowedAirbnbNavigationHost("client-api.arkoselabs.com"))
+        assertTrue(isAllowedAirbnbNavigationHost("challenges.cloudflare.com"))
+        assertFalse(isAllowedAirbnbNavigationHost("evil.example"))
+        assertFalse(isAllowedAirbnbNavigationHost("arkoselabs.com.evil.example"))
+
+        assertTrue(isAirbnbAuthOrErrorUrl("www.airbnb.it", "/login"))
+        assertTrue(isAirbnbAuthOrErrorUrl("www.airbnb.it", "/signup_login"))
+        assertTrue(isAirbnbAuthOrErrorUrl("www.airbnb.it", "/challenge"))
+        assertFalse(isAirbnbAuthOrErrorUrl("www.airbnb.it", "/guest/messages"))
+
+        assertTrue(isAirbnbInboxOrAccountPath("/guest/messages"))
+        assertTrue(isAirbnbInboxOrAccountPath("/hosting/inbox/folder/all"))
+        assertFalse(isAirbnbInboxOrAccountPath("/login"))
+        assertFalse(isAirbnbInboxOrAccountPath("/"))
+    }
+
+    @Test
+    fun extractAirbnbAuthUserIdAndSessionCookieDetection() {
+        val userJwt = fakeJwt("""{"sub":"777"}""")
+        assertEquals("777", extractAirbnbAuthUserId("_airbed_session_id=s1; _aat=$userJwt"))
+        assertNull(extractAirbnbAuthUserId("_airbed_session_id=s1"))
+        assertTrue(hasAirbnbSessionCookie("_airbed_session_id=s1"))
+        assertTrue(hasAirbnbSessionCookie("_aat=$userJwt"))
+        assertFalse(hasAirbnbSessionCookie("bev=abc; everest_cookie=xyz"))
+    }
 }
