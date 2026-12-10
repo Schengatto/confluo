@@ -414,6 +414,14 @@ def patch_mautrix_config(
         text,
         flags=re.MULTILINE,
     )
+    # Su mautrix-whatsapp evita di sincronizzare eagerly centinaia di membri nei gruppi grandi.
+    text = re.sub(
+        r"^([ \t]*max_member_sync:\s*)-1\b",
+        r"\g<1>25",
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
     # Abilita il backfill iniziale dei messaggi nei bridge Go Mautrix (senza toccare backfill.queue, solo per Beeper).
     text = re.sub(
         r"(^backfill:\r?\n(?:[ \t]+#[^\n]*\r?\n)*[ \t]+enabled:\s*)false\b",

@@ -134,6 +134,8 @@ class TestConfluoSetup(unittest.TestCase):
 
     def test_patch_mautrix_go_megabridge_config(self) -> None:
         sample = (
+            "network:\n"
+            "    max_member_sync: -1\n"
             "bridge:\n"
             "    permissions:\n"
             "        \"*\": relay\n"
@@ -177,6 +179,7 @@ class TestConfluoSetup(unittest.TestCase):
         self.assertIn("win-test.local: as_token:dp_tok_xyz", patched)
         self.assertIn("backfill:\n    # Whether to do backfilling at all.\n    enabled: true", patched)
         self.assertIn("queue:\n        enabled: false", patched)
+        self.assertIn("max_member_sync: 25", patched)
         # Idempotenza
         patched_again = setup.patch_mautrix_config(
             patched,
