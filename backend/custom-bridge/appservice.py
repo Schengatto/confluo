@@ -87,6 +87,7 @@ class AppserviceBridge:
         # mark-seen non possono così mai interlacciarsi tra due sync.
         self._connector_locks: dict[str, asyncio.Lock] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
+        self._login_tasks: dict[str, asyncio.Task[Any]] = {}
         self._txn_inflight: dict[str, asyncio.Task[None]] = {}
         self._sync_failures: dict[str, int] = {}
         self._next_poll_at: dict[str, float] = {}
@@ -120,7 +121,13 @@ class AppserviceBridge:
         task = asyncio.create_task(coro)
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+        task.add_done_callback(self._log_background_failure)
         return task
+
+    @staticmethod
+    def _log_background_failure(task: asyncio.Task[Any]) -> None:
+        if not task.cancelled() and task.exception() is not None:
+            log.warning("Background task failed: %s", task.exception())
 
     async def drain_background(self) -> None:
         """Attende la fine delle attività in background (usato dai test)."""
@@ -278,10 +285,10 @@ class AppserviceBridge:
                 # Sotto il lock del connettore: un poll concorrente non può vedere il
                 # messaggio appena inviato prima che sia segnato come già visto.
                 async with self._connector_lock(connector):
-                    ext_msg_id = await connector.send_message(thread_id, body)
-                    updated_session = connector.consume_updated_session()
-                    if updated_session is not None:
-                        self.store.save_session(connector.name, updated_session)
+                    try:
+                        ext_msg_id = await connector.send_message(thread_id, body)
+                    finally:
+                        self._persist_updated_session(connector)
                     if ext_msg_id:
                         self.store.mark_message_seen(connector.name, ext_msg_id)
             except Exception as exc:
@@ -362,6 +369,7 @@ class AppserviceBridge:
             active_sync = self._sync_tasks.pop(connector.name, None)
             if active_sync is not None and not active_sync.done():
                 active_sync.cancel()
+            self._cancel_login_task(connector)
             self._reset_backoff(connector)
             await connector.logout()
             self.store.clear_session(connector.name)
@@ -381,9 +389,10 @@ class AppserviceBridge:
         for login_prefix in ("login-cookie ", "login "):
             if lower.startswith(login_prefix):
                 arg = cmd_text[len(login_prefix) :].strip()
+                self._cancel_login_task(connector)
                 await self._redact_credentials(connector, room_id, event_id)
                 if connector.runs_login_in_background(arg):
-                    self._spawn(self._perform_login(connector, room_id, arg))
+                    self._start_background_login(connector, room_id, arg)
                     return
                 await self._perform_login(connector, room_id, arg)
                 return
@@ -528,6 +537,23 @@ class AppserviceBridge:
                 bot_mxid, room_id, f"Sincronizzazione completata ({count} nuovi messaggi)."
             )
 
+    def _start_background_login(
+        self, connector: BaseConnector, room_id: str, credential_input: str
+    ) -> None:
+        name = connector.name
+        task = self._spawn(self._perform_login(connector, room_id, credential_input))
+        self._login_tasks[name] = task
+        task.add_done_callback(lambda done: self._forget_login_task(name, done))
+
+    def _forget_login_task(self, name: str, done: asyncio.Task[Any]) -> None:
+        if self._login_tasks.get(name) is done:
+            del self._login_tasks[name]
+
+    def _cancel_login_task(self, connector: BaseConnector) -> None:
+        pending = self._login_tasks.pop(connector.name, None)
+        if pending is not None and not pending.done():
+            pending.cancel()
+
     async def _perform_login(
         self, connector: BaseConnector, room_id: str, credential_input: str
     ) -> None:
@@ -669,6 +695,11 @@ class AppserviceBridge:
             return True
         return membership in ("join", "invite")
 
+    def _persist_updated_session(self, connector: BaseConnector) -> None:
+        updated_session = connector.consume_updated_session()
+        if updated_session is not None:
+            self.store.save_session(connector.name, updated_session)
+
     async def sync_connector(self, connector: BaseConnector) -> int:
         async with self._connector_lock(connector):
             return await self._sync_connector_locked(connector)
@@ -679,12 +710,13 @@ class AppserviceBridge:
         if not st.connected:
             return 0
 
-        threads, messages = await connector.fetch_updates()
+        try:
+            threads, messages = await connector.fetch_updates()
+        finally:
+            if self._session_generation.get(connector.name, 0) == gen:
+                self._persist_updated_session(connector)
         if self._session_generation.get(connector.name, 0) != gen:
             return 0
-        updated_session = connector.consume_updated_session()
-        if updated_session is not None:
-            self.store.save_session(connector.name, updated_session)
         thread_map: dict[str, ExternalThread] = {t.id: t for t in threads}
         for thread in threads:
             if self._session_generation.get(connector.name, 0) != gen:

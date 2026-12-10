@@ -43,7 +43,7 @@ class EmailConnector(BaseConnector):
     ) -> None:
         self._mailbox_factory = mailbox_factory
         self._sender_factory = sender_factory
-        self._microsoft = microsoft or default_microsoft_sessions()
+        self._microsoft = microsoft if microsoft is not None else default_microsoft_sessions()
         self._inbox = InboxSync(
             mailbox_factory,
             filter_bulk=env_flag("EMAIL_FILTER_BULK", True),

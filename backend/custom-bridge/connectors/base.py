@@ -147,6 +147,7 @@ class BaseConnector(ABC):
     ghost_prefix: str
     bridge_self_messages: bool = False
     login_help: str
+    _login_notifier: LoginNotifier | None = None
 
     @abstractmethod
     async def configure(self, session_data: dict[str, Any]) -> None:
@@ -183,9 +184,8 @@ class BaseConnector(ABC):
         self._login_notifier = notifier
 
     async def notify_login_progress(self, text: str) -> None:
-        notifier = getattr(self, "_login_notifier", None)
-        if notifier is not None:
-            await notifier(text)
+        if self._login_notifier is not None:
+            await self._login_notifier(text)
 
     def runs_login_in_background(self, raw_input: str) -> bool:
         return False

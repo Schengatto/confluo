@@ -11,7 +11,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from appservice import AppserviceBridge, create_web_app
-from connectors.base import ConnectorStatus
+from connectors.base import ConnectorError, ConnectorStatus
 from connectors.subito import SubitoConnector
 from matrix_api import MatrixAppserviceClient
 from store import BridgeStore
@@ -480,6 +480,130 @@ def test_inline_login_path_unchanged(bridge_env) -> None:
 
         assert redacted_event_ids(matrix_transport) == ["$command1"]
         assert any(text.startswith("Successfully logged in as") for text in sent_texts(matrix_transport))
+        store.close()
+
+    asyncio.run(_run())
+
+
+def stub_background_login(subito, login) -> None:
+    subito.runs_login_in_background = lambda raw_input: True  # type: ignore[method-assign]
+    subito.login_with_input = login  # type: ignore[method-assign]
+
+
+def test_logout_cancels_pending_background_login_and_new_login_is_accepted(bridge_env) -> None:
+    async def _run() -> None:
+        bridge, store, matrix_transport, _, subito = bridge_env
+        await bridge.initialize()
+        await bridge.handle_transaction([INVITE_EVENT])
+        login_cancelled = asyncio.Event()
+
+        async def endless_login(raw_input: str) -> dict[str, Any]:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                login_cancelled.set()
+                raise
+            return {}
+
+        async def quick_login(raw_input: str) -> dict[str, Any]:
+            return {"token": "second"}
+
+        async def connected_status() -> ConnectorStatus:
+            return ConnectorStatus(connected=True, account_label="me@example.org")
+
+        async def no_updates():
+            return [], []
+
+        subito.status = connected_status  # type: ignore[method-assign]
+        subito.fetch_updates = no_updates  # type: ignore[method-assign]
+        stub_background_login(subito, endless_login)
+        await bridge.handle_transaction([command_event("login microsoft me@example.org")])
+        await asyncio.sleep(0)
+
+        await bridge.handle_transaction([command_event("logout", "$command2")])
+        await bridge.drain_background()
+
+        assert login_cancelled.is_set()
+        assert bridge._login_tasks == {}
+        assert subito._login_notifier is None
+        texts = sent_texts(matrix_transport)
+        assert any("Successfully logged out" in text for text in texts)
+        assert not any("fallito" in text for text in texts)
+
+        subito.login_with_input = quick_login  # type: ignore[method-assign]
+        await bridge.handle_transaction([command_event("login microsoft me@example.org", "$command3")])
+        await bridge.drain_background()
+
+        assert store.get_session("subito") == {"token": "second"}
+        assert any("Successfully logged in as" in text for text in sent_texts(matrix_transport))
+        store.close()
+
+    asyncio.run(_run())
+
+
+def test_background_login_failure_is_reported_to_the_room(bridge_env) -> None:
+    async def _run() -> None:
+        bridge, store, matrix_transport, _, subito = bridge_env
+        await bridge.initialize()
+        await bridge.handle_transaction([INVITE_EVENT])
+
+        async def failing_login(raw_input: str) -> dict[str, Any]:
+            raise ConnectorError("boom")
+
+        stub_background_login(subito, failing_login)
+        await bridge.handle_transaction([command_event("login microsoft me@example.org")])
+        await bridge.drain_background()
+
+        assert f"Login {subito.display_name} fallito: boom" in sent_texts(matrix_transport)
+        assert subito._login_notifier is None
+        assert bridge._login_tasks == {}
+        store.close()
+
+    asyncio.run(_run())
+
+
+def test_background_failure_when_reporting_is_logged_not_unretrieved(bridge_env, caplog) -> None:
+    async def _run() -> None:
+        bridge, store, _, _, subito = bridge_env
+        await bridge.initialize()
+        await bridge.handle_transaction([INVITE_EVENT])
+
+        async def failing_login(raw_input: str) -> dict[str, Any]:
+            raise ConnectorError("boom")
+
+        async def broken_send_text(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("matrix down")
+
+        stub_background_login(subito, failing_login)
+        bridge.matrix.send_text = broken_send_text  # type: ignore[method-assign]
+        await bridge.handle_transaction([command_event("login microsoft me@example.org")])
+        await bridge.drain_background()
+
+        assert "Background task failed: matrix down" in caplog.text
+        store.close()
+
+    asyncio.run(_run())
+
+
+def test_rotated_session_is_saved_when_the_poll_fails(bridge_env) -> None:
+    async def _run() -> None:
+        bridge, store, _, _, subito = bridge_env
+        pending_session = [{"token": "rotated"}]
+
+        async def connected_status() -> ConnectorStatus:
+            return ConnectorStatus(connected=True, account_label="me@example.org")
+
+        async def failing_fetch():
+            raise ConnectorError("imap down")
+
+        subito.status = connected_status  # type: ignore[method-assign]
+        subito.fetch_updates = failing_fetch  # type: ignore[method-assign]
+        subito.consume_updated_session = lambda: pending_session.pop() if pending_session else None  # type: ignore[method-assign]
+
+        with pytest.raises(ConnectorError):
+            await bridge.sync_connector(subito)
+
+        assert store.get_session("subito") == {"token": "rotated"}
         store.close()
 
     asyncio.run(_run())

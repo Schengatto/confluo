@@ -124,8 +124,12 @@ def test_microsoft_login_posts_device_code_then_returns_session():
 def test_microsoft_login_disabled_without_client_id():
     connector = EmailConnector(microsoft=MicrosoftSessions(None))
 
-    with pytest.raises(ConnectorError, match="EMAIL_MS_CLIENT_ID"):
+    with pytest.raises(ConnectorError) as raised:
         asyncio.run(connector.login_with_input(f"microsoft {ADDRESS}"))
+    assert str(raised.value) == (
+        "Login Microsoft non configurato sul server: imposta EMAIL_MS_CLIENT_ID "
+        "(vedi README del custom-bridge)."
+    )
     assert "EMAIL_MS_CLIENT_ID" in connector.login_help
     assert "login microsoft" not in connector.login_help
 
@@ -161,6 +165,47 @@ def test_second_microsoft_login_rejected_while_pending():
 
     asyncio.run(scenario())
     assert len(server.token_requests) == 2
+
+
+def test_pending_flag_released_when_polling_fails():
+    server = FakeIdentityServer(400, {"error": "authorization_declined"})
+    sessions = make_sessions(server)
+
+    async def notify(text: str) -> None:
+        return None
+
+    async def scenario():
+        for _ in range(2):
+            with pytest.raises(ConnectorError, match="rifiutato"):
+                await sessions.sign_in(ADDRESS, notify)
+
+    asyncio.run(scenario())
+
+
+def test_pending_flag_released_when_sign_in_is_cancelled():
+    server = FakeIdentityServer()
+    gate = asyncio.Event()
+
+    async def gated_sleep(seconds: float) -> None:
+        await gate.wait()
+
+    sessions = make_sessions(server, gated_sleep)
+
+    async def notify(text: str) -> None:
+        return None
+
+    async def scenario():
+        first = asyncio.create_task(sessions.sign_in(ADDRESS, notify))
+        await asyncio.sleep(0.05)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        gate.set()
+        return await sessions.sign_in(ADDRESS, notify)
+
+    account = asyncio.run(scenario())
+
+    assert account.oauth.access_token == NEW_ACCESS
 
 
 def test_runs_in_background_only_for_configured_microsoft_input():
@@ -245,3 +290,18 @@ def test_invalid_grant_on_refresh_is_session_expired():
     with pytest.raises(SessionExpiredError):
         asyncio.run(scenario())
     assert connector.consume_updated_session() is None
+
+
+def test_rotated_session_survives_a_failing_poll():
+    server = FakeIdentityServer()
+    factories = RecordingFactories()
+    factories.state.login_error = ConnectorError("imap down")
+    connector = make_connector(server, factories)
+
+    async def scenario():
+        await connector.configure(expiring_session())
+        await connector.fetch_updates()
+
+    with pytest.raises(Exception):
+        asyncio.run(scenario())
+    assert connector.consume_updated_session()["access_token"] == NEW_ACCESS
