@@ -55,9 +55,10 @@ data class ContactBook(val contacts: List<UnifiedContact> = emptyList()) {
 
     fun suggestedRoomsFor(room: ChatRoomSummary, allRooms: List<ChatRoomSummary>): List<ChatRoomSummary> {
         val wantedName = normalizeName(room.displayName)
-        if (wantedName.isEmpty()) return emptyList()
+        if (wantedName.isEmpty() || !isSuggestable(room.network)) return emptyList()
         return allRooms.filter { candidate ->
             candidate.network != room.network &&
+                isSuggestable(candidate.network) &&
                 !candidate.isBridgeBotRoom &&
                 normalizeName(candidate.displayName) == wantedName &&
                 contactForRoom(candidate.id) == null
@@ -73,4 +74,10 @@ data class ContactBook(val contacts: List<UnifiedContact> = emptyList()) {
         ContactBook(contacts.map { if (it.id == contactId) transform(it) else it })
 
     private fun normalizeName(name: String): String = name.trim().lowercase()
+
+    private fun isSuggestable(network: BridgeNetwork): Boolean = isNetworkNameSuggestable(network.name)
 }
+
+private const val EMAIL_NETWORK_NAME = "EMAIL"
+
+internal fun isNetworkNameSuggestable(networkName: String): Boolean = networkName != EMAIL_NETWORK_NAME

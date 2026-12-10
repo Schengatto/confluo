@@ -1,6 +1,7 @@
 package it.farnararo.confluo.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -45,6 +46,18 @@ class ContactBookSuggestionsTest {
         val rooms = listOf(current, room("!wa2", "Anna", BridgeNetwork.WHATSAPP))
 
         assertTrue(ContactBook().suggestedRoomsFor(current, rooms).isEmpty())
+    }
+
+    @Test
+    fun emailThreadsAreNeverSuggested() {
+        assertFalse(isNetworkNameSuggestable("EMAIL"))
+    }
+
+    @Test
+    fun everyChatNetworkStaysSuggestable() {
+        val chatNetworks = BridgeNetwork.entries.filter { it.name != "EMAIL" }
+
+        assertTrue(chatNetworks.all { isNetworkNameSuggestable(it.name) })
     }
 
     @Test
