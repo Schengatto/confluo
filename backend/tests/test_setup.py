@@ -132,6 +132,61 @@ class TestConfluoSetup(unittest.TestCase):
         self.assertIn("api_id: 998877", patched)
         self.assertIn("api_hash: hashabc", patched)
 
+    def test_patch_mautrix_go_megabridge_config(self) -> None:
+        sample = (
+            "bridge:\n"
+            "    permissions:\n"
+            "        \"*\": relay\n"
+            "        \"example.com\": user\n"
+            "        \"@admin:example.com\": admin\n"
+            "database:\n"
+            "    type: postgres\n"
+            "    uri: postgres://user:password@host/database?sslmode=disable\n"
+            "homeserver:\n"
+            "    address: http://example.localhost:8008\n"
+            "    domain: example.com\n"
+            "appservice:\n"
+            "    address: http://localhost:29318\n"
+            "    hostname: 127.0.0.1\n"
+            "    port: 29318\n"
+            "backfill:\n"
+            "    # Whether to do backfilling at all.\n"
+            "    enabled: false\n"
+            "    max_initial_messages: 50\n"
+            "    queue:\n"
+            "        enabled: false\n"
+            "double_puppet:\n"
+            "    secrets: {}\n"
+        )
+        patched = setup.patch_mautrix_config(
+            sample,
+            domain="win-test.local",
+            admin_mxid="@testadmin:win-test.local",
+            double_puppet_token="dp_tok_xyz",
+            service_name="mautrix-whatsapp",
+        )
+        self.assertIn("type: sqlite3-fk-wal", patched)
+        self.assertIn("uri: file:/data/bridge.db?_txlock=immediate", patched)
+        self.assertIn("address: http://synapse:8008", patched)
+        self.assertIn("domain: win-test.local", patched)
+        self.assertIn("address: http://mautrix-whatsapp:29318", patched)
+        self.assertIn("hostname: 0.0.0.0", patched)
+        self.assertNotIn('"*"', patched)
+        self.assertIn('"win-test.local": user', patched)
+        self.assertIn('"@testadmin:win-test.local": admin', patched)
+        self.assertIn("win-test.local: as_token:dp_tok_xyz", patched)
+        self.assertIn("backfill:\n    # Whether to do backfilling at all.\n    enabled: true", patched)
+        self.assertIn("queue:\n        enabled: false", patched)
+        # Idempotenza
+        patched_again = setup.patch_mautrix_config(
+            patched,
+            domain="win-test.local",
+            admin_mxid="@testadmin:win-test.local",
+            double_puppet_token="dp_tok_xyz",
+            service_name="mautrix-whatsapp",
+        )
+        self.assertEqual(patched_again, patched)
+
     def test_ensure_double_puppet_appservice_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             appservices = Path(tmp)

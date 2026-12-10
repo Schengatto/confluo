@@ -36,6 +36,17 @@ MAUTRIX_BRIDGES = {
     "discord": "mautrix-discord",
 }
 
+DEFAULT_PROFILES = [
+    "whatsapp",
+    "telegram",
+    "signal",
+    "meta",
+    "instagram",
+    "discord",
+    "push",
+    "custom",
+]
+
 ALL_PROFILES = [
     "whatsapp",
     "telegram",
@@ -326,8 +337,9 @@ def patch_mautrix_config(
     telegram_api_id: str = "",
     telegram_api_hash: str = "",
     double_puppet_token: str = "",
+    service_name: str = "",
 ) -> str:
-    """Configura homeserver interno Docker, permessi, backfill Meta/IG e double puppeting."""
+    """Configura homeserver interno Docker, database, appservice, permessi, backfill Meta/IG e double puppeting."""
     text = content
     text = re.sub(
         r"(address:\s*)https?://[^\s]+",
@@ -341,10 +353,58 @@ def patch_mautrix_config(
         text,
         count=1,
     )
-    # Rimuove eventuali wildcard "*" nei permessi sostituendoli con l'utente admin.
+    # Bridge Go Mautrix recenti generano un database Postgres placeholder: passa a SQLite locale in /data.
+    if re.search(r"^[ \t]*uri:\s*postgres://user:password@host/database", text, re.MULTILINE):
+        text = re.sub(
+            r"^([ \t]*type:\s*)postgres\b",
+            r"\1sqlite3-fk-wal",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        text = re.sub(
+            r"^([ \t]*uri:\s*)postgres://user:password@host/database[^\n]*",
+            r"\1file:/data/bridge.db?_txlock=immediate",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+    # In Docker, appservice deve ascoltare su 0.0.0.0 ed essere raggiungibile tramite nome servizio.
+    if service_name:
+        text = re.sub(
+            r"^([ \t]*address:\s*)https?://(?:localhost|127\.0\.0\.1)(:\d+)",
+            rf"\1http://{service_name}\2",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+    text = re.sub(
+        r"^([ \t]*hostname:\s*)(?:127\.0\.0\.1|localhost)\b",
+        r"\g<1>0.0.0.0",
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    # Rimuove wildcard "*" relay/user e sostituisce placeholder di esempio con dominio e utente admin.
+    text = re.sub(
+        r'^[ \t]*["\']?\*["\']?\s*:\s*relay[ \t]*\r?\n',
+        "",
+        text,
+        flags=re.MULTILINE,
+    )
     text = re.sub(
         r'(["\']?\*["\']?\s*:\s*admin)',
         f'"{admin_mxid}": admin',
+        text,
+    )
+    text = re.sub(
+        r'(["\']?@admin:example\.com["\']?\s*:\s*admin)',
+        f'"{admin_mxid}": admin',
+        text,
+    )
+    text = re.sub(
+        r'(["\']?example\.com["\']?\s*:\s*user)',
+        f'"{domain}": user',
         text,
     )
     # Su mautrix-meta e mautrix-instagram il default batch_count=0 scarica solo la prima pagina di chat.
@@ -352,6 +412,14 @@ def patch_mautrix_config(
         r"^([ \t]*batch_count:\s*)0\b",
         r"\1-1",
         text,
+        flags=re.MULTILINE,
+    )
+    # Abilita il backfill iniziale dei messaggi nei bridge Go Mautrix (senza toccare backfill.queue, solo per Beeper).
+    text = re.sub(
+        r"(^backfill:\r?\n(?:[ \t]+#[^\n]*\r?\n)*[ \t]+enabled:\s*)false\b",
+        r"\1true",
+        text,
+        count=1,
         flags=re.MULTILINE,
     )
     if double_puppet_token and "double_puppet:" in text:
@@ -484,9 +552,10 @@ def prompt_interactive(detected_ts_domain: str | None) -> SetupConfig:
     print("\nProfili disponibili:")
     print("  Messaggistica: whatsapp, telegram, signal, meta, instagram, discord")
     print("  Extra:         push (notifiche ntfy), ai (bot AI), custom (Subito/Vinted/eBay)")
-    raw_profiles = input("Quali profili vuoi attivare? [whatsapp,telegram,push,custom]: ").strip()
+    default_csv = ",".join(DEFAULT_PROFILES)
+    raw_profiles = input(f"Quali profili vuoi attivare? [{default_csv}]: ").strip()
     if not raw_profiles:
-        profiles = ["whatsapp", "telegram", "push", "custom"]
+        profiles = list(DEFAULT_PROFILES)
     else:
         profiles = [p.strip().lower() for p in raw_profiles.split(",") if p.strip().lower() in ALL_PROFILES]
 
@@ -580,7 +649,7 @@ def setup_mautrix_bridge(
     reg_path = bridge_dir / "registration.yaml"
 
     if not config_path.exists():
-        run_cmd(["docker", "compose", "--profile", profile, "run", "--rm", service], check=False)
+        run_cmd(["docker", "compose", "--profile", profile, "run", "--rm", "--no-deps", service], check=False)
 
     if config_path.exists():
         patched = patch_mautrix_config(
@@ -590,12 +659,38 @@ def setup_mautrix_bridge(
             telegram_api_id=telegram_api_id,
             telegram_api_hash=telegram_api_hash,
             double_puppet_token=double_puppet_token,
+            service_name=service,
         )
         config_path.write_text(patched, encoding="utf-8")
         if not reg_path.exists():
-            run_cmd(["docker", "compose", "--profile", profile, "run", "--rm", service], check=False)
+            run_cmd(["docker", "compose", "--profile", profile, "run", "--rm", "--no-deps", service], check=False)
 
     if reg_path.exists():
+        # Alcuni bridge Go (es. mautrix-discord) generano registration.yaml senza aggiornare
+        # i placeholder as_token/hs_token in config.yaml: li sincronizziamo se ancora placeholder.
+        if config_path.exists():
+            cfg_txt = config_path.read_text(encoding="utf-8")
+            if "This value is generated when generating the registration" in cfg_txt:
+                reg_txt = reg_path.read_text(encoding="utf-8")
+                as_m = re.search(r"^as_token:\s*(\S+)", reg_txt, re.MULTILINE)
+                hs_m = re.search(r"^hs_token:\s*(\S+)", reg_txt, re.MULTILINE)
+                if as_m:
+                    cfg_txt = re.sub(
+                        r'^([ \t]*as_token:\s*)"?This value is generated when generating the registration"?',
+                        rf"\g<1>{as_m.group(1)}",
+                        cfg_txt,
+                        count=1,
+                        flags=re.MULTILINE,
+                    )
+                if hs_m:
+                    cfg_txt = re.sub(
+                        r'^([ \t]*hs_token:\s*)"?This value is generated when generating the registration"?',
+                        rf"\g<1>{hs_m.group(1)}",
+                        cfg_txt,
+                        count=1,
+                        flags=re.MULTILINE,
+                    )
+                config_path.write_text(cfg_txt, encoding="utf-8")
         target_reg = appservices_dir / f"{profile}-registration.yaml"
         shutil.copyfile(reg_path, target_reg)
         restrict_secret_file(target_reg, appservices_dir.parent)
@@ -652,7 +747,7 @@ def execute_setup(cfg: SetupConfig) -> None:
 
     print("[2/5] Generazione e configurazione Synapse (PostgreSQL + Sliding Sync)...")
     if not homeserver_yaml.exists():
-        run_cmd(["docker", "compose", "run", "--rm", "synapse", "generate"])
+        run_cmd(["docker", "compose", "run", "--rm", "--no-deps", "synapse", "generate"])
 
     appservice_paths: list[str] = []
     if "custom" in cfg.profiles or "subito" in cfg.profiles:
@@ -679,13 +774,15 @@ def execute_setup(cfg: SetupConfig) -> None:
             if reg:
                 appservice_paths.append(reg)
 
+    orig_hs = homeserver_yaml.read_text(encoding="utf-8")
     patched_hs = patch_homeserver_yaml(
-        homeserver_yaml.read_text(encoding="utf-8"),
+        orig_hs,
         postgres_user=pg_user,
         postgres_password=pg_pass,
         postgres_db=pg_db,
         appservice_files=appservice_paths,
     )
+    hs_changed = patched_hs != orig_hs
     homeserver_yaml.write_text(patched_hs, encoding="utf-8")
     # Contiene la password di PostgreSQL e le chiavi di Synapse.
     restrict_secret_file(homeserver_yaml, synapse_dir)
@@ -700,6 +797,8 @@ def execute_setup(cfg: SetupConfig) -> None:
     if any(p in first_profiles for p in ("custom", "subito")):
         up_cmd.append("--build")
     run_cmd(up_cmd)
+    if hs_changed:
+        run_cmd(["docker", "compose", "restart", "synapse"])
 
     print("[4/5] Attesa Synapse e creazione utente...")
     sliding_ok = wait_for_synapse(timeout_sec=90)
@@ -774,7 +873,7 @@ def main(argv: list[str] | None = None) -> int:
         profiles = (
             [p.strip().lower() for p in args.profiles.split(",") if p.strip().lower() in ALL_PROFILES]
             if args.profiles
-            else ["whatsapp", "telegram", "push", "custom"]
+            else list(DEFAULT_PROFILES)
         )
         password = args.admin_password or secrets.token_urlsafe(16)
         cfg = SetupConfig(
