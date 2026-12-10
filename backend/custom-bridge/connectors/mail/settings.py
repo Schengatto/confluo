@@ -5,6 +5,16 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from .oauth_tokens import OAuthTokens
+
+MICROSOFT_AUTH = "microsoft"
+MICROSOFT_PERSONAL_DOMAINS = frozenset({
+    "outlook.com", "outlook.it", "hotmail.com", "hotmail.it", "hotmail.co.uk", "hotmail.fr",
+    "hotmail.de", "hotmail.es", "live.com", "live.it", "live.co.uk", "live.fr", "msn.com",
+})
+MICROSOFT_PASSWORD_REJECTION = (
+    "Gli account Microsoft non accettano password: usa `login microsoft <email>`."
+)
 ALLOWED_IMAP_PORTS = frozenset({993})
 ALLOWED_SMTP_PORTS = frozenset({465, 587})
 ADDRESS_PATTERN = re.compile(r"^[^@\s]+@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$")
@@ -33,28 +43,33 @@ class MailAccount:
     imap_port: int
     smtp_host: str
     smtp_port: int
+    oauth: OAuthTokens | None = field(default=None, repr=False)
 
     def to_session(self) -> dict[str, Any]:
         """Serialize to the dict stored in the connector session."""
-        return {
+        servers = {
             "address": self.address,
-            "password": self.password,
             "imap_host": self.imap_host,
             "imap_port": self.imap_port,
             "smtp_host": self.smtp_host,
             "smtp_port": self.smtp_port,
         }
+        if self.oauth is None:
+            return {**servers, "password": self.password}
+        return {**servers, "auth": MICROSOFT_AUTH, **self.oauth.to_session()}
 
     @classmethod
     def from_session(cls, session: dict[str, Any]) -> "MailAccount":
         """Rebuild an account from a stored session dict."""
+        is_microsoft = session.get("auth") == MICROSOFT_AUTH
         return cls(
             address=session["address"],
-            password=session["password"],
+            password="" if is_microsoft else session["password"],
             imap_host=session["imap_host"],
             imap_port=int(session["imap_port"]),
             smtp_host=session["smtp_host"],
             smtp_port=int(session["smtp_port"]),
+            oauth=OAuthTokens.from_session(session) if is_microsoft else None,
         )
 
 
@@ -65,7 +80,7 @@ def default_servers(domain: str) -> tuple[str, int, str, int]:
     return known or (f"imap.{normalized}", 993, f"smtp.{normalized}", 465)
 
 
-def _validated_address(value: Any) -> str:
+def validated_address(value: Any) -> str:
     address = str(value or "").strip().lower()
     if not ADDRESS_PATTERN.match(address):
         raise ValueError("Indirizzo email non valido.")
@@ -124,9 +139,12 @@ def parse_login_input(raw: str) -> MailAccount:
     """Parse '<email> <password...>' or a JSON object into a validated account."""
     stripped = raw.strip()
     fields = _load_json_input(stripped) if stripped.startswith("{") else _split_text_input(stripped)
-    address = _validated_address(fields.get("email"))
+    address = validated_address(fields.get("email"))
+    domain = address.rpartition("@")[2]
+    if domain in MICROSOFT_PERSONAL_DOMAINS:
+        raise ValueError(MICROSOFT_PASSWORD_REJECTION)
     password = _validated_password(fields.get("password"))
-    imap_host, imap_port, smtp_host, smtp_port = default_servers(address.rpartition("@")[2])
+    imap_host, imap_port, smtp_host, smtp_port = default_servers(domain)
     return MailAccount(
         address=address,
         password=password,

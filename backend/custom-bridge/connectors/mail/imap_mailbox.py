@@ -9,6 +9,7 @@ from typing import Any, Callable
 from ..base import ConnectorError, SessionExpiredError
 from .oversized_mail import is_oversized, message_size, oversized_notice
 from .settings import ALLOWED_IMAP_PORTS, MailAccount
+from .xoauth2 import Xoauth2Responder
 
 CONNECTION_TIMEOUT_SECONDS = 20
 TRANSIENT_RESPONSE_MARKERS = ("[UNAVAILABLE]", "TOO MANY", "TEMPORARY")
@@ -71,9 +72,17 @@ class ImapMailbox:
         except (imaplib.IMAP4.error, OSError) as exc:
             raise ConnectorError(f"Connessione IMAP fallita: {exc}") from exc
 
+    def _send_credentials(self) -> None:
+        account = self._account
+        if account.oauth is None:
+            self._connected().login(account.address, account.password)
+            return
+        responder = Xoauth2Responder(account.address, account.oauth.access_token)
+        self._connected().authenticate("XOAUTH2", responder)
+
     def _authenticate(self) -> None:
         try:
-            self._connected().login(self._account.address, self._account.password)
+            self._send_credentials()
         except imaplib.IMAP4.abort as exc:
             self.close()
             raise ConnectorError(f"Connessione IMAP interrotta: {exc}") from exc

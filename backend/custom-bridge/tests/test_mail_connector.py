@@ -399,6 +399,14 @@ class RecordingSmtp:
             raise smtplib.SMTPAuthenticationError(RecordingSmtp.auth_code, b"bad")
         self.calls.append(("login", user))
 
+    def ehlo_or_helo_if_needed(self):
+        self.calls.append(("ehlo_or_helo_if_needed",))
+
+    def auth(self, mechanism, authobject, initial_response_ok=True):
+        if RecordingSmtp.auth_error:
+            raise smtplib.SMTPAuthenticationError(RecordingSmtp.auth_code, b"bad")
+        self.calls.append(("auth", mechanism, authobject(), initial_response_ok))
+
     def send_message(self, message):
         if RecordingSmtp.send_error:
             raise RecordingSmtp.send_error
@@ -459,13 +467,21 @@ def test_smtp_auth_failure_is_session_expired(smtp_recorder):
 class RecordingImap:
     login_error = None
     searched = []
+    logins = []
+    authentications = []
 
     def __init__(self, host, port, **kwargs):
         self.kwargs = kwargs
 
     def login(self, user, password):
+        RecordingImap.logins.append(user)
         if RecordingImap.login_error:
             raise imaplib.IMAP4.error("AUTHENTICATIONFAILED")
+
+    def authenticate(self, mechanism, authobject):
+        if RecordingImap.login_error:
+            raise imaplib.IMAP4.error("AUTHENTICATE failed.")
+        RecordingImap.authentications.append((mechanism, authobject(b"")))
 
     def select(self, folder, readonly=False):
         assert (folder, readonly) == ("INBOX", True)
@@ -486,6 +502,8 @@ class RecordingImap:
 def imap_recorder(monkeypatch):
     RecordingImap.login_error = None
     RecordingImap.searched = []
+    RecordingImap.logins = []
+    RecordingImap.authentications = []
     monkeypatch.setattr(imaplib, "IMAP4_SSL", RecordingImap)
 
 
