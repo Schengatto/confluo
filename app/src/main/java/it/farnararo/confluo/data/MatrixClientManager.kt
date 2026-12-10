@@ -1047,7 +1047,6 @@ class MatrixClientManager(
             }
             ?: info.rawName?.takeIf { it.isNotBlank() }
             ?: info.id
-        val displayName = contactNameResolver.resolveRoomDisplayName(rawDisplayName, memberIds)
         val network = BridgeNetworkDetector.detectNetwork(
             displayName = rawDisplayName,
             topic = info.topic,
@@ -1059,6 +1058,11 @@ class MatrixClientManager(
             topic = info.topic,
             canonicalAlias = info.canonicalAlias,
         )
+        val displayName = if (isWhatsAppStatus) {
+            "Storie WhatsApp"
+        } else {
+            contactNameResolver.resolveRoomDisplayName(rawDisplayName, memberIds)
+        }
         val isBotRoom = !isWhatsAppStatus && BridgeNetworkDetector.isBridgeBotRoom(
             displayName = rawDisplayName,
             memberUserIds = memberIds,

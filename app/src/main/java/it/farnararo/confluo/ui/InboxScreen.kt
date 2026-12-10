@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -368,15 +370,24 @@ fun InboxScreen(
                     }
                 }
             } else {
+                val statusRoom = allRooms.firstOrNull { it.isWhatsAppStatus }
+                val showStatusEntry = statusRoom != null &&
+                    selectedTab == InboxTab.INBOX &&
+                    searchQuery.isBlank() &&
+                    (selectedNetwork == null || selectedNetwork == BridgeNetwork.WHATSAPP)
+                val listState = rememberLazyListState()
+                // La voce delle storie compare dopo che la lista è già disegnata: LazyColumn resterebbe
+                // ancorata alla prima chat e la nasconderebbe sopra il bordo. Se eravamo in cima, ci restiamo.
+                LaunchedEffect(showStatusEntry) {
+                    if (showStatusEntry && listState.firstVisibleItemIndex <= 1) {
+                        listState.scrollToItem(0)
+                    }
+                }
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 84.dp, top = 4.dp),
                 ) {
-                    val statusRoom = allRooms.firstOrNull { it.isWhatsAppStatus }
-                    val showStatusEntry = statusRoom != null &&
-                        selectedTab == InboxTab.INBOX &&
-                        searchQuery.isBlank() &&
-                        (selectedNetwork == null || selectedNetwork == BridgeNetwork.WHATSAPP)
                     if (showStatusEntry && statusRoom != null) {
                         item(key = "whatsapp_status_entry") {
                             WhatsAppStatusEntry(
