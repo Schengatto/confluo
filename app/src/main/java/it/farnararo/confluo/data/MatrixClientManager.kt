@@ -382,10 +382,16 @@ class MatrixClientManager(
     }
 
     private suspend fun teardownClientAndClearCaches(logoutFromServer: Boolean) {
-        releaseSession { oldClient ->
+        releaseSession { oldClient, oldSync ->
             if (logoutFromServer) {
                 runCatching { oldClient.logout() }
                     .onFailure { Log.w("ConfluoMatrix", "Server logout failed", it) }
+            } else if (oldSync != null) {
+                // Svuota stato ed event cache tramite l'SDK, che azzera anche la posizione sliding sync.
+                // Cancellare i file a mano lascia la connessione sliding sync a metà: il server manda solo
+                // aggiornamenti per stanze che l'SDK non conosce più e l'inbox resta vuota.
+                runCatching { oldClient.clearCaches(oldSync) }
+                    .onFailure { Log.w("ConfluoMatrix", "clearCaches failed", it) }
             }
         }
         resetSessionState(clearAccount = logoutFromServer)
@@ -395,8 +401,10 @@ class MatrixClientManager(
         }
         roomCacheStore.clear()
         InboxWidgetUpdater.clear(context)
-        // Solo ora che il client è distrutto possiamo cancellare gli store su disco.
-        clearLocalMatrixStores()
+        // Solo ora che il client è distrutto possiamo cancellare gli store su disco. Senza logout la
+        // sessione (stesso device_id) continua: gli store restano, ci ha già pensato clearCaches, e lo
+        // store crypto con le chiavi Olm/Megolm del dispositivo non va mai toccato.
+        if (logoutFromServer) clearLocalMatrixStores()
     }
 
     /**
@@ -405,7 +413,7 @@ class MatrixClientManager(
      * Non tocca gli store su disco né lo stato esposto alla UI (vedi [resetSessionState]).
      * [beforeDestroy] riceve il client ancora vivo, dopo lo stop della sync (es. per il logout sul server).
      */
-    private suspend fun releaseSession(beforeDestroy: suspend (Client) -> Unit = {}) {
+    private suspend fun releaseSession(beforeDestroy: suspend (Client, SyncService?) -> Unit = { _, _ -> }) {
         sessionGeneration.incrementAndGet()
         val oldJob = sessionJob
         val newJob = SupervisorJob()
@@ -451,7 +459,7 @@ class MatrixClientManager(
             runCatching { withTimeoutOrNull(TEARDOWN_TIMEOUT_MS) { oldSync.stop() } }
                 .onFailure { Log.w("ConfluoMatrix", "SyncService stop failed", it) }
         }
-        if (oldClient != null) beforeDestroy(oldClient)
+        if (oldClient != null) beforeDestroy(oldClient, oldSync)
         // Attendi che i lavori cancellati escano dalle chiamate FFI prima di distruggere gli oggetti.
         withTimeoutOrNull(TEARDOWN_TIMEOUT_MS) { oldJob.join() }
 
