@@ -24,7 +24,7 @@ object InboxWidgetSnapshotBuilder {
 
     fun build(rooms: List<ChatRoomSummary>): WidgetSnapshot {
         val unreadRooms = rooms
-            .filter { !it.isBridgeBotRoom && !it.isLowPriority && (it.unreadCount > 0 || it.isMarkedUnread) }
+            .filter { it.isConversation && !it.isLowPriority && (it.unreadCount > 0 || it.isMarkedUnread) }
             .sortedByDescending { it.lastTimestampMs }
         val totalUnread = unreadRooms.sumOf { maxOf(it.unreadCount, if (it.isMarkedUnread) 1 else 0) }
         val items = unreadRooms.take(MAX_ROOMS).map { room ->

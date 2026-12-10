@@ -304,6 +304,27 @@ object BridgeNetworkDetector {
         return BridgeNetwork.MATRIX
     }
 
+    /**
+     * Riconosce la stanza "WhatsApp Status Broadcast" creata da mautrix-whatsapp per il JID
+     * `status@broadcast`: nome e topic sono fissi nel bridge, l'alias (se c'è) contiene il JID.
+     */
+    fun isWhatsAppStatusRoom(
+        rawName: String?,
+        topic: String?,
+        canonicalAlias: String? = null,
+    ): Boolean {
+        val name = rawName?.trim()?.lowercase().orEmpty()
+        val lowerTopic = topic?.trim()?.lowercase().orEmpty()
+        val alias = canonicalAlias?.lowercase().orEmpty()
+        return name == WHATSAPP_STATUS_ROOM_NAME ||
+            lowerTopic == WHATSAPP_STATUS_ROOM_TOPIC ||
+            alias.contains("status@broadcast") ||
+            alias.contains("status_broadcast")
+    }
+
+    private const val WHATSAPP_STATUS_ROOM_NAME = "whatsapp status broadcast"
+    private const val WHATSAPP_STATUS_ROOM_TOPIC = "whatsapp status updates from your contacts"
+
     fun isBridgeBotRoom(
         displayName: String?,
         memberUserIds: List<String>,
@@ -416,8 +437,13 @@ data class ChatRoomSummary(
     val joinedMembersCount: Int = 2,
     val mergedGroupId: String? = null,
     val mergedRooms: List<ChatRoomSummary> = emptyList(),
+    /** Stanza in cui mautrix-whatsapp inoltra gli stati (storie) dei contatti. */
+    val isWhatsAppStatus: Boolean = false,
 ) {
     val isMerged: Boolean get() = mergedGroupId != null && mergedRooms.size > 1
+
+    /** Chat vera e propria: né la stanza di gestione di un bridge né quella delle storie WhatsApp. */
+    val isConversation: Boolean get() = !isBridgeBotRoom && !isWhatsAppStatus
 }
 
 enum class MessageKind {

@@ -90,6 +90,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import it.farnararo.confluo.model.BridgeNetwork
@@ -465,6 +466,27 @@ fun ChatScreen(
             )
         },
         bottomBar = {
+            if (room?.isWhatsAppStatus == true) {
+                // Il bridge non inoltra a WhatsApp risposte e reazioni alle storie: niente campo di testo.
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ConfluoSurface)
+                        .navigationBarsPadding(),
+                ) {
+                    HorizontalDivider(color = ConfluoDivider)
+                    Text(
+                        text = "Per rispondere a una storia usa WhatsApp: da qui le risposte non arrivano.",
+                        color = ConfluoTextSecondary,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    )
+                }
+                return@Scaffold
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

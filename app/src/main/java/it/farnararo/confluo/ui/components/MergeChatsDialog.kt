@@ -70,7 +70,7 @@ fun MergeChatsDialog(
     },
 ) {
     val candidateRooms = remember(allRooms) {
-        allRooms.filter { !it.isBridgeBotRoom && !it.isMerged }
+        allRooms.filter { it.isConversation && !it.isMerged }
             .sortedByDescending { it.lastTimestampMs }
     }
     // roomId -> display name of the *other* merged group it currently belongs to.

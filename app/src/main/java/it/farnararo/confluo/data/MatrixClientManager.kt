@@ -1054,7 +1054,12 @@ class MatrixClientManager(
             canonicalAlias = info.canonicalAlias,
             memberUserIds = memberIds,
         )
-        val isBotRoom = BridgeNetworkDetector.isBridgeBotRoom(
+        val isWhatsAppStatus = BridgeNetworkDetector.isWhatsAppStatusRoom(
+            rawName = info.rawName ?: rawDisplayName,
+            topic = info.topic,
+            canonicalAlias = info.canonicalAlias,
+        )
+        val isBotRoom = !isWhatsAppStatus && BridgeNetworkDetector.isBridgeBotRoom(
             displayName = rawDisplayName,
             memberUserIds = memberIds,
             lastMessage = lastText,
@@ -1102,6 +1107,7 @@ class MatrixClientManager(
             isBridgeBotRoom = isBotRoom,
             memberUserIds = memberIds,
             joinedMembersCount = info.joinedMembersCount.toInt(),
+            isWhatsAppStatus = isWhatsAppStatus,
         )
     }
 
@@ -1517,7 +1523,7 @@ class MatrixClientManager(
                 displayName = it.displayName,
                 network = it.network,
                 isDirect = it.isDirect,
-                isBridgeBotRoom = it.isBridgeBotRoom,
+                isBridgeBotRoom = !it.isConversation,
                 isMerged = it.isMerged,
                 memberUserIds = it.memberUserIds,
             )

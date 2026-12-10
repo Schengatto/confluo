@@ -552,7 +552,7 @@ fun isInvalidSingleWordHandleGroup(
 
 private fun isDirectMergeCandidate(room: ChatRoomSummary): Boolean {
     return !room.isMerged &&
-        !room.isBridgeBotRoom &&
+        room.isConversation &&
         room.isDirect
 }
 
