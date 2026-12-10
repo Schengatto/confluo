@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import base64
+from html import unescape
 import json
 import os
 import re
 import time
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -38,17 +39,102 @@ DEFAULT_EBAY_USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
+EBAY_WEB_INBOX_PATH = "/cnt/ViewMessage"
+EBAY_WEB_CONVERSATIONS_PATH = "/cnt/ViewMessage/ajax/getAllConversations"
+EBAY_WEB_CONVERSATION_DETAIL_PATH = "/cnt/ViewMessage/ajax/conversation"
+EBAY_WEB_SEND_PATH = "/cnt/ViewMessage/ajax/send_message"
+
 _SRT_META_RE = re.compile(
-    r'(?:"srt"|name=["\']srt["\'][^>]+value=|x-ebay-csrf-token["\']?\s*[:=]\s*)["\':\s]*([A-Za-z0-9._+/=-]{8,})',
+    r'(?:"srt"\s*:\s*"|name=["\']srt["\'][^>]+(?:value|content)=["\']|x-ebay-csrf-token["\']?\s*[:=]\s*["\']?)([A-Za-z0-9._+/=-]{8,})',
     re.IGNORECASE,
 )
 _USERNAME_JSON_RE = re.compile(
-    r'"(?:userId|username|userName)"\s*:\s*"([^"]+)"'
+    r'"(?:userName|userId|username)"\s*:\s*"([^"]+)"'
 )
-_NEXT_DATA_RE = re.compile(
-    r'<script[^>]+id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>',
-    re.DOTALL | re.IGNORECASE,
-)
+_HTML_STYLE_SCRIPT_RE = re.compile(r"<(?:script|style|head)[^>]*>.*?</(?:script|style|head)>", re.DOTALL | re.IGNORECASE)
+_HTML_BREAK_RE = re.compile(r"<(?:br\s*/?|/p|/div|/tr|/li|/h[1-6])>", re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _extract_textual_display(value: Any) -> str:
+    """Extracts plain text from eBay's TextualDisplay / TextSpan objects or plain strings."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        spans = value.get("textSpans")
+        if isinstance(spans, list):
+            parts = [str(s.get("text") or "") for s in spans if isinstance(s, dict) and s.get("text")]
+            joined = " ".join(p.strip() for p in parts if p.strip()).strip()
+            if joined:
+                return joined
+        for key in ("text", "accessibilityText", "value"):
+            v = value.get(key)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+    return ""
+
+
+def _html_to_plain_text(raw_html: str, *, max_chars: int = 3500) -> str:
+    """Converts eBay system message HTML into compact, readable plain text."""
+    text = _HTML_STYLE_SCRIPT_RE.sub(" ", raw_html)
+    text = _HTML_BREAK_RE.sub("\n", text)
+    text = _HTML_TAG_RE.sub(" ", text)
+    text = unescape(text)
+    lines = [re.sub(r"[ \t\r\f\v]+", " ", line).strip() for line in text.splitlines()]
+    compact = "\n".join(line for line in lines if line)
+    if len(compact) > max_chars:
+        compact = compact[:max_chars].rstrip() + "…"
+    return compact
+
+
+def _extract_posted_time_iso(value: Any) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        inner = value.get("value")
+        if isinstance(inner, dict) and isinstance(inner.get("value"), str):
+            return inner["value"].strip()
+        if isinstance(inner, str):
+            return inner.strip()
+    return ""
+
+
+def _ajax_requires_auth(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    if str(payload.get("error") or "").lower() in {"auth_required", "unauthorized_access"}:
+        return True
+    if str(payload.get("status") or "").upper() == "REDIRECT":
+        return True
+    redir = (
+        ((payload.get("modules") or {}).get("REDIRECT") or {})
+        .get("redirect", {})
+        .get("redirectUrl", "")
+    )
+    return "signin.ebay" in str(redir).lower()
+
+
+def _is_antibot_response(resp: httpx.Response) -> bool:
+    final_url = str(getattr(resp, "url", "") or "").lower()
+    if "/splashui" in final_url or "captcha" in final_url:
+        return True
+    if resp.status_code == 429:
+        return True
+    if resp.status_code != 403:
+        return False
+    body_lower = resp.text[:2000].lower()
+    return any(
+        marker in body_lower
+        for marker in (
+            "splashui",
+            "captcha",
+            "security measure",
+            "misura di sicurezza",
+            "akamai",
+            "access denied",
+            "reference #",
+        )
+    )
 
 
 def _normalize_web_base(raw: str | None) -> str:
@@ -116,6 +202,7 @@ class EbayConnector(BaseConnector):
         self.cookies: str = _normalize_cookies(os.getenv("EBAY_COOKIES", ""))
         self.web_base_url: str = _normalize_web_base(os.getenv("EBAY_WEB_BASE_URL"))
         self.csrf_token: str = os.getenv("EBAY_CSRF_TOKEN", "").strip()
+        self.user_agent: str = os.getenv("EBAY_USER_AGENT", "").strip() or DEFAULT_EBAY_USER_AGENT
         self.sandbox: bool = sandbox
         self._sync_cookie_jar()
 
@@ -129,6 +216,9 @@ class EbayConnector(BaseConnector):
     @staticmethod
     def _conversation_marker(conv: dict[str, Any]) -> str:
         """Valore che cambia quando la conversazione riceve nuovi messaggi."""
+        posted_iso = _extract_posted_time_iso(conv.get("messagePostedTime"))
+        if posted_iso:
+            return f"posted:{posted_iso}:{conv.get('unreadMessageCount', '')}"
         for key in ("lastModifiedDate", "lastMessageDate", "updatedAt", "lastUpdated"):
             value = conv.get(key)
             if value:
@@ -137,8 +227,12 @@ class EbayConnector(BaseConnector):
             last_msg = conv.get(key)
             if isinstance(last_msg, dict):
                 msg_id = last_msg.get("messageId") or last_msg.get("id")
+                created = last_msg.get("createdDate") or last_msg.get("sentDate")
                 if msg_id:
-                    return f"{key}:{msg_id}"
+                    return f"{key}:{msg_id}:{created or ''}"
+        created = conv.get("createdDate")
+        if created:
+            return f"createdDate:{created}:{conv.get('unreadCount', '')}"
         return ""
 
     def oauth_authorize_url(self) -> str | None:
@@ -189,6 +283,7 @@ class EbayConnector(BaseConnector):
             "cookies": self.cookies,
             "web_base_url": self.web_base_url,
             "csrf_token": self.csrf_token,
+            "user_agent": self.user_agent,
             "sandbox": self.sandbox,
         }
 
@@ -221,6 +316,8 @@ class EbayConnector(BaseConnector):
                 self.web_base_url = DEFAULT_EBAY_WEB_BASE
         if session_data.get("csrf_token"):
             self.csrf_token = str(session_data["csrf_token"]).strip()
+        if session_data.get("user_agent"):
+            self.user_agent = str(session_data["user_agent"]).strip() or DEFAULT_EBAY_USER_AGENT
         self._conv_markers.clear()
         self._sync_cookie_jar()
         if "sandbox" in session_data:
@@ -254,6 +351,8 @@ class EbayConnector(BaseConnector):
                     self.csrf_token = str(data.get("csrf_token") or data.get("srt")).strip()
                 if data.get("username"):
                     self.username = str(data["username"]).strip()
+                if data.get("user_agent"):
+                    self.user_agent = str(data["user_agent"]).strip() or DEFAULT_EBAY_USER_AGENT
                 await self._validate_web_session()
                 return self._session_payload()
 
@@ -302,6 +401,7 @@ class EbayConnector(BaseConnector):
         self.cookies = ""
         self.csrf_token = ""
         self.username = ""
+        self.user_agent = DEFAULT_EBAY_USER_AGENT
         self._conv_markers.clear()
         self._client.cookies.clear()
 
@@ -427,16 +527,23 @@ class EbayConnector(BaseConnector):
             return sender_username.lower() not in peer_usernames
         return False
 
-    def _web_headers(self, *, accept: str = "application/json", content_type: str | None = None) -> dict[str, str]:
+    def _web_headers(
+        self,
+        *,
+        accept: str = "*/*",
+        content_type: str | None = "application/json",
+        include_srt: bool = False,
+    ) -> dict[str, str]:
         headers = {
-            "User-Agent": DEFAULT_EBAY_USER_AGENT,
+            "User-Agent": self.user_agent or DEFAULT_EBAY_USER_AGENT,
             "Accept": accept,
             "Origin": self.web_base_url,
-            "Referer": f"{self.web_base_url}/mesg/inbox",
+            "Referer": f"{self.web_base_url}{EBAY_WEB_INBOX_PATH}",
         }
         if content_type:
             headers["Content-Type"] = content_type
-        if self.csrf_token:
+        if self.csrf_token and include_srt:
+            headers["srt"] = self.csrf_token
             headers["X-EBAY-CSRF-TOKEN"] = self.csrf_token
         return headers
 
@@ -454,160 +561,240 @@ class EbayConnector(BaseConnector):
         if not self.cookies:
             raise ValueError("Cookie eBay mancanti.")
         resp = await self._client.get(
-            f"{self.web_base_url}/mesg/inbox",
-            headers=self._web_headers(accept="text/html,application/xhtml+xml,application/json"),
+            f"{self.web_base_url}{EBAY_WEB_INBOX_PATH}",
+            headers=self._web_headers(
+                accept="text/html,application/xhtml+xml,application/json",
+                content_type=None,
+            ),
             follow_redirects=True,
         )
         final_url = str(getattr(resp, "url", "") or "").lower()
-        if resp.status_code in (401, 403) or "signin.ebay" in final_url:
+        if _is_antibot_response(resp):
+            raise RuntimeError(
+                "eBay ha bloccato la richiesta con una verifica anti-bot (Akamai/CAPTCHA). "
+                "Riprova tra qualche minuto oppure usa OAuth 2.0."
+            )
+        if resp.status_code in (401, 403) or "signin.ebay" in final_url or "accounts.ebay" in final_url:
             raise RuntimeError("Sessione web eBay non valida o scaduta. Ripeti il login.")
-        if resp.status_code >= 400:
+        if "/n/error" in final_url or resp.status_code >= 400:
             raise RuntimeError(f"Errore verifica sessione eBay ({resp.status_code}): {resp.text[:250]}")
         self._extract_web_metadata(resp.text)
 
-    def _parse_web_thread(self, raw_thread: dict[str, Any]) -> tuple[ExternalThread | None, list[ExternalMessage]]:
-        thread_id = str(
-            raw_thread.get("threadId")
-            or raw_thread.get("conversationId")
-            or raw_thread.get("id")
+    def _parse_web_conversation_card(
+        self,
+        raw_conv: dict[str, Any],
+    ) -> tuple[ExternalThread | None, dict[str, str]]:
+        conv_id = str(
+            raw_conv.get("conversationId")
+            or raw_conv.get("threadId")
+            or raw_conv.get("id")
             or ""
         ).strip()
-        if not thread_id:
-            return None, []
+        if not conv_id:
+            return None, {}
 
-        peer_name = str(
-            raw_thread.get("otherPartyUsername")
-            or raw_thread.get("peerUsername")
-            or raw_thread.get("senderName")
-            or ""
-        ).strip()
-        participants: list[ExternalSender] = []
-        peer_usernames: set[str] = set()
-        for p in raw_thread.get("participants") or []:
-            uname = str(p.get("username") or p.get("userName") or p.get("id") or "").strip()
-            if not uname:
-                continue
-            is_self = bool(self.username and uname.lower() == self.username.lower())
-            if not is_self:
-                peer_usernames.add(uname.lower())
-            participants.append(ExternalSender(id=uname, display_name=uname, is_self=is_self))
+        conv_type = str(raw_conv.get("conversationType") or "FROM_MEMBERS").strip()
+        group_type = str(raw_conv.get("groupType") or "CORE").strip()
+        title_text = _extract_textual_display(raw_conv.get("conversationTitle"))
+        if not title_text:
+            title_text = str(
+                raw_conv.get("otherPartyUsername")
+                or raw_conv.get("itemTitle")
+                or conv_id
+            ).strip()
 
-        if peer_name and peer_name.lower() not in peer_usernames:
-            peer_usernames.add(peer_name.lower())
-            participants.append(ExternalSender(id=peer_name, display_name=peer_name, is_self=False))
+        if conv_type == "FROM_EBAY":
+            sender = ExternalSender(id="ebay_system", display_name="eBay", is_self=False)
+            participants = [sender]
+            title = f"eBay · {title_text}" if title_text and not title_text.lower().startswith("ebay") else (title_text or "eBay")
+            topic = "eBay Notifica"
+        else:
+            peer_name = str(raw_conv.get("otherPartyUsername") or title_text or conv_id).strip()
+            participants = [ExternalSender(id=peer_name, display_name=peer_name, is_self=False)]
+            title = title_text or peer_name
+            topic = "eBay Message"
 
-        item_title = str(raw_thread.get("itemTitle") or raw_thread.get("subject") or "").strip()
-        item_id = str(raw_thread.get("itemId") or "").strip()
-        title_base = peer_name or ", ".join(p.display_name for p in participants if not p.is_self) or thread_id
-        title = f"{title_base} · {item_title}" if item_title else title_base
-        topic = f"eBay item {item_id}".strip() if item_id else "eBay Message"
+        action_params = (raw_conv.get("action") or {}).get("params")
+        if isinstance(action_params, dict) and action_params.get("conversation_id"):
+            detail_params = {str(k): str(v) for k, v in action_params.items() if v is not None}
+        else:
+            detail_params = {
+                "conversation_id": conv_id,
+                "conversation_type": conv_type,
+                "group_type": group_type,
+                "action_type": "ACT",
+            }
 
-        thread = ExternalThread(
-            id=thread_id,
-            title=title,
-            topic=topic,
-            participants=participants,
+        return (
+            ExternalThread(
+                id=conv_id,
+                title=title,
+                topic=topic,
+                participants=participants,
+            ),
+            detail_params,
         )
 
-        msgs: list[ExternalMessage] = []
-        raw_msgs = raw_thread.get("messages") or []
-        if not raw_msgs and raw_thread.get("lastMessage"):
-            lm = raw_thread["lastMessage"]
-            if isinstance(lm, dict):
-                raw_msgs = [lm]
+    def _parse_web_conversation_detail(
+        self,
+        thread: ExternalThread,
+        detail_payload: dict[str, Any],
+        *,
+        fallback_ts_ms: int = 0,
+    ) -> list[ExternalMessage]:
+        modules = detail_payload.get("modules") or {}
+        if not isinstance(modules, dict):
+            return []
 
-        for msg in raw_msgs:
-            msg_id = str(msg.get("messageId") or msg.get("id") or "").strip()
-            body = str(msg.get("messageText") or msg.get("body") or msg.get("text") or "").strip()
-            if not msg_id or not body:
-                continue
-            sender_obj = msg.get("sender")
-            if isinstance(sender_obj, dict):
-                sender_username = str(sender_obj.get("username") or sender_obj.get("userName") or "").strip()
-            else:
-                sender_username = str(
-                    msg.get("senderUsername") or msg.get("senderName") or peer_name or ""
-                ).strip()
-            if not sender_username:
-                continue
-            is_self = bool(msg.get("isSelf")) or self._is_self_sender(sender_username, peer_usernames)
-            ts_ms = parse_iso_ms(msg.get("sentDate") or msg.get("createdAt") or msg.get("timestamp"))
-            msgs.append(
-                ExternalMessage(
-                    id=msg_id,
-                    thread_id=thread_id,
-                    sender=ExternalSender(id=sender_username, display_name=sender_username, is_self=is_self),
-                    text=body,
-                    timestamp_ms=ts_ms,
+        msgs: list[ExternalMessage] = []
+        peer_fallback = next((p.display_name for p in thread.participants if not p.is_self), thread.title)
+
+        # 1. Member-to-member chat messages (MESSAGES_MODULE)
+        messages_mod = modules.get("MESSAGES_MODULE") or {}
+        raw_msgs = messages_mod.get("messages") if isinstance(messages_mod, dict) else None
+        if isinstance(raw_msgs, list):
+            for idx, msg in enumerate(raw_msgs):
+                if not isinstance(msg, dict):
+                    continue
+                body = _extract_textual_display(msg.get("messageText")) or str(msg.get("messageBody") or "").strip()
+                attachments = msg.get("attachments") or []
+                if isinstance(attachments, list):
+                    att_lines: list[str] = []
+                    for att in attachments:
+                        if not isinstance(att, dict):
+                            continue
+                        a_url = str(att.get("mediaUrl") or att.get("url") or att.get("URL") or "").strip()
+                        a_name = str(att.get("mediaName") or att.get("name") or "allegato").strip()
+                        if a_url:
+                            att_lines.append(f"[{a_name}]({a_url})")
+                    if att_lines:
+                        body = "\n".join(part for part in (body, *att_lines) if part)
+                if not body:
+                    continue
+
+                posted_iso = _extract_posted_time_iso(msg.get("messagePostedTime")) or str(
+                    msg.get("createdDate") or msg.get("sentDate") or ""
                 )
-            )
-        return thread, msgs
+                ts_ms = parse_iso_ms(posted_iso) or fallback_ts_ms
+                msg_id = str(msg.get("messageId") or msg.get("id") or "").strip()
+                if not msg_id:
+                    msg_id = f"{thread.id}:{ts_ms or idx}:{hash(body) & 0xFFFFFFFF:x}"
+
+                alignment = str(msg.get("messageAlignment") or "").upper()
+                contact_name = _extract_textual_display(msg.get("contactName"))
+                sender_name = (
+                    contact_name
+                    or str(msg.get("senderUsername") or msg.get("senderUserName") or "").strip()
+                    or (self.username if alignment == "RIGHT" else peer_fallback)
+                    or "eBay"
+                )
+                is_self = (
+                    alignment == "RIGHT"
+                    or bool(msg.get("isSelf"))
+                    or (bool(self.username) and sender_name.lower() == self.username.lower())
+                )
+                msgs.append(
+                    ExternalMessage(
+                        id=msg_id,
+                        thread_id=thread.id,
+                        sender=ExternalSender(id=sender_name, display_name=sender_name, is_self=is_self),
+                        text=body,
+                        timestamp_ms=ts_ms,
+                    )
+                )
+
+        # 2. System notification from eBay (SYSTEM_MESSAGES_MODULE)
+        sys_mod = modules.get("SYSTEM_MESSAGES_MODULE")
+        if not msgs and isinstance(sys_mod, dict):
+            raw_html = str(sys_mod.get("messageText") or "").strip()
+            plain = _html_to_plain_text(raw_html) if raw_html else ""
+            if plain:
+                msgs.append(
+                    ExternalMessage(
+                        id=f"ebay-sys-{thread.id}",
+                        thread_id=thread.id,
+                        sender=ExternalSender(id="ebay_system", display_name="eBay", is_self=False),
+                        text=plain,
+                        timestamp_ms=fallback_ts_ms,
+                    )
+                )
+
+        return msgs
 
     async def _web_fetch_updates(self) -> tuple[list[ExternalThread], list[ExternalMessage]]:
         resp = await self._client.get(
-            f"{self.web_base_url}/mesg/api/threads",
+            f"{self.web_base_url}{EBAY_WEB_CONVERSATIONS_PATH}",
             headers=self._web_headers(),
-            params={"limit": "50"},
+            params={
+                "folder_id": "0",
+                "conversation_type": "ALL",
+                "group_type": "CORE",
+                "limit": "50",
+                "offset": "0",
+            },
             follow_redirects=True,
         )
-        raw_threads: list[dict[str, Any]] = []
-        if resp.status_code == 429:
+        final_url = str(getattr(resp, "url", "") or "").lower()
+        if _is_antibot_response(resp):
             raise RateLimitedError(
-                "eBay ha limitato le richieste (HTTP 429)",
-                retry_after_s=parse_retry_after(resp),
+                "eBay ha richiesto una verifica anti-bot (Akamai/CAPTCHA)",
+                retry_after_s=parse_retry_after(resp) or 300.0,
             )
-        if resp.status_code == 200 and "application/json" in resp.headers.get("content-type", "").lower():
-            payload = resp.json()
-            raw_threads = list(payload.get("threads") or payload.get("conversations") or [])
-        else:
-            if resp.status_code in (401, 403):
-                raise SessionExpiredError("Sessione web eBay scaduta (401/403). Ripeti il login.")
-            inbox_resp = await self._client.get(
-                f"{self.web_base_url}/mesg/inbox",
-                headers=self._web_headers(accept="text/html,application/xhtml+xml,application/json"),
-                follow_redirects=True,
-            )
-            if inbox_resp.status_code in (401, 403) or "signin.ebay" in str(getattr(inbox_resp, "url", "")).lower():
-                raise SessionExpiredError("Sessione web eBay scaduta. Ripeti il login.")
-            if inbox_resp.status_code >= 400:
-                raise RuntimeError(f"eBay Web {inbox_resp.status_code}: {inbox_resp.text[:250]}")
-            self._extract_web_metadata(inbox_resp.text)
-            m = _NEXT_DATA_RE.search(inbox_resp.text)
-            if m:
-                next_data = json.loads(m.group(1))
-                page_props = ((next_data.get("props") or {}).get("pageProps")) or {}
-                raw_threads = list(page_props.get("threads") or page_props.get("conversations") or [])
+        if resp.status_code in (401, 403) or "signin.ebay" in final_url or "accounts.ebay" in final_url:
+            raise SessionExpiredError("Sessione web eBay scaduta. Ripeti il login.")
+        if resp.status_code >= 400:
+            raise RuntimeError(f"eBay Web {resp.status_code}: {resp.text[:250]}")
+
+        payload = resp.json() if resp.content else {}
+        if _ajax_requires_auth(payload):
+            raise SessionExpiredError("Sessione web eBay scaduta. Ripeti il login.")
+        if payload.get("userName") and not self.username:
+            self.username = str(payload["userName"]).strip()
+
+        conv_mod = ((payload.get("modules") or {}).get("CONVERSATIONS_MODULE")) or {}
+        raw_convs = list(conv_mod.get("conversations") or [])
 
         threads: list[ExternalThread] = []
         messages: list[ExternalMessage] = []
-        for raw in raw_threads:
-            thread, thread_msgs = self._parse_web_thread(raw)
+        for raw in raw_convs:
+            if not isinstance(raw, dict):
+                continue
+            thread, detail_params = self._parse_web_conversation_card(raw)
             if not thread:
                 continue
             threads.append(thread)
+
             marker = self._conversation_marker(raw)
             if marker and self._conv_markers.get(thread.id) == marker:
-                # Nessuna novità dal poll precedente.
                 continue
-            if not thread_msgs:
-                detail_resp = await self._client.get(
-                    f"{self.web_base_url}/mesg/api/threads/{thread.id}",
-                    headers=self._web_headers(),
-                    follow_redirects=True,
+
+            detail_resp = await self._client.get(
+                f"{self.web_base_url}{EBAY_WEB_CONVERSATION_DETAIL_PATH}",
+                headers=self._web_headers(),
+                params=detail_params,
+                follow_redirects=True,
+            )
+            detail_final = str(getattr(detail_resp, "url", "") or "").lower()
+            if _is_antibot_response(detail_resp):
+                raise RateLimitedError(
+                    "eBay ha limitato le richieste (anti-bot/429)",
+                    retry_after_s=parse_retry_after(detail_resp) or 300.0,
                 )
-                if detail_resp.status_code in (401, 403):
-                    raise SessionExpiredError("Sessione web eBay scaduta (401/403). Ripeti il login.")
-                if detail_resp.status_code == 429:
-                    raise RateLimitedError(
-                        "eBay ha limitato le richieste (HTTP 429)",
-                        retry_after_s=parse_retry_after(detail_resp),
-                    )
-                if detail_resp.status_code == 200:
-                    detail_data = detail_resp.json()
-                    _, thread_msgs = self._parse_web_thread({**raw, "messages": detail_data.get("messages") or []})
+            if detail_resp.status_code in (401, 403) or "signin.ebay" in detail_final:
+                raise SessionExpiredError("Sessione web eBay scaduta. Ripeti il login.")
+            if detail_resp.status_code == 200 and detail_resp.content:
+                detail_data = detail_resp.json()
+                if _ajax_requires_auth(detail_data):
+                    raise SessionExpiredError("Sessione web eBay scaduta. Ripeti il login.")
+                fallback_ts = parse_iso_ms(_extract_posted_time_iso(raw.get("messagePostedTime")))
+                thread_msgs = self._parse_web_conversation_detail(
+                    thread,
+                    detail_data,
+                    fallback_ts_ms=fallback_ts,
+                )
+                messages.extend(thread_msgs)
             if marker:
                 self._conv_markers[thread.id] = marker
-            messages.extend(thread_msgs)
 
         messages.sort(key=lambda m: m.timestamp_ms)
         return threads, messages
@@ -616,23 +803,37 @@ class EbayConnector(BaseConnector):
         if not self.csrf_token:
             await self._validate_web_session()
         body: dict[str, Any] = {
-            "threadId": thread_id,
-            "conversationId": thread_id,
+            "groupType": "CORE",
             "messageText": text,
+            "sendCopyToEmail": False,
+            "conversationId": thread_id,
         }
-        if self.csrf_token:
-            body["srt"] = self.csrf_token
         resp = await self._client.post(
-            f"{self.web_base_url}/mesg/api/send",
-            headers=self._web_headers(content_type="application/json"),
+            f"{self.web_base_url}{EBAY_WEB_SEND_PATH}",
+            headers=self._web_headers(include_srt=True),
             json=body,
             follow_redirects=True,
         )
+        if _is_antibot_response(resp):
+            raise RuntimeError("eBay ha bloccato l'invio con una verifica anti-bot.")
         if resp.status_code in (401, 403):
             raise RuntimeError("Sessione web eBay scaduta durante l'invio. Ripeti il login.")
         if resp.status_code >= 400:
             raise RuntimeError(f"eBay Web send {resp.status_code}: {resp.text[:250]}")
         payload = resp.json() if resp.content else {}
+        if _ajax_requires_auth(payload):
+            raise RuntimeError("Sessione web eBay scaduta durante l'invio. Ripeti il login.")
+        if str(payload.get("status") or "").upper() == "FAILURE":
+            raise RuntimeError(f"eBay Web send fallito: {str(payload)[:250]}")
+        frag_msgs = (
+            ((payload.get("moduleFragments") or {}).get("MessagesModuleFragment") or {})
+            .get("messages")
+            or []
+        )
+        if frag_msgs and isinstance(frag_msgs[0], dict):
+            msg_id = str(frag_msgs[0].get("messageId") or frag_msgs[0].get("id") or "").strip()
+            if msg_id:
+                return msg_id
         msg_id = str(payload.get("messageId") or payload.get("id") or "").strip()
         return msg_id or f"ebay-web-out-{int(time.time() * 1000)}"
 
@@ -654,57 +855,90 @@ class EbayConnector(BaseConnector):
             if not conv_id:
                 continue
 
-            raw_participants = conv.get("participants") or []
             peer_usernames: set[str] = set()
+            seen_participants: set[str] = set()
             participants: list[ExternalSender] = []
-            for p in raw_participants:
-                uname = str(p.get("username") or "").strip()
-                if not uname:
-                    continue
-                is_self = bool(self.username and uname.lower() == self.username.lower())
+
+            def _add_participant(uname: str) -> None:
+                clean = uname.strip()
+                if not clean:
+                    return
+                key = clean.lower()
+                if key in seen_participants:
+                    return
+                seen_participants.add(key)
+                is_self = bool(self.username and key == self.username.lower())
                 if not is_self:
-                    peer_usernames.add(uname.lower())
+                    peer_usernames.add(key)
                 participants.append(
-                    ExternalSender(id=uname, display_name=uname, is_self=is_self)
+                    ExternalSender(id=clean, display_name=clean, is_self=is_self)
                 )
 
-            ref = conv.get("reference") or {}
-            ref_type = str(ref.get("referenceType") or "").strip()
-            ref_id = str(ref.get("referenceId") or "").strip()
-            peer_names = [p.display_name for p in participants if not p.is_self]
-            title_base = ", ".join(peer_names) if peer_names else conv_id
-            title = f"{title_base} · #{ref_id}" if ref_id else title_base
-            topic = f"eBay {ref_type.lower()} {ref_id}".strip() if ref_id else "eBay Message"
+            for p in conv.get("participants") or []:
+                if isinstance(p, dict):
+                    _add_participant(str(p.get("username") or p.get("userName") or ""))
 
-            threads.append(
-                ExternalThread(
-                    id=conv_id,
-                    title=title,
-                    topic=topic,
-                    participants=participants,
-                )
-            )
+            latest_msg = conv.get("latestMessage")
+            if isinstance(latest_msg, dict):
+                _add_participant(str(latest_msg.get("senderUsername") or latest_msg.get("senderUserName") or ""))
+                _add_participant(str(latest_msg.get("recipientUsername") or latest_msg.get("recipientUserName") or ""))
+
+            ref = conv.get("reference") if isinstance(conv.get("reference"), dict) else {}
+            ref_type = str(conv.get("referenceType") or ref.get("referenceType") or "").strip()
+            ref_id = str(conv.get("referenceId") or ref.get("referenceId") or "").strip()
+            conv_title = str(conv.get("conversationTitle") or "").strip()
 
             marker = self._conversation_marker(conv)
-            if marker and self._conv_markers.get(conv_id) == marker:
-                # Nessuna novità dal poll precedente: niente richiesta di dettaglio.
-                continue
-            detail = await self._request(
-                "GET",
-                f"/commerce/message/v1/conversation/{conv_id}",
-                params={"conversation_type": "FROM_MEMBERS"},
-            )
-            if marker:
-                self._conv_markers[conv_id] = marker
-            for msg in detail.get("messages") or []:
+            raw_messages: list[dict[str, Any]] = []
+            if not (marker and self._conv_markers.get(conv_id) == marker):
+                detail = await self._request(
+                    "GET",
+                    f"/commerce/message/v1/conversation/{quote(conv_id, safe='')}",
+                    params={"conversation_type": "FROM_MEMBERS", "limit": "50"},
+                )
+                if marker:
+                    self._conv_markers[conv_id] = marker
+                if not conv_title:
+                    conv_title = str(detail.get("conversationTitle") or "").strip()
+                raw_messages = list(detail.get("messages") or [])
+
+            for msg in raw_messages:
                 msg_id = str(msg.get("messageId") or "").strip()
-                body = str(msg.get("messageText") or "").strip()
+                body = str(msg.get("messageBody") or msg.get("messageText") or "").strip()
+                media_lines: list[str] = []
+                for media in msg.get("messageMedia") or []:
+                    if not isinstance(media, dict):
+                        continue
+                    m_url = str(media.get("mediaUrl") or "").strip()
+                    m_name = str(media.get("mediaName") or media.get("mediaType") or "allegato").strip()
+                    if m_url:
+                        media_lines.append(f"[{m_name}]({m_url})")
+                if media_lines:
+                    body = "\n".join([part for part in (body, *media_lines) if part])
                 if not msg_id or not body:
                     continue
-                sender_obj = msg.get("sender") or {}
-                sender_username = str(sender_obj.get("username") or "").strip()
+
+                sender_obj = msg.get("sender") if isinstance(msg.get("sender"), dict) else {}
+                sender_username = str(
+                    msg.get("senderUsername")
+                    or msg.get("senderUserName")
+                    or sender_obj.get("username")
+                    or ""
+                ).strip()
+                recipient_obj = msg.get("recipient") if isinstance(msg.get("recipient"), dict) else {}
+                recipient_username = str(
+                    msg.get("recipientUsername")
+                    or msg.get("recipientUserName")
+                    or recipient_obj.get("username")
+                    or ""
+                ).strip()
                 if not sender_username:
                     continue
+
+                _add_participant(sender_username)
+                if recipient_username:
+                    _add_participant(recipient_username)
+
                 is_self = self._is_self_sender(sender_username, peer_usernames)
                 messages.append(
                     ExternalMessage(
@@ -716,9 +950,28 @@ class EbayConnector(BaseConnector):
                             is_self=is_self,
                         ),
                         text=body,
-                        timestamp_ms=parse_iso_ms(msg.get("sentDate")),
+                        timestamp_ms=parse_iso_ms(msg.get("createdDate") or msg.get("sentDate")),
                     )
                 )
+
+            peer_names = [p.display_name for p in participants if not p.is_self]
+            title_base = ", ".join(peer_names) if peer_names else (conv_title or conv_id)
+            if conv_title and conv_title.lower() != title_base.lower() and title_base.lower() not in conv_title.lower():
+                title = f"{title_base} · {conv_title}"
+            elif ref_id and ref_id not in title_base:
+                title = f"{title_base} · #{ref_id}"
+            else:
+                title = title_base
+            topic = f"eBay {ref_type.lower()} {ref_id}".strip() if ref_id else "eBay Message"
+
+            threads.append(
+                ExternalThread(
+                    id=conv_id,
+                    title=title,
+                    topic=topic,
+                    participants=participants,
+                )
+            )
 
         messages.sort(key=lambda m: m.timestamp_ms)
         return threads, messages

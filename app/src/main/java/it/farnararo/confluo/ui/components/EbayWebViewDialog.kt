@@ -3,6 +3,7 @@ package it.farnararo.confluo.ui.components
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
+import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -35,22 +36,87 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import it.farnararo.confluo.BuildConfig
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
 import it.farnararo.confluo.ui.theme.ConfluoSurface
 import it.farnararo.confluo.ui.theme.ConfluoTextPrimary
 import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
-import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
-private const val EBAY_WEB_INBOX_URL = "https://www.ebay.it/mesg/inbox"
+private const val EBAY_WEB_INBOX_URL = "https://www.ebay.it/cnt/ViewMessage"
+
+private const val EBAY_SESSION_PROBE_JS = """
+(function() {
+  try {
+    var hasLoginForm = !!document.querySelector(
+      '#signin-form, form[action*="signin"], input[name="userid"], input[name="pass"], #userid'
+    );
+    var lowerTitle = (document.title || '').toLowerCase();
+    var isErrorOrChallenge =
+      lowerTitle.indexOf('error') !== -1 ||
+      lowerTitle.indexOf('errore') !== -1 ||
+      lowerTitle.indexOf('security measure') !== -1 ||
+      lowerTitle.indexOf('misura di sicurezza') !== -1 ||
+      !!document.querySelector('#captcha_form, iframe[src*="captcha"], iframe[src*="hcaptcha"]');
+    var username = '';
+    if (window.GH && window.GH.user) {
+      username = String(window.GH.user).trim();
+    }
+    if (!username) {
+      var ug = document.querySelector('#gh-ug, [data-testid="gh-ug"]');
+      if (ug) {
+        var text = (ug.textContent || '').trim();
+        var lower = text.toLowerCase();
+        if (text && lower.indexOf('accedi') === -1 && lower.indexOf('sign in') === -1 && lower.indexOf('registrati') === -1) {
+          var b = ug.querySelector('b, strong, span');
+          username = ((b && b.textContent) || text).replace(/^(ciao|hi|hello)\s+/i, '').replace(/[!,\s]+$/g, '').trim();
+        }
+      }
+    }
+    var srt = '';
+    var metaSrt = document.querySelector('meta[name="srt"], input[name="srt"]');
+    if (metaSrt) {
+      srt = (metaSrt.getAttribute('content') || metaSrt.getAttribute('value') || metaSrt.value || '').trim();
+    }
+    return JSON.stringify({
+      hasLoginForm: hasLoginForm,
+      isErrorOrChallenge: isErrorOrChallenge,
+      username: username,
+      srt: srt
+    });
+  } catch (e) {
+    return JSON.stringify({ hasLoginForm: false, isErrorOrChallenge: false, username: '', srt: '' });
+  }
+})();
+"""
+
+private fun cleanEbayChromeUserAgent(rawUa: String?): String =
+    rawUa.orEmpty()
+        .replace("; wv)", ")")
+        .replace("; wv;", ";")
+        .trim()
+
+private fun decodeJsJsonResult(raw: String?): JSONObject? {
+    if (raw.isNullOrBlank() || raw == "null") return null
+    val unwrapped = runCatching {
+        if (raw.startsWith("\"") && raw.endsWith("\"")) {
+            JSONObject("{\"v\":$raw}").getString("v")
+        } else {
+            raw
+        }
+    }.getOrDefault(raw)
+    return runCatching { JSONObject(unwrapped) }.getOrNull()
+}
 
 /**
  * Full-screen in-app WebView dialog for eBay login.
  *
  * When [authorizeUrl] is provided, runs the OAuth 2.0 flow and intercepts `?code=...`.
- * Otherwise loads the eBay web inbox, lets the user sign in, and captures the
- * authenticated web session cookies to forward to `@ebaybot`.
+ * Otherwise loads eBay Messages (`/cnt/ViewMessage`), lets the user sign in (including
+ * SSO / anti-bot challenges), verifies the authenticated session, and captures cookies,
+ * User-Agent, and any detected username / CSRF token to forward to `@ebaybot`.
  */
 private fun Uri.toUrlParts() = UrlParts(
     scheme = scheme,
@@ -149,6 +215,9 @@ fun EbayWebViewDialog(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             val submitted = AtomicBoolean(false)
+                            var sawSignInPage = false
+                            var redirectedToInboxAfterLogin = false
+                            var effectiveUserAgent = ""
                             val cookieManager = CookieManager.getInstance()
                             cookieManager.setAcceptCookie(true)
                             cookieManager.removeAllCookies(null)
@@ -167,20 +236,14 @@ fun EbayWebViewDialog(
                                 }
                             }
 
-                            fun maybeCaptureWebCookies(rawUrl: String?, cookieManager: CookieManager): Boolean {
-                                if (isOAuthMode || rawUrl.isNullOrBlank()) return false
-                                val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
-                                val host = (uri.host ?: "").lowercase()
-                                val path = (uri.path ?: "").lowercase()
-                                if (!uri.scheme.equals("https", ignoreCase = true) || !isEbayHost(host)) return false
-                                if (host.startsWith("signin.") || host.startsWith("auth.") || path.contains("signin")) {
-                                    return false
-                                }
-                                if (!path.contains("/mesg") && !path.contains("/mye")) return false
-
-                                val cookies = listOf(
-                                    cookieManager.getCookie("https://www.ebay.it"),
-                                    cookieManager.getCookie("https://mesg.ebay.it"),
+                            fun collectEbayCookies(baseUrl: String, rawUrl: String): String {
+                                cookieManager.flush()
+                                val host = runCatching { Uri.parse(baseUrl).host.orEmpty() }.getOrDefault("www.ebay.it")
+                                val rootDomain = host.removePrefix("www.").removePrefix("m.")
+                                return listOf(
+                                    cookieManager.getCookie(baseUrl),
+                                    cookieManager.getCookie("https://www.$rootDomain"),
+                                    cookieManager.getCookie("https://$rootDomain"),
                                     cookieManager.getCookie(rawUrl),
                                 ).filterNotNull()
                                     .flatMap { it.split(";") }
@@ -188,27 +251,109 @@ fun EbayWebViewDialog(
                                     .filter { it.contains("=") }
                                     .distinctBy { it.substringBefore("=").trim() }
                                     .joinToString("; ")
-
-                                val hasSession = cookies.contains("s=") ||
-                                    cookies.contains("nonsession=") ||
-                                    cookies.contains("ebay=")
-                                if (!hasSession || cookies.length < 20) return false
-                                if (!submitted.compareAndSet(false, true)) return true
-                                statusHint = "Sessione eBay acquisita..."
-                                val baseUrl = "${uri.scheme ?: "https"}://${uri.host ?: "www.ebay.it"}"
-                                val json = JSONObject().apply {
-                                    put("cookies", cookies)
-                                    put("base_url", baseUrl)
-                                }.toString()
-                                finishWith(json)
-                                return true
                             }
 
-                            fun handleCallbackUrl(rawUrl: String?): Boolean {
-                                if (rawUrl.isNullOrBlank()) return false
-                                if (!isOAuthMode) {
-                                    return maybeCaptureWebCookies(rawUrl, cookieManager)
+                            fun trackNavigationHints(rawUrl: String?) {
+                                if (rawUrl.isNullOrBlank()) return
+                                val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return
+                                val host = (uri.host ?: "").lowercase()
+                                val path = (uri.path ?: "").lowercase()
+                                when {
+                                    path.contains("/splashui") || path.contains("captcha") || host.contains("captcha") -> {
+                                        statusHint = "Completa la verifica di sicurezza eBay..."
+                                    }
+                                    host.startsWith("signin.") || host.startsWith("auth.") || host.startsWith("accounts.") ||
+                                        path.contains("/signin") || hostMatchesDomain(host, "google.com") ||
+                                        hostMatchesDomain(host, "apple.com") || hostMatchesDomain(host, "facebook.com") -> {
+                                        sawSignInPage = true
+                                        statusHint = "Accedi con il tuo account eBay..."
+                                    }
                                 }
+                            }
+
+                            fun maybeCaptureWebCookies(rawUrl: String?) {
+                                if (isOAuthMode || submitted.get() || rawUrl.isNullOrBlank()) return
+                                val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return
+                                val host = (uri.host ?: "").lowercase()
+                                val path = uri.path.orEmpty()
+                                if (!uri.scheme.equals("https", ignoreCase = true) || !isEbayHost(host)) return
+                                if (isEbayAuthOrErrorUrl(host, path)) {
+                                    trackNavigationHints(rawUrl)
+                                    return
+                                }
+
+                                // If the user finished signing in and landed on eBay's homepage,
+                                // gently move to Messages so we capture cookies + page metadata there.
+                                val onInboxOrAccount = isEbayInboxOrAccountPath(path)
+                                if (!onInboxOrAccount) {
+                                    if (sawSignInPage && !redirectedToInboxAfterLogin) {
+                                        redirectedToInboxAfterLogin = true
+                                        statusHint = "Apertura messaggi eBay..."
+                                        val targetHost = if (host.startsWith("m.")) "www.${host.removePrefix("m.")}" else host
+                                        wv.postDelayed({
+                                            if (!submitted.get()) {
+                                                wv.loadUrl("https://$targetHost/cnt/ViewMessage")
+                                            }
+                                        }, 1_000L)
+                                    }
+                                    return
+                                }
+
+                                val normalizedHost = if (host.startsWith("m.")) "www.${host.removePrefix("m.")}" else host
+                                val baseUrl = "https://$normalizedHost"
+                                val cookies = collectEbayCookies(baseUrl, rawUrl)
+                                val hasSessionCookies = cookies.contains("s=") ||
+                                    cookies.contains("nonsession=") ||
+                                    cookies.contains("dp1=")
+                                if (!hasSessionCookies || cookies.length < 20) return
+
+                                // Probe the loaded DOM before accepting: eBay sets guest cookies
+                                // (s, nonsession, ebay) even before sign-in, so we must confirm
+                                // we are actually authenticated and not on a login/error/captcha page.
+                                wv.evaluateJavascript(EBAY_SESSION_PROBE_JS) { rawProbe ->
+                                    if (submitted.get()) return@evaluateJavascript
+                                    val probe = decodeJsJsonResult(rawProbe) ?: return@evaluateJavascript
+                                    val hasLoginForm = probe.optBoolean("hasLoginForm", false)
+                                    val isErrorOrChallenge = probe.optBoolean("isErrorOrChallenge", false)
+                                    if (hasLoginForm || isErrorOrChallenge) {
+                                        if (hasLoginForm) {
+                                            sawSignInPage = true
+                                            statusHint = "Accedi con il tuo account eBay..."
+                                        } else {
+                                            statusHint = "Completa la verifica di sicurezza eBay..."
+                                        }
+                                        return@evaluateJavascript
+                                    }
+
+                                    val username = probe.optString("username", "").trim()
+                                    val srt = probe.optString("srt", "").trim()
+                                    val confirmedAuth = sawSignInPage || username.isNotBlank() || srt.isNotBlank()
+                                    if (!confirmedAuth) return@evaluateJavascript
+
+                                    if (!submitted.compareAndSet(false, true)) return@evaluateJavascript
+                                    statusHint = "Sessione eBay acquisita..."
+                                    if (BuildConfig.DEBUG) {
+                                        Log.d("ConfluoWizard", "eBay web session captured (user=${username.ifBlank { "unknown" }})")
+                                    }
+                                    val json = JSONObject().apply {
+                                        put("cookies", cookies)
+                                        put("base_url", baseUrl)
+                                        if (username.isNotBlank()) {
+                                            put("username", username)
+                                        }
+                                        if (srt.isNotBlank()) {
+                                            put("csrf_token", srt)
+                                        }
+                                        if (effectiveUserAgent.isNotBlank()) {
+                                            put("user_agent", effectiveUserAgent)
+                                        }
+                                    }.toString()
+                                    finishWith(json)
+                                }
+                            }
+
+                            fun handleOAuthCallbackUrl(rawUrl: String?): Boolean {
+                                if (!isOAuthMode || rawUrl.isNullOrBlank()) return false
                                 val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
                                 // e.g. about:blank: opaque URIs have no query parameters (and would throw).
                                 if (!uri.isHierarchical) return false
@@ -239,6 +384,10 @@ fun EbayWebViewDialog(
                                 settings.domStorageEnabled = true
                                 settings.javaScriptCanOpenWindowsAutomatically = true
                                 settings.setSupportMultipleWindows(false)
+                                effectiveUserAgent = cleanEbayChromeUserAgent(settings.userAgentString)
+                                if (effectiveUserAgent.isNotBlank()) {
+                                    settings.userAgentString = effectiveUserAgent
+                                }
                                 cookieManager.setAcceptThirdPartyCookies(this, true)
 
                                 webChromeClient = object : WebChromeClient() {
@@ -253,18 +402,50 @@ fun EbayWebViewDialog(
                                         request: WebResourceRequest,
                                     ): Boolean {
                                         val url = request.url.toString()
-                                        if (handleCallbackUrl(url)) return true
-                                        return !url.startsWith("http://") && !url.startsWith("https://")
+                                        if (isOAuthMode && handleOAuthCallbackUrl(url)) return true
+                                        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                                            return true
+                                        }
+                                        if (request.isForMainFrame) {
+                                            val host = request.url.host
+                                            if (!isAllowedEbayNavigationHost(host, redirectParts?.host)) {
+                                                if (BuildConfig.DEBUG) {
+                                                    Log.d("ConfluoWizard", "eBay WebView blocked navigation to $host")
+                                                }
+                                                return true
+                                            }
+                                            trackNavigationHints(url)
+                                        }
+                                        return false
                                     }
 
                                     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                                         isLoading = true
-                                        handleCallbackUrl(url)
+                                        trackNavigationHints(url)
+                                        if (isOAuthMode) {
+                                            handleOAuthCallbackUrl(url)
+                                        }
                                     }
 
                                     override fun onPageFinished(view: WebView, url: String?) {
                                         isLoading = false
-                                        handleCallbackUrl(url)
+                                        if (isOAuthMode) {
+                                            handleOAuthCallbackUrl(url)
+                                        } else {
+                                            maybeCaptureWebCookies(url)
+                                        }
+                                    }
+
+                                    override fun doUpdateVisitedHistory(
+                                        view: WebView?,
+                                        url: String?,
+                                        isReload: Boolean,
+                                    ) {
+                                        super.doUpdateVisitedHistory(view, url, isReload)
+                                        trackNavigationHints(url)
+                                        if (!isOAuthMode) {
+                                            maybeCaptureWebCookies(url)
+                                        }
                                     }
                                 }
 

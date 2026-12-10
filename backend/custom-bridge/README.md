@@ -9,7 +9,7 @@ Appservice Matrix leggero per integrare piattaforme di chat che non dispongono d
 - **`store.py`**: persistenza SQLite (`/data/bridge.db`) per mappatura `thread <-> room_id`, deduplicazione messaggi e credenziali di sessione.
 - **`connectors/base.py`**: interfaccia `BaseConnector` riusabile per aggiungere altri portali (es. Vinted, Wallapop, Immobiliare).
 - **`connectors/subito.py`**: connettore per Subito.it (basato sulle API REST di **Stream Chat** usate dalla chat web/mobile di Subito).
-- **`connectors/ebay.py`**: connettore per eBay: di default usa la **sessione web** (cookie del browser, endpoint `/mesg/...` di `www.ebay.<tld>`); in alternativa **OAuth 2.0** con la **Commerce Message API** `/commerce/message/v1` (scope `https://api.ebay.com/oauth/api_scope/commerce.message`).
+- **`connectors/ebay.py`**: connettore per eBay: di default usa la **sessione web** (cookie del browser, `/cnt/ViewMessage` su `www.ebay.<tld>`); in alternativa **OAuth 2.0** con la **Commerce Message API** `/commerce/message/v1` (scope `https://api.ebay.com/oauth/api_scope/commerce.message`).
 - **`connectors/vinted.py`**: connettore per **Vinted** (basato sugli endpoint web v2 autenticati `/api/v2/inbox` e `/api/v2/conversations/<id>`).
 
 ## Configurazione Synapse (`registration.yaml`)

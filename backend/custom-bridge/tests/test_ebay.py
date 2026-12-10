@@ -97,7 +97,10 @@ class FakeEbayTransport(httpx.AsyncBaseTransport):
                 },
             )
 
-        if path == "/commerce/message/v1/conversation/v1|2500001|0001":
+        if path in (
+            "/commerce/message/v1/conversation/v1|2500001|0001",
+            "/commerce/message/v1/conversation/v1%7C2500001%7C0001",
+        ):
             return httpx.Response(
                 200,
                 json={
@@ -268,57 +271,141 @@ def test_ebay_oauth_authorize_url_in_login_help(monkeypatch):
 
 
 class FakeEbayWebTransport(httpx.AsyncBaseTransport):
-    """Simulates eBay web inbox and messaging endpoints with session cookies."""
+    """Simulates eBay /cnt/ViewMessage and /cnt/ViewMessage/ajax/* endpoints."""
 
     def __init__(self) -> None:
         self.sent_payloads: list[dict[str, Any]] = []
+        self.sent_headers: list[dict[str, str]] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if "s=valid_cookie" not in request.headers.get("cookie", ""):
             return httpx.Response(401, json={"error": "unauthorized"})
 
         path = request.url.path
-        if path == "/mesg/inbox":
+        if path == "/cnt/ViewMessage":
             html = (
-                '<html><head><meta name="srt" value="csrf_srt_12345678"></head>'
-                '<body><script>window.__USER__={"userId":"seller_lorenzo"};</script></body></html>'
+                '<html><head><title>Messaggi | eBay</title></head>'
+                '<body><script>{"srt":"csrf_srt_12345678","userName":"seller_lorenzo"}</script></body></html>'
             )
             return httpx.Response(200, text=html, headers={"content-type": "text/html"})
 
-        if path == "/mesg/api/threads":
+        if path == "/cnt/ViewMessage/ajax/getAllConversations":
+            assert request.headers.get("content-type") == "application/json"
             return httpx.Response(
                 200,
                 json={
-                    "threads": [
-                        {
-                            "threadId": "web-thread-1",
-                            "otherPartyUsername": "buyer_anna",
-                            "itemTitle": "Fotocamera vintage",
-                            "itemId": "998877",
-                            "messages": [
+                    "userName": "seller_lorenzo",
+                    "modules": {
+                        "CONVERSATIONS_MODULE": {
+                            "conversations": [
                                 {
-                                    "messageId": "wm-1",
-                                    "messageText": "Disponibile?",
-                                    "sentDate": "2026-12-09T12:00:00Z",
-                                    "senderUsername": "buyer_anna",
+                                    "conversationId": "web-thread-1",
+                                    "conversationType": "FROM_MEMBERS",
+                                    "groupType": "CORE",
+                                    "conversationTitle": {
+                                        "textSpans": [{"text": "buyer_anna · Fotocamera vintage"}]
+                                    },
+                                    "messagePostedTime": {
+                                        "value": {"value": "2026-12-09T12:05:00.000Z"}
+                                    },
+                                    "unreadMessageCount": 1,
+                                    "action": {
+                                        "params": {
+                                            "conversation_id": "web-thread-1",
+                                            "conversation_type": "FROM_MEMBERS",
+                                            "group_type": "CORE",
+                                            "action_type": "ACT",
+                                        }
+                                    },
                                 },
                                 {
-                                    "messageId": "wm-2",
-                                    "messageText": "Si, disponibile!",
-                                    "sentDate": "2026-12-09T12:05:00Z",
-                                    "senderUsername": "seller_lorenzo",
-                                    "isSelf": True,
+                                    "conversationId": "sys-thread-2",
+                                    "conversationType": "FROM_EBAY",
+                                    "groupType": "CORE",
+                                    "conversationTitle": {
+                                        "textSpans": [{"text": "Avviso sicurezza"}]
+                                    },
+                                    "messagePostedTime": {
+                                        "value": {"value": "2026-12-09T12:10:00.000Z"}
+                                    },
+                                    "unreadMessageCount": 0,
+                                    "action": {
+                                        "params": {
+                                            "conversation_id": "sys-thread-2",
+                                            "conversation_type": "FROM_EBAY",
+                                            "group_type": "CORE",
+                                            "action_type": "ACT",
+                                        }
+                                    },
                                 },
-                            ],
+                            ]
                         }
-                    ]
+                    },
                 },
             )
 
-        if path == "/mesg/api/send":
+        if path == "/cnt/ViewMessage/ajax/conversation":
+            assert request.headers.get("content-type") == "application/json"
+            conv_id = request.url.params.get("conversation_id")
+            if conv_id == "web-thread-1":
+                return httpx.Response(
+                    200,
+                    json={
+                        "userName": "seller_lorenzo",
+                        "modules": {
+                            "MESSAGES_MODULE": {
+                                "messages": [
+                                    {
+                                        "messageId": "wm-1",
+                                        "messageText": {"textSpans": [{"text": "Disponibile?"}]},
+                                        "messagePostedTime": {
+                                            "value": {"value": "2026-12-09T12:00:00.000Z"}
+                                        },
+                                        "messageAlignment": "LEFT",
+                                        "contactName": {"textSpans": [{"text": "buyer_anna"}]},
+                                    },
+                                    {
+                                        "messageId": "wm-2",
+                                        "messageText": "Si, disponibile!",
+                                        "messagePostedTime": {
+                                            "value": {"value": "2026-12-09T12:05:00.000Z"}
+                                        },
+                                        "messageAlignment": "RIGHT",
+                                        "contactName": {"textSpans": [{"text": "seller_lorenzo"}]},
+                                    },
+                                ]
+                            }
+                        },
+                    },
+                )
+            if conv_id == "sys-thread-2":
+                return httpx.Response(
+                    200,
+                    json={
+                        "userName": "seller_lorenzo",
+                        "modules": {
+                            "SYSTEM_MESSAGES_MODULE": {
+                                "conversationId": "sys-thread-2",
+                                "messageText": "<html><body><p>Nuovo accesso rilevato.</p><p>Tutto ok.</p></body></html>",
+                            }
+                        },
+                    },
+                )
+
+        if path == "/cnt/ViewMessage/ajax/send_message":
             payload = json.loads(request.content.decode("utf-8"))
             self.sent_payloads.append(payload)
-            return httpx.Response(200, json={"messageId": "wm-out-42"})
+            self.sent_headers.append(dict(request.headers))
+            return httpx.Response(
+                200,
+                json={
+                    "moduleFragments": {
+                        "MessagesModuleFragment": {
+                            "messages": [{"messageId": "wm-out-42"}]
+                        }
+                    }
+                },
+            )
 
         return httpx.Response(404, json={"error": "not found"})
 
@@ -346,17 +433,150 @@ def test_ebay_web_cookie_login_fetch_and_send():
         assert "eBay Web Session" in status.detail
 
         threads, messages = await ebay.fetch_updates()
-        assert len(threads) == 1
+        assert len(threads) == 2
         assert threads[0].id == "web-thread-1"
         assert "buyer_anna" in threads[0].title
-        assert len(messages) == 2
+        assert threads[1].id == "sys-thread-2"
+        assert "eBay" in threads[1].title
+
+        assert len(messages) == 3
+        assert messages[0].text == "Disponibile?"
+        assert messages[0].sender.id == "buyer_anna"
         assert messages[0].sender.is_self is False
+        assert messages[1].text == "Si, disponibile!"
         assert messages[1].sender.is_self is True
+        assert "Nuovo accesso rilevato." in messages[2].text
+        assert messages[2].sender.display_name == "eBay"
 
         out_id = await ebay.send_message("web-thread-1", "Spedisco domani")
         assert out_id == "wm-out-42"
-        assert transport.sent_payloads[0]["threadId"] == "web-thread-1"
-        assert transport.sent_payloads[0]["srt"] == "csrf_srt_12345678"
+        assert transport.sent_payloads[0]["conversationId"] == "web-thread-1"
+        assert transport.sent_payloads[0]["messageText"] == "Spedisco domani"
+        assert transport.sent_payloads[0]["groupType"] == "CORE"
+        assert transport.sent_headers[0]["srt"] == "csrf_srt_12345678"
+
+    asyncio.run(_run())
+
+
+def test_ebay_official_openapi_schema_fields():
+    """Verifies parsing of the real eBay Commerce Message v1 OpenAPI response fields."""
+
+    class OfficialSchemaTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if path == "/commerce/message/v1/conversation":
+                return httpx.Response(
+                    200,
+                    json={
+                        "limit": 50,
+                        "offset": 0,
+                        "total": 1,
+                        "conversations": [
+                            {
+                                "conversationId": "v1|999|1",
+                                "conversationTitle": "Fotocamera Leica M6",
+                                "conversationType": "FROM_MEMBERS",
+                                "conversationStatus": "ACTIVE",
+                                "createdDate": "2026-12-09T10:00:00.000Z",
+                                "referenceId": "33445566",
+                                "referenceType": "LISTING",
+                                "unreadCount": 1,
+                                "latestMessage": {
+                                    "messageId": "m-2",
+                                    "messageBody": "Posso ritirare a mano?",
+                                    "createdDate": "2026-12-09T10:05:00.000Z",
+                                    "senderUsername": "buyer_giulia",
+                                    "recipientUsername": "seller_lorenzo",
+                                    "readStatus": False,
+                                },
+                            }
+                        ],
+                    },
+                )
+            if path in (
+                "/commerce/message/v1/conversation/v1|999|1",
+                "/commerce/message/v1/conversation/v1%7C999%7C1",
+            ):
+                return httpx.Response(
+                    200,
+                    json={
+                        "conversationTitle": "Fotocamera Leica M6",
+                        "conversationType": "FROM_MEMBERS",
+                        "conversationStatus": "ACTIVE",
+                        "messages": [
+                            {
+                                "messageId": "m-1",
+                                "messageBody": "Ciao, e ancora disponibile?",
+                                "createdDate": "2026-12-09T10:00:00.000Z",
+                                "senderUsername": "buyer_giulia",
+                                "recipientUsername": "seller_lorenzo",
+                                "readStatus": True,
+                            },
+                            {
+                                "messageId": "m-2",
+                                "messageBody": "Posso ritirare a mano?",
+                                "createdDate": "2026-12-09T10:05:00.000Z",
+                                "senderUsername": "buyer_giulia",
+                                "recipientUsername": "seller_lorenzo",
+                                "readStatus": False,
+                                "messageMedia": [
+                                    {
+                                        "mediaName": "foto.jpg",
+                                        "mediaType": "IMAGE",
+                                        "mediaUrl": "https://i.ebayimg.com/foto.jpg",
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                )
+            return httpx.Response(404)
+
+    async def _run():
+        http = httpx.AsyncClient(transport=OfficialSchemaTransport())
+        ebay = EbayConnector(api_base_url="https://api.ebay.com", http_client=http)
+        await ebay.configure({"access_token": "tok-1", "username": "seller_lorenzo"})
+        threads, messages = await ebay.fetch_updates()
+        assert len(threads) == 1
+        assert threads[0].id == "v1|999|1"
+        assert "buyer_giulia" in threads[0].title
+        assert "Fotocamera Leica M6" in threads[0].title
+        assert threads[0].topic == "eBay listing 33445566"
+        assert len(messages) == 2
+        assert messages[0].text == "Ciao, e ancora disponibile?"
+        assert messages[0].sender.id == "buyer_giulia"
+        assert messages[0].sender.is_self is False
+        assert "[foto.jpg](https://i.ebayimg.com/foto.jpg)" in messages[1].text
+
+    asyncio.run(_run())
+
+
+def test_ebay_web_preserves_custom_user_agent_and_detects_antibot():
+    seen_ua: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_ua.append(request.headers.get("user-agent", ""))
+        if request.url.path == "/cnt/ViewMessage":
+            return httpx.Response(403, text="Access Denied - Akamai Reference #12345")
+        return httpx.Response(404)
+
+    async def _run():
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        ebay = EbayConnector(http_client=http)
+        try:
+            await ebay.login_with_input(
+                json.dumps(
+                    {
+                        "cookies": "s=abc; nonsession=def",
+                        "base_url": "https://www.ebay.it",
+                        "user_agent": "Mozilla/5.0 CustomMobileChrome/131.0",
+                    }
+                )
+            )
+            assert False, "expected anti-bot RuntimeError"
+        except RuntimeError as exc:
+            assert "anti-bot" in str(exc).lower()
+        assert seen_ua == ["Mozilla/5.0 CustomMobileChrome/131.0"]
 
     asyncio.run(_run())
 

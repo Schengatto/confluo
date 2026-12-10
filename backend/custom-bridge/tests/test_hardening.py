@@ -364,12 +364,12 @@ def test_vinted_cookies_survive_redirects():
 def test_ebay_web_cookies_survive_redirects():
     def handler(request: httpx.Request) -> httpx.Response:
         cookie = request.headers.get("cookie", "")
-        if request.url.path == "/mesg/inbox" and "hop" not in request.url.params:
-            return httpx.Response(301, headers={"location": "https://www.ebay.it/mesg/inbox?hop=1"})
-        if request.url.path == "/mesg/inbox":
+        if request.url.path == "/cnt/ViewMessage" and "hop" not in request.url.params:
+            return httpx.Response(301, headers={"location": "https://www.ebay.it/cnt/ViewMessage?hop=1"})
+        if request.url.path == "/cnt/ViewMessage":
             if "s=valid_cookie" not in cookie:
                 return httpx.Response(302, headers={"location": "https://signin.ebay.it/ws"})
-            return httpx.Response(200, text='<meta name="srt" value="csrf_srt_12345678">')
+            return httpx.Response(200, text='<meta name="srt" content="csrf_srt_12345678">')
         if request.url.host == "signin.ebay.it":
             return httpx.Response(200, text="sign in")
         return httpx.Response(404)
