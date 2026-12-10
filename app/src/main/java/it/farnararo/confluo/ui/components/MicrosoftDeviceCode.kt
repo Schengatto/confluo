@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import it.farnararo.confluo.ui.theme.ConfluoTextPrimary
 import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
+import java.net.URI
 
 internal data class MicrosoftDeviceCode(val verificationUrl: String, val userCode: String)
 
@@ -31,7 +32,19 @@ private val DEVICE_CODE_MESSAGE = Regex("Accesso Microsoft: apri (https://\\S+) 
 internal fun parseMicrosoftDeviceCode(botMessage: String?): MicrosoftDeviceCode? {
     val lastParagraph = botMessage?.substringAfterLast("\n\n") ?: return null
     val match = DEVICE_CODE_MESSAGE.find(lastParagraph) ?: return null
-    return MicrosoftDeviceCode(verificationUrl = match.groupValues[1], userCode = match.groupValues[2])
+    val verificationUrl = match.groupValues[1]
+    if (!isMicrosoftSignInUrl(verificationUrl)) return null
+    return MicrosoftDeviceCode(verificationUrl = verificationUrl, userCode = match.groupValues[2])
+}
+
+private val MICROSOFT_SIGN_IN_DOMAINS = listOf("microsoft.com", "live.com", "microsoftonline.com")
+
+private fun isMicrosoftSignInUrl(url: String): Boolean {
+    val uri = runCatching { URI(url) }.getOrNull() ?: return false
+    val host = uri.host?.lowercase() ?: return false
+    return uri.scheme == "https" &&
+        uri.userInfo == null &&
+        MICROSOFT_SIGN_IN_DOMAINS.any { domain -> host == domain || host.endsWith(".$domain") }
 }
 
 @Composable
@@ -62,7 +75,7 @@ internal fun MicrosoftDeviceCodePanel(deviceCode: MicrosoftDeviceCode) {
             ) {
                 Text(if (copied) "Copiato" else "Copia codice")
             }
-            OutlinedButton(onClick = { uriHandler.openUri(deviceCode.verificationUrl) }) {
+            OutlinedButton(onClick = { runCatching { uriHandler.openUri(deviceCode.verificationUrl) } }) {
                 Text("Apri pagina di accesso")
             }
         }

@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -56,6 +57,7 @@ internal fun EmailLoginDialog(
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val deviceCode = remember(errorMessage) { parseMicrosoftDeviceCode(errorMessage) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = ConfluoSurface,
@@ -72,7 +74,6 @@ internal fun EmailLoginDialog(
                     color = ConfluoTextSecondary,
                     fontSize = 12.sp,
                 )
-                val deviceCode = parseMicrosoftDeviceCode(errorMessage)
                 if (deviceCode != null) {
                     MicrosoftDeviceCodePanel(deviceCode)
                 } else if (!errorMessage.isNullOrBlank()) {
@@ -99,7 +100,7 @@ internal fun EmailLoginDialog(
         confirmButton = {
             Button(
                 onClick = { onSubmit(form.toLoginCommand()) },
-                enabled = form.isValid,
+                enabled = form.isValid && deviceCode == null,
                 colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
             ) {
                 Text("Collega")

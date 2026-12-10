@@ -35,11 +35,40 @@ class MicrosoftDeviceCodeTest {
         assertNull(parseMicrosoftDeviceCode("Login Email fallito: access_denied"))
     }
 
+    private fun messageWithUrl(url: String) =
+        "Accesso Microsoft: apri $url e inserisci il codice `ABCD-1234`. Il codice scade tra 15 minuti."
+
     @Test
-    fun ignoresNonHttpsUrls() {
+    fun rejectsUntrustedOrInsecureUrls() {
+        listOf(
+            "http://evil.example",
+            "http://microsoft.com/devicelogin",
+            "https://microsoft.com@evil.example",
+            "https://evilmicrosoft.com",
+            "https://microsoft.com.evil.example/devicelogin",
+            "https://exa mple.com",
+        ).forEach { url ->
+            assertNull(url, parseMicrosoftDeviceCode(messageWithUrl(url)))
+        }
+    }
+
+    @Test
+    fun acceptsMicrosoftSignInHosts() {
+        listOf(
+            "https://login.microsoft.com/device",
+            "https://www.microsoft.com/link",
+            "https://login.live.com/oauth20_remoteconnect.srf",
+            "https://login.microsoftonline.com/common/oauth2/deviceauth",
+        ).forEach { url ->
+            assertEquals(url, parseMicrosoftDeviceCode(messageWithUrl(url))?.verificationUrl)
+        }
+    }
+
+    @Test
+    fun rejectsMessageWithoutBackticks() {
         assertNull(
             parseMicrosoftDeviceCode(
-                "Accesso Microsoft: apri http://evil.example e inserisci il codice `ABCD-1234`. Il codice scade tra 15 minuti.",
+                "Accesso Microsoft: apri https://microsoft.com/devicelogin e inserisci il codice ABCD-1234. Il codice scade tra 15 minuti.",
             ),
         )
     }
