@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 
 from .oauth_tokens import OAuthTokens
 from .settings import MICROSOFT_PERSONAL_DOMAINS, MailAccount, validated_address
@@ -14,7 +13,7 @@ PERSONAL_SMTP_HOST = "smtp-mail.outlook.com"
 BUSINESS_SMTP_HOST = "smtp.office365.com"
 
 
-def _json_address(stripped: str) -> Any:
+def _json_address(stripped: str) -> str | None:
     try:
         fields = json.loads(stripped)
     except json.JSONDecodeError:
@@ -26,7 +25,7 @@ def _json_address(stripped: str) -> Any:
     return fields.get("email")
 
 
-def _text_address(stripped: str) -> Any:
+def _text_address(stripped: str) -> str | None:
     parts = stripped.split(None, 1)
     if not parts or parts[0].lower() != MICROSOFT_PROVIDER:
         return None

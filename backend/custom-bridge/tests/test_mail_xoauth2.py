@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import imaplib
+
 import pytest
 
-from connectors.base import SessionExpiredError
+from connectors.base import ConnectorError, SessionExpiredError
 from connectors.mail.imap_mailbox import ImapMailbox
 from connectors.mail.microsoft_settings import microsoft_account, parse_microsoft_login_input
 from connectors.mail.oauth_tokens import OAuthTokens
@@ -57,6 +59,35 @@ def test_imap_xoauth2_rejection_is_session_expired(imap_recorder):
     RecordingImap.login_error = True
     with pytest.raises(SessionExpiredError):
         ImapMailbox(contoso_account()).login()
+
+
+def test_smtp_xoauth2_rejection_is_session_expired(smtp_recorder):
+    RecordingSmtp.auth_error = True
+    with pytest.raises(SessionExpiredError):
+        SmtpSender(contoso_account()).verify_login()
+    assert RecordingSmtp.instances[0].calls[-1] == ("quit",)
+
+
+def test_smtp_xoauth2_non_ascii_address_is_connector_error(smtp_recorder, monkeypatch):
+    def ascii_encoding_auth(self, mechanism, authobject, initial_response_ok=True):
+        authobject().encode("ascii")
+
+    monkeypatch.setattr(RecordingSmtp, "auth", ascii_encoding_auth)
+    account = microsoft_account("mariò@contoso.com", TOKENS)
+    with pytest.raises(ConnectorError, match="Indirizzo non supportato") as error:
+        SmtpSender(account).verify_login()
+    assert not isinstance(error.value, SessionExpiredError)
+    assert RecordingSmtp.instances[0].calls[-1] == ("quit",)
+
+
+def test_imap_xoauth2_transient_rejection_is_connector_error(imap_recorder, monkeypatch):
+    def unavailable(self, mechanism, authobject):
+        raise imaplib.IMAP4.error("[UNAVAILABLE] try later")
+
+    monkeypatch.setattr(RecordingImap, "authenticate", unavailable)
+    with pytest.raises(ConnectorError) as error:
+        ImapMailbox(contoso_account()).login()
+    assert not isinstance(error.value, SessionExpiredError)
 
 
 def test_password_account_still_uses_login(imap_recorder, smtp_recorder):
