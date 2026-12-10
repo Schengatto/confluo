@@ -298,3 +298,57 @@ def test_vinted_parse_entity_wrapped_messages(vinted_env):
     assert action.text == "[Offerta accettata] Paga entro 24h"
 
     store.close()
+
+
+def test_vinted_auto_refreshes_expired_access_token_on_401(tmp_path):
+    class RefreshingVintedTransport(httpx.AsyncBaseTransport):
+        def __init__(self) -> None:
+            self.refresh_calls = 0
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            cookie_hdr = request.headers.get("cookie", "")
+            if request.url.path == "/web/api/auth/refresh":
+                self.refresh_calls += 1
+                return httpx.Response(
+                    200,
+                    headers=[
+                        ("set-cookie", "access_token_web=new.jwt.tok; Path=/; Domain=.vinted.it"),
+                        ("set-cookie", "refresh_token_web=ref2; Path=/; Domain=.vinted.it"),
+                    ],
+                )
+            if request.url.path == "/api/v2/inbox":
+                if "access_token_web=new.jwt.tok" not in cookie_hdr:
+                    return httpx.Response(401, json={"code": 100})
+                return httpx.Response(200, json={"conversations": []})
+            return httpx.Response(404)
+
+    async def _run():
+        store = BridgeStore(tmp_path / "bridge.db")
+        matrix_http = httpx.AsyncClient(transport=FakeMatrixTransport())
+        matrix = MatrixAppserviceClient(
+            "http://synapse:8008", "as-secret", "example.com", http_client=matrix_http
+        )
+        transport = RefreshingVintedTransport()
+        vinted = VintedConnector(
+            base_url="https://www.vinted.it",
+            http_client=httpx.AsyncClient(transport=transport),
+        )
+        await vinted.configure(
+            {"cookies": "access_token_web=old.jwt.tok; refresh_token_web=ref1", "user_id": "777"}
+        )
+        bridge = AppserviceBridge(
+            matrix=matrix,
+            store=store,
+            connectors=[vinted],
+            allowed_users={"@alice:example.com"},
+            hs_token="hs-secret",
+            domain="example.com",
+        )
+        await bridge.sync_connector(vinted)
+        assert transport.refresh_calls == 1
+        saved = store.get_session("vinted")
+        assert "access_token_web=new.jwt.tok" in saved["cookies"]
+        assert "refresh_token_web=ref2" in saved["cookies"]
+        store.close()
+
+    asyncio.run(_run())

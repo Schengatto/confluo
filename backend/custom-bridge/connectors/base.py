@@ -176,6 +176,10 @@ class BaseConnector(ABC):
         """
         return None
 
+    def consume_updated_session(self) -> dict[str, Any] | None:
+        """Return updated session data to persist if the connector refreshed credentials."""
+        return None
+
     async def close(self) -> None:
         """Release any underlying HTTP/WebSocket resources."""
         return None

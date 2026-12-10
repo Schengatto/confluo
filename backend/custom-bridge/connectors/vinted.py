@@ -146,6 +146,7 @@ class VintedConnector(BaseConnector):
         # Marcatore "ultimo aggiornamento" per conversazione: evita di riscaricare
         # le conversazioni che non sono cambiate dal poll precedente.
         self._conv_markers: dict[str, str] = {}
+        self._session_dirty: bool = False
         self.cookies: str = _normalize_cookies(os.getenv("VINTED_COOKIES", ""))
         self.csrf_token: str = os.getenv("VINTED_CSRF_TOKEN", "").strip()
         self.user_id: str = os.getenv("VINTED_USER_ID", "").strip()
@@ -164,6 +165,61 @@ class VintedConnector(BaseConnector):
 
     def invalidate_thread(self, thread_id: str) -> None:
         self._conv_markers.pop(thread_id, None)
+
+    def consume_updated_session(self) -> dict[str, Any] | None:
+        if not self._session_dirty:
+            return None
+        self._session_dirty = False
+        return self._current_session_dict()
+
+    def _export_cookies_from_jar(self) -> str:
+        merged: dict[str, str] = {}
+        for part in self.cookies.split(";"):
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            key = k.strip()
+            if key:
+                merged[key] = v.strip()
+        for cookie in self._client.cookies.jar:
+            if cookie.name:
+                merged[cookie.name] = cookie.value or ""
+        return "; ".join(f"{k}={v}" for k, v in merged.items())
+
+    async def _try_refresh_session(self) -> bool:
+        """Prova a rinnovare `access_token_web` usando `refresh_token_web` nel cookie jar."""
+        if not _extract_cookie_value(self.cookies, "refresh_token_web"):
+            return False
+        old_access = _extract_cookie_value(self.cookies, "access_token_web")
+        refreshed = False
+        try:
+            resp = await self._client.post(
+                f"{self.base_url}/web/api/auth/refresh",
+                headers=self._headers(include_csrf=True),
+            )
+            if resp.status_code in (200, 204):
+                updated = self._export_cookies_from_jar()
+                new_access = _extract_cookie_value(updated, "access_token_web")
+                if new_access and new_access != old_access:
+                    self.cookies = updated
+                    self._session_dirty = True
+                    refreshed = True
+        except Exception:
+            pass
+        if not refreshed:
+            try:
+                await self._refresh_csrf_token()
+                updated = self._export_cookies_from_jar()
+                new_access = _extract_cookie_value(updated, "access_token_web")
+                if new_access and new_access != old_access:
+                    self.cookies = updated
+                    self._session_dirty = True
+                    refreshed = True
+            except Exception:
+                pass
+        if refreshed and not self.user_id:
+            self.user_id = _decode_jwt_sub(_extract_cookie_value(self.cookies, "access_token_web"))
+        return refreshed
 
     async def close(self) -> None:
         if self._owns_client:
@@ -337,6 +393,12 @@ class VintedConnector(BaseConnector):
             params={"page": 1, "per_page": 20},
             headers=self._headers(),
         )
+        if resp.status_code == 401 and await self._try_refresh_session():
+            resp = await self._client.get(
+                f"{self.base_url}/api/v2/inbox",
+                params={"page": 1, "per_page": 20},
+                headers=self._headers(),
+            )
         self._raise_for_poll_error(resp, "inbox")
         inbox_data = resp.json()
 
@@ -543,6 +605,14 @@ class VintedConnector(BaseConnector):
             headers=headers,
             json=payload,
         )
+        if resp.status_code == 401 and await self._try_refresh_session():
+            headers = self._headers(include_csrf=True, is_json=True)
+            headers["Referer"] = f"{self.base_url}/inbox/{thread_id}"
+            resp = await self._client.post(
+                url,
+                headers=headers,
+                json=payload,
+            )
         if resp.status_code == 403 and not _is_antibot_response(resp):
             await self._refresh_csrf_token()
             headers = self._headers(include_csrf=True, is_json=True)

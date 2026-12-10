@@ -278,6 +278,9 @@ class AppserviceBridge:
                 # messaggio appena inviato prima che sia segnato come già visto.
                 async with self._connector_lock(connector):
                     ext_msg_id = await connector.send_message(thread_id, body)
+                    updated_session = connector.consume_updated_session()
+                    if updated_session is not None:
+                        self.store.save_session(connector.name, updated_session)
                     if ext_msg_id:
                         self.store.mark_message_seen(connector.name, ext_msg_id)
             except Exception as exc:
@@ -674,6 +677,9 @@ class AppserviceBridge:
         threads, messages = await connector.fetch_updates()
         if self._session_generation.get(connector.name, 0) != gen:
             return 0
+        updated_session = connector.consume_updated_session()
+        if updated_session is not None:
+            self.store.save_session(connector.name, updated_session)
         thread_map: dict[str, ExternalThread] = {t.id: t for t in threads}
         for thread in threads:
             if self._session_generation.get(connector.name, 0) != gen:
