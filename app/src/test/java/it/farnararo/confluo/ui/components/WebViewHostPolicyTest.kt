@@ -48,4 +48,10 @@ class WebViewHostPolicyTest {
         assertTrue(isAcceptedOAuthCallback(parts("https", "auth2.ebay.com", "/oauth2/ThirdPartyAuthSucessFailure.html"), null, null))
         assertFalse(isAcceptedOAuthCallback(parts("http", "auth2.ebay.com", "/x"), null, null))
     }
+
+    @Test
+    fun subitoAllowsDataDomeChallengePage() {
+        assertTrue(isAllowedSubitoNavigationHost("geo.captcha-delivery.com"))
+        assertFalse(isAllowedSubitoNavigationHost("captcha-delivery.com.evil.example"))
+    }
 }

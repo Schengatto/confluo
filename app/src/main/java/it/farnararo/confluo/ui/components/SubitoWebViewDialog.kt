@@ -49,6 +49,16 @@ import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val SUBITO_ENTRY_URL = "https://www.subito.it/"
+
+/**
+ * Subito usa DataDome: una navigazione automatica troppo rapida o ripetuta viene presa per un bot e
+ * blocca l'account. Pause di qualche secondo, con un po' di variazione, e al massimo due tentativi.
+ */
+private const val HOME_NAV_DELAY_MS = 3_500L
+private const val CHAT_NAV_DELAY_MS = 3_000L
+private const val MAX_AUTO_NAV = 2
+
+private fun humanDelayMs(base: Long): Long = base + kotlin.random.Random.nextLong(0L, 1_500L)
 private const val SUBITO_CHAT_URL = "https://areariservata.subito.it/chat"
 
 private val SUBITO_CAPTURE_JS = """
@@ -205,6 +215,10 @@ fun SubitoWebViewDialog(
                             var homeAutoNavCount = 0
                             var chatRedirectCount = 0
                             var pendingAutoNav: Runnable? = null
+                            // onPageFinished e doUpdateVisitedHistory arrivano entrambi per la stessa pagina:
+                            // la navigazione automatica parte una volta sola per URL.
+                            var lastAutoNavUrl: String? = null
+                            var challengeSeen = false
                             val cookieManager = CookieManager.getInstance()
                             cookieManager.setAcceptCookie(true)
                             cookieManager.removeAllCookies(null)
@@ -305,6 +319,17 @@ fun SubitoWebViewDialog(
                                     !isChatPage &&
                                     !isAuthOrLoginPage
 
+                                // DataDome (anti-bot di Subito): niente navigazione automatica finché l'utente
+                                // non ha completato la verifica, altrimenti il blocco si aggrava.
+                                if (lowerUrl.contains("captcha-delivery.com") || lowerUrl.contains("datadome")) {
+                                    challengeSeen = true
+                                    pendingAutoNav?.let { view.removeCallbacks(it) }
+                                    pendingAutoNav = null
+                                    statusHint = "Completa la verifica di Subito.it, poi continua tu"
+                                    return
+                                }
+                                val autoNavAllowed = !challengeSeen && lowerUrl != lastAutoNavUrl
+
                                 when {
                                     isChatPage -> {
                                         statusHint = "Lettura sessione chat Subito.it..."
@@ -313,17 +338,20 @@ fun SubitoWebViewDialog(
                                         sawLoginPage = true
                                         statusHint = "Accedi al tuo account Subito.it"
                                     }
-                                    isSubitoLandingAfterLogin && !submitted.get() && chatRedirectCount < 3 -> {
+                                    isSubitoLandingAfterLogin && !submitted.get() && chatRedirectCount < MAX_AUTO_NAV &&
+                                        autoNavAllowed -> {
                                         chatRedirectCount += 1
+                                        lastAutoNavUrl = lowerUrl
                                         statusHint = "Apertura chat Subito.it..."
-                                        scheduleAutoNav(500L) {
+                                        scheduleAutoNav(humanDelayMs(CHAT_NAV_DELAY_MS)) {
                                             view.loadUrl(SUBITO_CHAT_URL)
                                         }
                                     }
-                                    isHomePage && !submitted.get() && homeAutoNavCount < 3 -> {
+                                    isHomePage && !submitted.get() && homeAutoNavCount < MAX_AUTO_NAV && autoNavAllowed -> {
                                         homeAutoNavCount += 1
+                                        lastAutoNavUrl = lowerUrl
                                         statusHint = "Apertura accesso Subito.it..."
-                                        scheduleAutoNav(1000L) {
+                                        scheduleAutoNav(humanDelayMs(HOME_NAV_DELAY_MS)) {
                                             view.evaluateJavascript(
                                                 """
                                                 (function() {
