@@ -40,7 +40,14 @@ public sealed class DpapiCredentialStore : ICredentialStore
         {
             var encrypted = await File.ReadAllBytesAsync(_filePath, cancellationToken);
             var decrypted = ProtectedData.Unprotect(encrypted, Entropy, DataProtectionScope.CurrentUser);
-            return JsonSerializer.Deserialize<SessionCredentials>(decrypted, JsonOptions);
+            try
+            {
+                return JsonSerializer.Deserialize<SessionCredentials>(decrypted, JsonOptions);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(decrypted);
+            }
         }
         catch
         {
@@ -57,8 +64,19 @@ public sealed class DpapiCredentialStore : ICredentialStore
         }
 
         var plainBytes = JsonSerializer.SerializeToUtf8Bytes(credentials, JsonOptions);
-        var encrypted = ProtectedData.Protect(plainBytes, Entropy, DataProtectionScope.CurrentUser);
-        await File.WriteAllBytesAsync(_filePath, encrypted, cancellationToken);
+        byte[] encrypted;
+        try
+        {
+            encrypted = ProtectedData.Protect(plainBytes, Entropy, DataProtectionScope.CurrentUser);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plainBytes);
+        }
+
+        var tempPath = $"{_filePath}.{Guid.NewGuid():N}.tmp";
+        await File.WriteAllBytesAsync(tempPath, encrypted, cancellationToken);
+        File.Move(tempPath, _filePath, overwrite: true);
     }
 
     public Task ClearAsync(CancellationToken cancellationToken = default)

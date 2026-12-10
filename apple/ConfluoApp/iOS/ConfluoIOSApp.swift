@@ -133,8 +133,12 @@ private struct ConfluoIOSRootView: View {
     }
 
     private var iPadSplitLayout: some View {
-        NavigationSplitView {
-            List(selection: $selectedTab) {
+        let sidebarSelection = Binding<IOSMainTab?>(
+            get: { selectedTab },
+            set: { if let newValue = $0 { selectedTab = newValue } }
+        )
+        return NavigationSplitView {
+            List(selection: sidebarSelection) {
                 Label("Inbox", systemImage: "tray.full.fill")
                     .badge(store.totalUnreadCount)
                     .tag(IOSMainTab.inbox)

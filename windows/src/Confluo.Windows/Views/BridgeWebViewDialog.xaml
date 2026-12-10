@@ -6,6 +6,10 @@
     DefaultButton="Close"
     RequestedTheme="Dark">
 
+    <ContentDialog.Resources>
+        <x:Double x:Key="ContentDialogMaxWidth">780</x:Double>
+    </ContentDialog.Resources>
+
     <Grid Width="720" Height="560" RowSpacing="8">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />

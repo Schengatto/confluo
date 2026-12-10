@@ -431,14 +431,16 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
 
                 var result = await _matrixClient.SyncAsync(_nextBatchToken, 25000, ct);
                 backoffMs = 1500;
-                ApplySyncResult(result);
+                RunOnUi(() =>
+                {
+                    ApplySyncResult(result);
+                    SyncStatus = SyncStatus.Running;
+                });
 
                 if (_matrixClient.CurrentSession is { } session && !string.IsNullOrEmpty(result.NextBatch))
                 {
                     await _credentialStore.SaveAsync(session with { SyncToken = result.NextBatch }, ct);
                 }
-
-                RunOnUi(() => SyncStatus = SyncStatus.Running);
             }
             catch (OperationCanceledException)
             {

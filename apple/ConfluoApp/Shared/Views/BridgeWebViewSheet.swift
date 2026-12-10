@@ -63,7 +63,9 @@ public struct BridgeWebViewSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+        #if os(macOS)
         .frame(minWidth: 460, minHeight: 620)
+        #endif
     }
 }
 
@@ -107,13 +109,16 @@ private struct PolicyEnforcedWebView: UIViewRepresentable {
                 return
             }
             if navigationAction.targetFrame?.isMainFrame == false {
-                decisionHandler(.allow)
+                let scheme = url.scheme?.lowercased()
+                let isSafeSubframe = scheme == "https" || url.absoluteString.lowercased() == "about:blank"
+                decisionHandler(isSafeSubframe ? .allow : .cancel)
                 return
             }
             if WebViewHostPolicy.isAllowedNavigation(url: url, for: parent.network) {
                 parent.currentHost = url.host ?? ""
                 decisionHandler(.allow)
             } else {
+                parent.isLoading = false
                 parent.blockedHostMessage = "Navigazione bloccata verso host non autorizzato: \(url.host ?? url.absoluteString)"
                 decisionHandler(.cancel)
             }
@@ -129,6 +134,10 @@ private struct PolicyEnforcedWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            parent.isLoading = false
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             parent.isLoading = false
         }
     }
@@ -173,13 +182,16 @@ private struct PolicyEnforcedWebView: NSViewRepresentable {
                 return
             }
             if navigationAction.targetFrame?.isMainFrame == false {
-                decisionHandler(.allow)
+                let scheme = url.scheme?.lowercased()
+                let isSafeSubframe = scheme == "https" || url.absoluteString.lowercased() == "about:blank"
+                decisionHandler(isSafeSubframe ? .allow : .cancel)
                 return
             }
             if WebViewHostPolicy.isAllowedNavigation(url: url, for: parent.network) {
                 parent.currentHost = url.host ?? ""
                 decisionHandler(.allow)
             } else {
+                parent.isLoading = false
                 parent.blockedHostMessage = "Navigazione bloccata verso host non autorizzato: \(url.host ?? url.absoluteString)"
                 decisionHandler(.cancel)
             }
@@ -195,6 +207,10 @@ private struct PolicyEnforcedWebView: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            parent.isLoading = false
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             parent.isLoading = false
         }
     }

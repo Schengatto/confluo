@@ -46,8 +46,7 @@ public sealed class MatrixHttpClient : IMatrixClient
             throw new ArgumentException("Homeserver URL cannot be empty.", nameof(input));
         }
 
-        if (!trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-            !trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        if (!trimmed.Contains("://", StringComparison.Ordinal))
         {
             trimmed = $"https://{trimmed}";
         }

@@ -497,8 +497,10 @@ public actor MatrixHTTPClient: MatrixSessionProtocol {
         height: Int = 96
     ) -> URL? {
         guard let (server, mediaId) = parseMXC(mxcUrl) else { return nil }
+        let encodedServer = server.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? server
+        let encodedMediaId = mediaId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? mediaId
         var components = URLComponents(
-            string: "\(homeserverURL.absoluteString)/_matrix/media/v3/thumbnail/\(server)/\(mediaId)"
+            string: "\(homeserverURL.absoluteString)/_matrix/media/v3/thumbnail/\(encodedServer)/\(encodedMediaId)"
         )
         components?.queryItems = [
             URLQueryItem(name: "width", value: String(width)),

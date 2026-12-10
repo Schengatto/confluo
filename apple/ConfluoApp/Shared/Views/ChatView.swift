@@ -381,26 +381,45 @@ public struct ChatView: View {
     }
 
     private func handleImportedURL(_ url: URL) {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessed { url.stopAccessingSecurityScopedResource() }
-        }
-        guard let data = try? Data(contentsOf: url) else { return }
-        let filename = url.lastPathComponent
-        let type = UTType(filenameExtension: url.pathExtension)
-        let mimeType = type?.preferredMIMEType ?? "application/octet-stream"
-        let kind: MessageKind
-        if type?.conforms(to: .image) == true {
-            kind = .image
-        } else if type?.conforms(to: .audio) == true {
-            kind = .audio
-        } else if type?.conforms(to: .movie) == true {
-            kind = .video
-        } else {
-            kind = .file
-        }
+        let roomId = room.id
+        let maxAttachmentBytes = 25 * 1024 * 1024
         Task {
-            await store.sendAttachment(data: data, filename: filename, mimeType: mimeType, kind: kind, in: room.id)
+            let result: Result<(Data, String, String, MessageKind), Error> = await Task.detached(priority: .userInitiated) {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer {
+                    if accessed { url.stopAccessingSecurityScopedResource() }
+                }
+                let resourceValues = try url.resourceValues(forKeys: [.fileSizeKey])
+                if let fileSize = resourceValues.fileSize, fileSize > maxAttachmentBytes {
+                    throw NSError(
+                        domain: "ConfluoAttachment",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "Allegato troppo grande (limite 25 MB)."]
+                    )
+                }
+                let data = try Data(contentsOf: url)
+                let filename = url.lastPathComponent
+                let type = UTType(filenameExtension: url.pathExtension)
+                let mimeType = type?.preferredMIMEType ?? "application/octet-stream"
+                let kind: MessageKind
+                if type?.conforms(to: .image) == true {
+                    kind = .image
+                } else if type?.conforms(to: .audio) == true {
+                    kind = .audio
+                } else if type?.conforms(to: .movie) == true {
+                    kind = .video
+                } else {
+                    kind = .file
+                }
+                return (data, filename, mimeType, kind)
+            }.result
+
+            switch result {
+            case .success(let (data, filename, mimeType, kind)):
+                await store.sendAttachment(data: data, filename: filename, mimeType: mimeType, kind: kind, in: roomId)
+            case .failure(let error):
+                store.errorMessage = "Impossibile leggere l'allegato: \(error.localizedDescription)"
+            }
         }
     }
 }

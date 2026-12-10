@@ -42,10 +42,12 @@ final class WebViewHostPolicyTests: XCTestCase {
 
     func testUnifiedAllowedNavigationURL() throws {
         let validSubito = try XCTUnwrap(URL(string: "https://areariservata.subito.it/login"))
+        let cleartextHttp = try XCTUnwrap(URL(string: "http://areariservata.subito.it/login"))
         let invalidScheme = try XCTUnwrap(URL(string: "javascript:alert(1)"))
         let foreignHost = try XCTUnwrap(URL(string: "https://attacker.example.com/login"))
 
         XCTAssertTrue(WebViewHostPolicy.isAllowedNavigation(url: validSubito, for: .subito))
+        XCTAssertFalse(WebViewHostPolicy.isAllowedNavigation(url: cleartextHttp, for: .subito))
         XCTAssertFalse(WebViewHostPolicy.isAllowedNavigation(url: invalidScheme, for: .subito))
         XCTAssertFalse(WebViewHostPolicy.isAllowedNavigation(url: foreignHost, for: .subito))
         XCTAssertFalse(WebViewHostPolicy.isAllowedNavigation(url: validSubito, for: .whatsapp))

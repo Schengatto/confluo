@@ -24,6 +24,19 @@ public sealed partial class BridgeWebViewDialog : ContentDialog
         Title = $"Accesso {network.GetInfo().DisplayName}";
         CurrentHostText.Text = startUrl;
         Loaded += BridgeWebViewDialog_Loaded;
+        Unloaded += BridgeWebViewDialog_Unloaded;
+    }
+
+    private void BridgeWebViewDialog_Unloaded(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            BridgeWebView.CoreWebView2?.CookieManager?.DeleteAllCookies();
+        }
+        catch
+        {
+            // Ignore cleanup errors during teardown.
+        }
     }
 
     private async void BridgeWebViewDialog_Loaded(object sender, RoutedEventArgs e)
@@ -34,8 +47,10 @@ public sealed partial class BridgeWebViewDialog : ContentDialog
             var core = BridgeWebView.CoreWebView2;
             core.NavigationStarting += Core_NavigationStarting;
             core.NavigationCompleted += Core_NavigationCompleted;
+            core.NewWindowRequested += Core_NewWindowRequested;
 
             if (Uri.TryCreate(_startUrl, UriKind.Absolute, out var initialUri) &&
+                string.Equals(initialUri.Scheme, "https", StringComparison.OrdinalIgnoreCase) &&
                 WebViewHostPolicy.IsAllowedNavigationHost(_network, initialUri.Host))
             {
                 BridgeWebView.Source = initialUri;
@@ -57,16 +72,36 @@ public sealed partial class BridgeWebViewDialog : ContentDialog
         }
     }
 
+    private void Core_NewWindowRequested(CoreWebView2 sender, CoreWebView2NewWindowRequestedEventArgs args)
+    {
+        args.Handled = true;
+        if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri) &&
+            string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) &&
+            WebViewHostPolicy.IsAllowedNavigationHost(_network, uri.Host))
+        {
+            sender.Navigate(uri.AbsoluteUri);
+        }
+        else
+        {
+            PolicyInfoBar.Message = $"Popup bloccato verso host non autorizzato: {args.Uri}";
+            PolicyInfoBar.IsOpen = true;
+        }
+    }
+
     private void Core_NavigationStarting(CoreWebView2 sender, CoreWebView2NavigationStartingEventArgs args)
     {
+        if (string.Equals(args.Uri, "about:blank", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
         if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri))
         {
             args.Cancel = true;
             return;
         }
 
-        if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(uri.Scheme, "about", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
         {
             args.Cancel = true;
             PolicyInfoBar.Message = $"Schema non consentito: {uri.Scheme}";
@@ -74,8 +109,7 @@ public sealed partial class BridgeWebViewDialog : ContentDialog
             return;
         }
 
-        if (string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) &&
-            !WebViewHostPolicy.IsAllowedNavigationHost(_network, uri.Host))
+        if (!WebViewHostPolicy.IsAllowedNavigationHost(_network, uri.Host))
         {
             args.Cancel = true;
             PolicyInfoBar.Message = $"Host non autorizzato per {_network.GetInfo().DisplayName}: {uri.Host}";

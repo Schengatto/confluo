@@ -156,7 +156,7 @@ public enum WebViewHostPolicy {
 
     /// Unified main-frame allow check for a given marketplace `BridgeNetwork`.
     public static func isAllowedNavigation(url: URL, for network: BridgeNetwork, oauthRedirectHost: String? = nil) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" else {
             return false
         }
         let host = url.host
