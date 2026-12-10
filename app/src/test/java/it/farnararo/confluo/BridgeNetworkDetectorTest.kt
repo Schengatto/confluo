@@ -100,6 +100,42 @@ class BridgeNetworkDetectorTest {
     }
 
     @Test
+    fun detectsEmailFromBotAndGhostIds() {
+        assertEquals(
+            BridgeNetwork.EMAIL,
+            BridgeNetworkDetector.detectNetwork(
+                "Fattura marzo", null, null,
+                listOf("@alice:example.org", "@email_mario.rossi_gmail.com:example.org"),
+            ),
+        )
+        assertEquals(
+            BridgeNetwork.EMAIL,
+            BridgeNetworkDetector.detectNetwork(
+                null, null, null,
+                listOf("@alice:example.org", "@emailbot:example.org"),
+            ),
+        )
+        assertTrue(
+            BridgeNetworkDetector.isBridgeBotUserId("@emailbot:example.org", "example.org"),
+        )
+        assertEquals(
+            BridgeNetwork.EMAIL,
+            BridgeNetworkDetector.detectBridgeGhostNetwork("@email_anna_example.com:example.org", "example.org"),
+        )
+    }
+
+    @Test
+    fun doesNotDetectEmailFromTopicMentioningEmail() {
+        val network = BridgeNetworkDetector.detectNetwork(
+            displayName = "Progetto",
+            topic = "Mandami una email con il preventivo",
+            canonicalAlias = null,
+            memberUserIds = listOf("@alice:example.org", "@bob:example.org"),
+        )
+        assertEquals(BridgeNetwork.MATRIX, network)
+    }
+
+    @Test
     fun fallsBackToMatrixForNativeRooms() {
         val network = BridgeNetworkDetector.detectNetwork(
             displayName = "Casa",

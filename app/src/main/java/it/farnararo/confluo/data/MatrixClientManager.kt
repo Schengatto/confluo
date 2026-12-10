@@ -1696,6 +1696,7 @@ class MatrixClientManager(
         BridgeNetwork.EBAY,
         BridgeNetwork.AIRBNB,
         BridgeNetwork.WALLAPOP,
+        BridgeNetwork.EMAIL,
         BridgeNetwork.MUSE,
     )
 

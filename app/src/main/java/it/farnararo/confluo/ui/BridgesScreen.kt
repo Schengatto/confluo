@@ -83,6 +83,8 @@ import it.farnararo.confluo.ui.components.BridgeCookieWebViewDialog
 import it.farnararo.confluo.ui.components.BridgeCookieWebViewMode
 import it.farnararo.confluo.ui.components.AirbnbWebViewDialog
 import it.farnararo.confluo.ui.components.EbayWebViewDialog
+import it.farnararo.confluo.ui.components.EmailLoginDialog
+import it.farnararo.confluo.ui.components.EmailLoginFormState
 import it.farnararo.confluo.ui.components.SubitoWebViewDialog
 import it.farnararo.confluo.ui.components.VintedWebViewDialog
 import it.farnararo.confluo.ui.components.WallapopWebViewDialog
@@ -630,6 +632,19 @@ private fun BridgeWizardDialog(
         BridgeNetwork.SIGNAL,
         BridgeNetwork.GOOGLE_MESSAGES,
     )
+    val emailLoginForm = remember(network) { EmailLoginFormState() }
+
+    if (network == BridgeNetwork.EMAIL &&
+        (state.step == WizardStep.CHOOSING_METHOD || state.step == WizardStep.BOT_PROMPT)
+    ) {
+        EmailLoginDialog(
+            form = emailLoginForm,
+            errorMessage = state.botMessage.takeIf { state.step == WizardStep.BOT_PROMPT },
+            onSubmit = onSendCommand,
+            onDismiss = onDismiss,
+        )
+        return
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,

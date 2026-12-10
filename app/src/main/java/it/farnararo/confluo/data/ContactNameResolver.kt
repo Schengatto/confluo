@@ -197,6 +197,7 @@ class ContactNameResolver(
             "vinted",
             "airbnb",
             "wallapop",
+            "email",
             "google_messages",
         )
         private val FALLBACK_ROOM_NAMES = setOf("empty room", "sconosciuto", "unknown", "~", ".")

@@ -1522,6 +1522,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         BridgeNetwork.EBAY -> "!ebay"
         BridgeNetwork.AIRBNB -> "!airbnb"
         BridgeNetwork.WALLAPOP -> "!wallapop"
+        BridgeNetwork.EMAIL -> "!email"
         else -> null
     }
 

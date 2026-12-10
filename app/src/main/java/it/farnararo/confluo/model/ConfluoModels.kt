@@ -214,6 +214,14 @@ enum class BridgeNetwork(
         botLocalpartPrefixes = listOf("wallapopbot"),
         userIdMarkers = listOf("@wallapop_", "wallapopbot", "wallapop"),
     ),
+    EMAIL(
+        displayName = "Email",
+        shortLabel = "@",
+        badgeColor = Color(0xFF1A73E8),
+        category = BridgeCategory.MESSAGING,
+        botLocalpartPrefixes = listOf("emailbot"),
+        userIdMarkers = listOf("@email_", "emailbot"),
+    ),
     CLAUDE(
         displayName = "Claude Duet",
         shortLabel = "CL",

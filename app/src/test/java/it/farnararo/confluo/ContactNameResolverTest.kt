@@ -134,6 +134,18 @@ class ContactNameResolverTest {
     }
 
     @Test
+    fun hidesEmailGhostIdsInChatNames() {
+        assertEquals(
+            "Utente",
+            ContactNameResolver.sanitizeMatrixDisplayName("@email_12345:example.org", isRoom = false),
+        )
+        assertEquals(
+            "mario.rossi_gmail.com",
+            ContactNameResolver.sanitizeMatrixDisplayName("@email_mario.rossi_gmail.com:example.org", isRoom = false),
+        )
+    }
+
+    @Test
     fun detectsOwnBridgeGhostAcrossDmRooms() {
         val own = "@whatsapp_lid-108293355778217:matrix.farnararo.it"
         val barbara = "@whatsapp_lid-55602730500349:matrix.farnararo.it"
