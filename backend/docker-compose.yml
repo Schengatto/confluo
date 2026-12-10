@@ -196,7 +196,7 @@ services:
       - ./data/ai-bot:/data
 
   # --- Optional Custom Chat Bridges (enable via --profile subito or --profile custom) ---
-  # Matrix Application Service per portali senza bridge Mautrix (Subito.it, Vinted, eBay).
+  # Matrix Application Service per portali senza bridge Mautrix (Subito.it, Vinted, eBay) e per le caselle email (IMAP/SMTP).
   # Richiede ./data/bridges/custom/registration.yaml, copiato in
   # ./data/synapse/appservices/custom-bridge-registration.yaml e registrato in homeserver.yaml
   # come /data/appservices/custom-bridge-registration.yaml.
@@ -257,6 +257,9 @@ services:
       AIRBNB_USER_ID: ${AIRBNB_USER_ID:-}
       AIRBNB_USERNAME: ${AIRBNB_USERNAME:-}
       AIRBNB_USER_AGENT: ${AIRBNB_USER_AGENT:-}
+      EMAIL_FILTER_BULK: ${EMAIL_FILTER_BULK:-true}
+      EMAIL_LOOKBACK_DAYS: ${EMAIL_LOOKBACK_DAYS:-7}
+      EMAIL_MAX_MESSAGES_PER_POLL: ${EMAIL_MAX_MESSAGES_PER_POLL:-50}
     volumes:
       - ./data/bridges/custom:/data
     healthcheck:

@@ -31,5 +31,8 @@ namespaces:
       regex: "@airbnbbot:.*"
     - exclusive: true
       regex: "@airbnb_.*:.*"
+      regex: "@emailbot:.*"
+    - exclusive: true
+      regex: "@email_.*:.*"
   aliases: []
   rooms: []

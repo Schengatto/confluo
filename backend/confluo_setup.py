@@ -808,7 +808,7 @@ def prompt_interactive(detected_ts_domain: str | None) -> SetupConfig:
 
     print("\nProfili disponibili:")
     print("  Messaggistica: whatsapp, telegram, signal, meta, instagram, discord, linkedin, gmessages, slack")
-    print("  Extra:         ai (bot AI), custom (Subito/Vinted/eBay), stt (trascrizione vocali)")
+    print("  Extra:         ai (bot AI), custom (Subito/Vinted/eBay/Email), stt (trascrizione vocali)")
     default_csv = ",".join(DEFAULT_PROFILES)
     raw_profiles = input(f"Quali profili vuoi attivare? [{default_csv}]: ").strip()
     if not raw_profiles:

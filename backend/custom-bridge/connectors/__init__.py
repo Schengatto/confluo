@@ -9,6 +9,7 @@ from connectors.base import (
 )
 from connectors.airbnb import AirbnbConnector
 from connectors.ebay import EbayConnector
+from connectors.mail.connector import EmailConnector
 from connectors.subito import SubitoConnector
 from connectors.vinted import VintedConnector
 
@@ -17,6 +18,7 @@ __all__ = [
     "BaseConnector",
     "ConnectorStatus",
     "EbayConnector",
+    "EmailConnector",
     "ExternalMessage",
     "ExternalSender",
     "ExternalThread",
