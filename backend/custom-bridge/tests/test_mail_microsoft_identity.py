@@ -45,6 +45,12 @@ def pending(error: str = "authorization_pending") -> tuple:
     return 400, {"error": error}
 
 
+def build_response(status: int, body) -> httpx.Response:
+    if isinstance(body, str):
+        return httpx.Response(status, content=body.encode())
+    return httpx.Response(status, json=body)
+
+
 class FakeTokenEndpoint:
     def __init__(self, token_responses=(), device_response=None):
         self.token_responses = list(token_responses)
@@ -55,13 +61,13 @@ class FakeTokenEndpoint:
         form = {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
         self.requests.append((request.url.path, form))
         if request.url.path.endswith("/devicecode"):
-            status, body = self.device_response
-            return httpx.Response(status, json=body)
+            if isinstance(self.device_response, Exception):
+                raise self.device_response
+            return build_response(*self.device_response)
         item = self.token_responses.pop(0)
         if isinstance(item, Exception):
             raise item
-        status, body = item
-        return httpx.Response(status, json=body)
+        return build_response(*item)
 
 
 def make_client(endpoint: FakeTokenEndpoint, tenant: str = "common") -> MicrosoftIdentityClient:
@@ -211,7 +217,9 @@ def test_refresh_invalid_grant_is_session_expired():
     endpoint = FakeTokenEndpoint([pending("invalid_grant")])
     with pytest.raises(SessionExpiredError) as raised:
         asyncio.run(make_client(endpoint).refresh(make_tokens()))
-    assert str(raised.value) == "Sessione Microsoft scaduta o revocata: ripeti `login microsoft <email>`."
+    assert str(raised.value) == (
+        "Sessione Microsoft scaduta o revocata: ripeti `login microsoft <email>`."
+    )
 
 
 def test_refresh_server_error_is_transient():
@@ -293,3 +301,75 @@ def test_tokens_from_response_requires_refresh_token():
 def test_tokens_from_response_requires_access_token():
     with pytest.raises(ConnectorError):
         OAuthTokens.from_token_response({"refresh_token": REFRESH}, NOW)
+
+
+MALFORMED_BODIES = [
+    (200, "<html>bad gateway</html>"),
+    (200, []),
+    (200, {"access_token": ACCESS, "refresh_token": REFRESH, "expires_in": None}),
+    (200, {"access_token": ACCESS, "refresh_token": REFRESH, "expires_in": "soon"}),
+]
+
+
+@pytest.mark.parametrize("response", MALFORMED_BODIES)
+def test_poll_malformed_success_body_raises_connector_error(response):
+    endpoint = FakeTokenEndpoint([response])
+    with pytest.raises(ConnectorError) as raised:
+        asyncio.run(make_client(endpoint).poll_device_token(AUTHORIZATION))
+    assert not isinstance(raised.value, SessionExpiredError)
+
+
+@pytest.mark.parametrize("response", MALFORMED_BODIES)
+def test_refresh_malformed_success_body_raises_connector_error(response):
+    endpoint = FakeTokenEndpoint([response])
+    with pytest.raises(ConnectorError) as raised:
+        asyncio.run(make_client(endpoint).refresh(make_tokens()))
+    assert not isinstance(raised.value, SessionExpiredError)
+
+
+@pytest.mark.parametrize("body", ["<html>bad gateway</html>", []])
+def test_refresh_non_object_body_is_transient(body):
+    endpoint = FakeTokenEndpoint([(200, body)])
+    with pytest.raises(ConnectorError) as raised:
+        asyncio.run(make_client(endpoint).refresh(make_tokens()))
+    assert str(raised.value) == "Rinnovo token Microsoft non riuscito: riprovo più tardi."
+
+
+@pytest.mark.parametrize("body", ["<html>bad gateway</html>", []])
+def test_start_device_authorization_non_object_body(body):
+    endpoint = FakeTokenEndpoint(device_response=(200, body))
+    with pytest.raises(ConnectorError) as raised:
+        asyncio.run(make_client(endpoint).start_device_authorization())
+    assert not isinstance(raised.value, SessionExpiredError)
+    assert str(raised.value) == "Impossibile avviare l'accesso Microsoft (risposta non valida)."
+
+
+def test_start_device_authorization_network_failure():
+    endpoint = FakeTokenEndpoint(device_response=httpx.ConnectError("secret-detail"))
+    with pytest.raises(ConnectorError) as raised:
+        asyncio.run(make_client(endpoint).start_device_authorization())
+    assert str(raised.value) == "Impossibile avviare l'accesso Microsoft (ConnectError)."
+
+
+def test_poll_non_json_error_status_uses_http_code():
+    endpoint = FakeTokenEndpoint([(400, "<html>nope</html>"), (502, "<html>bad</html>")])
+    client = make_client(endpoint)
+    assert asyncio.run(client.poll_device_token(AUTHORIZATION)).error == "http_400"
+    assert asyncio.run(client.poll_device_token(AUTHORIZATION)).error == "unreachable"
+
+
+@pytest.mark.parametrize(
+    "error", ["Bad<Code>", "x" * 41, "", 42, ["invalid_grant"], "invalid-grant"]
+)
+def test_error_code_outside_allowed_shape_is_unknown(error):
+    endpoint = FakeTokenEndpoint([(400, {"error": error})])
+    poll = asyncio.run(make_client(endpoint).poll_device_token(AUTHORIZATION))
+    assert poll.error == "unknown_error"
+
+
+def test_device_login_unreachable_stops_at_deadline():
+    times = iter([0.0, 1.0, 901.0])
+    endpoint = FakeTokenEndpoint([httpx.ConnectError("down")])
+    error = login_error(endpoint, clock=lambda: next(times))
+    assert str(error) == "Codice Microsoft scaduto: ripeti `login microsoft <email>`."
+    assert len(endpoint.requests) == 1

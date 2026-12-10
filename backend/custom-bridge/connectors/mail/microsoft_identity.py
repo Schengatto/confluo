@@ -26,6 +26,7 @@ DEFAULT_TENANT = "common"
 DEFAULT_INTERVAL_SECONDS = 5
 REQUEST_TIMEOUT_SECONDS = 20
 TENANT_PATTERN = re.compile(r"^[A-Za-z0-9.-]+$")
+ERROR_CODE_PATTERN = re.compile(r"[a-z_]{1,40}")
 UNREACHABLE = "unreachable"
 SESSION_EXPIRED_MESSAGE = "Sessione Microsoft scaduta o revocata: ripeti `login microsoft <email>`."
 REFRESH_TRANSIENT_MESSAGE = "Rinnovo token Microsoft non riuscito: riprovo più tardi."
@@ -74,7 +75,12 @@ def _json_body(response: httpx.Response) -> dict[str, Any]:
 
 
 def _error_code(response: httpx.Response) -> str:
-    return str(_json_body(response).get("error") or f"http_{response.status_code}")
+    error = _json_body(response).get("error")
+    if error is None:
+        return f"http_{response.status_code}"
+    if isinstance(error, str) and ERROR_CODE_PATTERN.fullmatch(error):
+        return error
+    return "unknown_error"
 
 
 class MicrosoftIdentityClient:
@@ -119,7 +125,9 @@ class MicrosoftIdentityClient:
                 interval=int(body.get("interval") or DEFAULT_INTERVAL_SECONDS),
             )
         except (KeyError, TypeError, ValueError):
-            raise ConnectorError("Impossibile avviare l'accesso Microsoft (risposta non valida).") from None
+            raise ConnectorError(
+                "Impossibile avviare l'accesso Microsoft (risposta non valida)."
+            ) from None
 
     async def poll_device_token(self, authorization: DeviceAuthorization) -> TokenPoll:
         form = {
@@ -153,8 +161,11 @@ class MicrosoftIdentityClient:
             raise ConnectorError(REFRESH_TRANSIENT_MESSAGE)
         if response.status_code != 200:
             raise self._refresh_rejection(response)
+        body = _json_body(response)
+        if not body:
+            raise ConnectorError(REFRESH_TRANSIENT_MESSAGE)
         return OAuthTokens.from_token_response(
-            _json_body(response), self._clock(), previous_refresh_token=tokens.refresh_token
+            body, self._clock(), previous_refresh_token=tokens.refresh_token
         )
 
     @staticmethod

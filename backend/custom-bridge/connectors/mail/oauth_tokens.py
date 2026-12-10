@@ -7,6 +7,7 @@ from ..base import ConnectorError
 
 REFRESH_MARGIN_SECONDS = 300
 DEFAULT_LIFETIME_SECONDS = 3600
+INVALID_LIFETIME_MESSAGE = "Microsoft ha restituito una scadenza del token non valida."
 MISSING_REFRESH_TOKEN_MESSAGE = (
     "Microsoft non ha restituito un refresh token: verifica lo scope offline_access."
 )
@@ -46,5 +47,8 @@ class OAuthTokens:
         refresh_token = payload.get("refresh_token") or previous_refresh_token
         if not refresh_token:
             raise ConnectorError(MISSING_REFRESH_TOKEN_MESSAGE)
-        lifetime = int(payload.get("expires_in", DEFAULT_LIFETIME_SECONDS))
+        try:
+            lifetime = int(payload.get("expires_in", DEFAULT_LIFETIME_SECONDS))
+        except (TypeError, ValueError, OverflowError):
+            raise ConnectorError(INVALID_LIFETIME_MESSAGE) from None
         return cls(access_token, refresh_token, now + lifetime)
