@@ -126,6 +126,35 @@ def test_reply_text_drops_quote_and_signature():
     assert extract_reply_text(signed) == "Ciao"
 
 
+def test_reply_text_keeps_body_starting_with_on_or_il():
+    english = "On second thought, yes.\n\nAnna wrote:\n> hi"
+    assert extract_reply_text(english) == "On second thought, yes.\n\nAnna wrote:"
+    italian = "Il pranzo va bene.\nOk?\nMarco ha scritto:\n> x"
+    assert extract_reply_text(italian) == "Il pranzo va bene.\nOk?\nMarco ha scritto:"
+
+
+def test_reply_text_cuts_wrapped_gmail_header():
+    wrapped = "Thanks\n\nOn Mon, 1 Jan 2024 at 10:00, Anna Rossi <anna@example.org>\nwrote:\n> old"
+    assert extract_reply_text(wrapped) == "Thanks"
+    wrapped_italian = "Grazie\nIl giorno lun 1 gen 2024 Anna Rossi <anna@example.org>\nha scritto:\n\n> vecchio"
+    assert extract_reply_text(wrapped_italian) == "Grazie"
+
+
+def test_reply_text_keeps_wrapped_lookalike_without_quote():
+    text = "On Monday I met Anna\nwho wrote:\nnothing else"
+    assert extract_reply_text(text) == text
+
+
+def test_unknown_charset_falls_back_to_utf8():
+    for charset in ("bogus", "unknown-8bit"):
+        raw = (
+            b"From: a@example.org\r\nSubject: s\r\n"
+            b"Content-Type: text/plain; charset=" + charset.encode() + b"\r\n"
+            b"Content-Transfer-Encoding: 8bit\r\n\r\ncaff\xc3\xa8 ok\r\n"
+        )
+        assert parse_mail(raw, "fb").text == "caffè ok"
+
+
 def test_reply_text_collapses_blank_lines_and_strips():
     assert extract_reply_text("\n\na\n\n\n\n\nb\n\n") == "a\n\nb"
 

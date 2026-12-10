@@ -14,7 +14,12 @@ from .bulk_filter import is_bulk
 NO_SUBJECT = "(senza oggetto)"
 SUBJECT_PREFIX = re.compile(r"^\s*(?:re|r|fwd|fw|i|aw|wg)\s*:\s*", re.IGNORECASE)
 MESSAGE_ID_PATTERN = re.compile(r"<[^<>\s]+>")
-QUOTE_HEADER = re.compile(r"^(?:On|Il)\s.{0,300}?(?:wrote|ha scritto):[ \t]*$", re.MULTILINE | re.DOTALL)
+QUOTE_HEADER = re.compile(
+    r"^(?:On|Il)\s[^\n]*"
+    r"(?:(?:wrote|ha scritto):[ \t]*$"
+    r"|\n[^\n]*(?:wrote|ha scritto):[ \t]*\n+[ \t]*>)",
+    re.MULTILINE,
+)
 EXCESS_NEWLINES = re.compile(r"\n{3,}")
 BLOCK_TAGS = frozenset({"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6"})
 SKIPPED_TAGS = frozenset({"style", "script", "head", "blockquote"})
@@ -95,7 +100,10 @@ def _body_text(message: EmailMessage) -> str:
     body_part = message.get_body(preferencelist=("plain", "html"))
     if body_part is None:
         return ""
-    content = body_part.get_content()
+    try:
+        content = body_part.get_content()
+    except (LookupError, UnicodeDecodeError):
+        content = (body_part.get_payload(decode=True) or b"").decode("utf-8", "replace")
     return _html_to_text(content) if body_part.get_content_subtype() == "html" else content
 
 

@@ -83,6 +83,23 @@ def test_parse_login_input_rejects_invalid_address(raw):
 
 @pytest.mark.parametrize(
     "raw",
+    [
+        "a@ex_ample.org:99 pw",
+        "a@example.org:99 pw",
+        "a@exa mple.org pw",
+        "a@-example.org pw",
+        "a@example..org pw",
+        "a@example.o1 pw",
+        json.dumps({"email": "a@ex_ample.org", "password": "pw"}),
+    ],
+)
+def test_parse_login_input_rejects_non_hostname_domain(raw):
+    with pytest.raises(ValueError):
+        parse_login_input(raw)
+
+
+@pytest.mark.parametrize(
+    "raw",
     ["a@gmail.com", "a@gmail.com   ", "", json.dumps({"email": "a@gmail.com"})],
 )
 def test_parse_login_input_rejects_missing_password(raw):
