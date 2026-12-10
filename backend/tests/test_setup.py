@@ -283,6 +283,31 @@ class TestConfluoSetup(unittest.TestCase):
         self.assertFalse(setup.verify_sliding_sync_payload('{"unstable_features":{}}'))
         self.assertFalse(setup.verify_sliding_sync_payload("not-json"))
 
+    def test_setup_mautrix_bridge_passes_host_user_on_linux(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = Path(tmp)
+            appservices = backend / "data" / "synapse" / "appservices"
+            appservices.mkdir(parents=True)
+            calls: list[list[str]] = []
+
+            def fake_run(args, **_kwargs):
+                calls.append(args)
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(setup, "BACKEND_DIR", backend), \
+                    mock.patch.object(setup, "linux_host_user_ids", return_value=(1000, 1001)), \
+                    mock.patch.object(setup, "run_cmd", side_effect=fake_run):
+                setup.setup_mautrix_bridge(
+                    profile="whatsapp",
+                    domain="test.local",
+                    admin_mxid="@admin:test.local",
+                    appservices_dir=appservices,
+                )
+
+            self.assertEqual(len(calls), 1)
+            self.assertIn("--user", calls[0])
+            self.assertIn("1000:1001", calls[0])
+
 
 if __name__ == "__main__":
     unittest.main()

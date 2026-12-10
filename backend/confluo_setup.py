@@ -132,6 +132,13 @@ def write_env_file(path: Path, updates: dict[str, str], template_path: Path | No
         os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
 
 
+def linux_host_user_ids() -> tuple[int, int] | None:
+    """Restituisce (uid, gid) su Linux se eseguito da utente non-root, altrimenti None."""
+    if os.name == "posix" and sys.platform.startswith("linux") and os.geteuid() != 0:
+        return os.geteuid(), os.getegid()
+    return None
+
+
 def prepare_container_dir(path: Path, uid: int = CONTAINER_UID, gid: int = CONTAINER_GID) -> None:
     """Crea una cartella dati scrivibile dal container che gira come `uid` (bind mount).
 
@@ -656,8 +663,14 @@ def setup_mautrix_bridge(
     config_path = bridge_dir / "config.yaml"
     reg_path = bridge_dir / "registration.yaml"
 
+    run_args = ["docker", "compose", "--profile", profile, "run", "--rm", "--no-deps"]
+    host_ids = linux_host_user_ids()
+    if host_ids is not None:
+        run_args.extend(["--user", f"{host_ids[0]}:{host_ids[1]}"])
+    run_args.append(service)
+
     if not config_path.exists():
-        run_cmd(["docker", "compose", "--profile", profile, "run", "--rm", "--no-deps", service], check=False)
+        run_cmd(run_args, check=False)
 
     if config_path.exists():
         patched = patch_mautrix_config(
@@ -671,7 +684,7 @@ def setup_mautrix_bridge(
         )
         config_path.write_text(patched, encoding="utf-8")
         if not reg_path.exists():
-            run_cmd(["docker", "compose", "--profile", profile, "run", "--rm", "--no-deps", service], check=False)
+            run_cmd(run_args, check=False)
 
     if reg_path.exists():
         # Alcuni bridge Go (es. mautrix-discord) generano registration.yaml senza aggiornare
@@ -735,16 +748,21 @@ def execute_setup(cfg: SetupConfig) -> None:
     ntfy_url = f"https://{cfg.domain}:{cfg.ntfy_port}"
 
     print("\n[1/5] Scrittura configurazione .env...")
+    env_updates = {
+        "MATRIX_DOMAIN": cfg.domain,
+        "POSTGRES_USER": pg_user,
+        "POSTGRES_PASSWORD": pg_pass,
+        "POSTGRES_DB": pg_db,
+        "NTFY_BASE_URL": ntfy_url,
+        "ALLOWED_USERS": admin_mxid,
+    }
+    host_ids = linux_host_user_ids()
+    if host_ids is not None:
+        env_updates["HOST_UID"] = str(host_ids[0])
+        env_updates["HOST_GID"] = str(host_ids[1])
     write_env_file(
         env_path,
-        updates={
-            "MATRIX_DOMAIN": cfg.domain,
-            "POSTGRES_USER": pg_user,
-            "POSTGRES_PASSWORD": pg_pass,
-            "POSTGRES_DB": pg_db,
-            "NTFY_BASE_URL": ntfy_url,
-            "ALLOWED_USERS": admin_mxid,
-        },
+        updates=env_updates,
         template_path=env_example,
     )
 

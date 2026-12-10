@@ -36,6 +36,8 @@ services:
     environment:
       SYNAPSE_SERVER_NAME: ${MATRIX_DOMAIN:?Set MATRIX_DOMAIN in .env}
       SYNAPSE_REPORT_STATS: "no"
+      UID: ${HOST_UID:-991}
+      GID: ${HOST_GID:-991}
     volumes:
       - ./data/synapse:/data
     ports:
@@ -47,6 +49,9 @@ services:
     image: dock.mau.dev/mautrix/whatsapp:latest
     profiles: ["whatsapp"]
     restart: unless-stopped
+    environment:
+      UID: ${HOST_UID:-1337}
+      GID: ${HOST_GID:-1337}
     depends_on:
       - synapse
     volumes:
@@ -56,6 +61,9 @@ services:
     image: dock.mau.dev/mautrix/telegram:latest
     profiles: ["telegram"]
     restart: unless-stopped
+    environment:
+      UID: ${HOST_UID:-1337}
+      GID: ${HOST_GID:-1337}
     depends_on:
       - synapse
     volumes:
@@ -65,6 +73,9 @@ services:
     image: dock.mau.dev/mautrix/signal:latest
     profiles: ["signal"]
     restart: unless-stopped
+    environment:
+      UID: ${HOST_UID:-1337}
+      GID: ${HOST_GID:-1337}
     depends_on:
       - synapse
     volumes:
@@ -74,6 +85,9 @@ services:
     image: dock.mau.dev/mautrix/meta:latest
     profiles: ["meta"]
     restart: unless-stopped
+    environment:
+      UID: ${HOST_UID:-1337}
+      GID: ${HOST_GID:-1337}
     depends_on:
       - synapse
     volumes:
@@ -83,6 +97,9 @@ services:
     image: dock.mau.dev/mautrix/meta:ig-latest
     profiles: ["instagram"]
     restart: unless-stopped
+    environment:
+      UID: ${HOST_UID:-1337}
+      GID: ${HOST_GID:-1337}
     depends_on:
       - synapse
     volumes:
@@ -92,6 +109,9 @@ services:
     image: dock.mau.dev/mautrix/discord:latest
     profiles: ["discord"]
     restart: unless-stopped
+    environment:
+      UID: ${HOST_UID:-1337}
+      GID: ${HOST_GID:-1337}
     depends_on:
       - synapse
     volumes:
