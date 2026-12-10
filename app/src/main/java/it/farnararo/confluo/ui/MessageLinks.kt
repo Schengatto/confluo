@@ -144,7 +144,9 @@ fun LinkifiedMessageText(
     color: Color,
     linkColor: Color,
     modifier: Modifier = Modifier,
-    fontSize: TextUnit = 14.sp,
+    fontSize: TextUnit = 13.5.sp,
+    lineHeight: TextUnit = 18.sp,
+    letterSpacing: TextUnit = 0.sp,
 ) {
     val uriHandler = LocalUriHandler.current
     val annotated = remember(text, linkColor, uriHandler) {
@@ -158,6 +160,8 @@ fun LinkifiedMessageText(
         text = annotated,
         color = color,
         fontSize = fontSize,
+        lineHeight = lineHeight,
+        letterSpacing = letterSpacing,
         modifier = modifier,
     )
 }

@@ -666,7 +666,7 @@ private fun NewChatDialog(
                                     name = hit.displayName ?: hit.userId,
                                     avatarUrl = hit.avatarUrl,
                                     accentColor = ConfluoPrimary,
-                                    size = 36.dp,
+                                    size = 42.dp,
                                     onLoadAvatar = onLoadAvatar,
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
@@ -994,7 +994,7 @@ private fun RoomRow(
                 name = room.displayName,
                 network = room.network,
                 avatarUrl = room.avatarUrl,
-                size = 48.dp,
+                size = 54.dp,
                 onLoadAvatar = onLoadAvatar,
             )
 

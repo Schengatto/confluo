@@ -31,7 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -83,12 +83,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
@@ -362,7 +364,7 @@ fun ChatScreen(
                                 name = room.displayName,
                                 network = room.network,
                                 avatarUrl = room.avatarUrl,
-                                size = 36.dp,
+                                size = 42.dp,
                                 onLoadAvatar = onLoadAvatar,
                             )
                             Spacer(modifier = Modifier.width(10.dp))
@@ -749,8 +751,8 @@ fun ChatScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             item(key = "load_more") {
                 Box(
@@ -774,13 +776,18 @@ fun ChatScreen(
                 (room != null && room.joinedMembersCount <= 3 && distinctOtherSenders <= 1) ||
                 (room != null && room.network != BridgeNetwork.MATRIX && room.joinedMembersCount <= 4 && distinctOtherSenders <= 1)
 
-            items(messages, key = { "${it.roomId}:${it.id}" }) { msg ->
+            itemsIndexed(messages, key = { _, it -> "${it.roomId}:${it.id}" }) { index, msg ->
                 val isBookmarked = msg.eventId != null && msg.eventId in bookmarkedEventIds
+                val isNewSenderGroup = index > 0 &&
+                    messages[index - 1].senderId != msg.senderId &&
+                    messages[index - 1].kind != MessageKind.NOTICE &&
+                    msg.kind != MessageKind.NOTICE
                 MessageBubble(
                     message = msg,
                     isDirectRoom = isSingleChat,
                     showNetworkBadge = room?.isMerged == true,
                     isBookmarked = isBookmarked,
+                    extraTopSpacing = isNewSenderGroup,
                     onReply = { onReplyTo(msg) },
                     onCopy = { clipboard.setText(AnnotatedString(msg.body)) },
                     onEdit = { onEditMessage(msg) },
@@ -859,6 +866,13 @@ fun ChatScreen(
     }
 }
 
+private val MESSAGE_TEXT_SIZE = 13.5.sp
+private val MESSAGE_TEXT_LINE_HEIGHT = 18.sp
+private val MESSAGE_META_TEXT_SIZE = 10.sp
+private val MESSAGE_META_LINE_HEIGHT = 13.sp
+private val MESSAGE_SENDER_TEXT_SIZE = 12.sp
+private val MESSAGE_SENDER_LINE_HEIGHT = 15.sp
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
@@ -866,6 +880,7 @@ private fun MessageBubble(
     isDirectRoom: Boolean,
     showNetworkBadge: Boolean = false,
     isBookmarked: Boolean = false,
+    extraTopSpacing: Boolean = false,
     onReply: () -> Unit,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
@@ -888,6 +903,7 @@ private fun MessageBubble(
                 color = ConfluoTextSecondary,
                 linkColor = ConfluoIncomingLinkColor,
                 fontSize = 11.sp,
+                lineHeight = 14.sp,
             )
         }
         return
@@ -898,7 +914,9 @@ private fun MessageBubble(
     val bubbleColor = if (message.isOwn) ConfluoPrimary else ConfluoSurfaceElevated
 
     Box(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = if (extraTopSpacing) 4.dp else 0.dp),
         contentAlignment = alignment,
     ) {
         Row(verticalAlignment = Alignment.Bottom) {
@@ -907,7 +925,7 @@ private fun MessageBubble(
                     name = message.senderName,
                     avatarUrl = message.senderAvatarUrl,
                     accentColor = ConfluoPrimary,
-                    size = 28.dp,
+                    size = 34.dp,
                     onLoadAvatar = onLoadAvatar,
                 )
                 Spacer(modifier = Modifier.width(6.dp))
@@ -919,25 +937,27 @@ private fun MessageBubble(
             Surface(
                 color = bubbleColor,
                 shape = RoundedCornerShape(
-                    topStart = 16.dp,
-                    topEnd = 16.dp,
-                    bottomStart = if (message.isOwn) 16.dp else 4.dp,
-                    bottomEnd = if (message.isOwn) 4.dp else 16.dp,
+                    topStart = 14.dp,
+                    topEnd = 14.dp,
+                    bottomStart = if (message.isOwn) 14.dp else 4.dp,
+                    bottomEnd = if (message.isOwn) 4.dp else 14.dp,
                 ),
                 modifier = Modifier.combinedClickable(
                     onClick = {},
                     onLongClick = { menuExpanded = true },
                 ),
             ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Column(modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 5.dp)) {
                     if (!message.isOwn && !isDirectRoom) {
                         Text(
                             text = message.senderName,
                             color = ConfluoPrimary,
-                            fontSize = 12.sp,
+                            fontSize = MESSAGE_SENDER_TEXT_SIZE,
+                            lineHeight = MESSAGE_SENDER_LINE_HEIGHT,
+                            letterSpacing = 0.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Spacer(modifier = Modifier.height(1.dp))
                     }
 
                     if (message.replyToBody != null) {
@@ -953,6 +973,8 @@ private fun MessageBubble(
                                     text = message.replyToSender,
                                     color = Color.White,
                                     fontSize = 11.sp,
+                                    lineHeight = 14.sp,
+                                    letterSpacing = 0.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -962,6 +984,8 @@ private fun MessageBubble(
                                 text = message.replyToBody,
                                 color = Color.White.copy(alpha = 0.8f),
                                 fontSize = 12.sp,
+                                lineHeight = 15.sp,
+                                letterSpacing = 0.sp,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -970,6 +994,7 @@ private fun MessageBubble(
                     }
 
                     val linkColor = if (message.isOwn) Color.White else ConfluoIncomingLinkColor
+                    val inlineMetaModifier = if (message.replyToBody != null) Modifier.fillMaxWidth() else Modifier
                     when (message.kind) {
                         MessageKind.IMAGE -> {
                             val source = message.mediaSource
@@ -978,10 +1003,32 @@ private fun MessageBubble(
                             }
                             if (message.body.isNotBlank() && message.body != message.filename) {
                                 Spacer(modifier = Modifier.height(4.dp))
-                                LinkifiedMessageText(
-                                    text = message.body,
-                                    color = Color.White,
-                                    linkColor = linkColor,
+                                MessageTextWithMeta(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    text = {
+                                        LinkifiedMessageText(
+                                            text = message.body,
+                                            color = Color.White,
+                                            linkColor = linkColor,
+                                            fontSize = MESSAGE_TEXT_SIZE,
+                                            lineHeight = MESSAGE_TEXT_LINE_HEIGHT,
+                                        )
+                                    },
+                                    meta = {
+                                        MessageMetaRow(
+                                            message = message,
+                                            showNetworkBadge = showNetworkBadge,
+                                            isBookmarked = isBookmarked,
+                                        )
+                                    },
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                MessageMetaRow(
+                                    message = message,
+                                    showNetworkBadge = showNetworkBadge,
+                                    isBookmarked = isBookmarked,
+                                    modifier = Modifier.align(Alignment.End),
                                 )
                             }
                         }
@@ -991,70 +1038,75 @@ private fun MessageBubble(
                                 source = message.mediaSource,
                                 onLoadMedia = onLoadMedia,
                             )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            MessageMetaRow(
+                                message = message,
+                                showNetworkBadge = showNetworkBadge,
+                                isBookmarked = isBookmarked,
+                                modifier = Modifier.align(Alignment.End),
+                            )
                         }
                         MessageKind.FILE, MessageKind.VIDEO -> {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.AttachFile, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.AttachFile, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(text = message.filename ?: message.body, color = Color.White, fontSize = 14.sp)
+                                Text(
+                                    text = message.filename ?: message.body,
+                                    color = Color.White,
+                                    fontSize = MESSAGE_TEXT_SIZE,
+                                    lineHeight = MESSAGE_TEXT_LINE_HEIGHT,
+                                    letterSpacing = 0.sp,
+                                )
                             }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            MessageMetaRow(
+                                message = message,
+                                showNetworkBadge = showNetworkBadge,
+                                isBookmarked = isBookmarked,
+                                modifier = Modifier.align(Alignment.End),
+                            )
                         }
                         MessageKind.REDACTED -> {
-                            Text(
-                                text = message.body,
-                                color = Color.White.copy(alpha = 0.6f),
-                                fontSize = 14.sp,
+                            MessageTextWithMeta(
+                                modifier = inlineMetaModifier,
+                                text = {
+                                    Text(
+                                        text = message.body,
+                                        color = Color.White.copy(alpha = 0.6f),
+                                        fontSize = MESSAGE_TEXT_SIZE,
+                                        lineHeight = MESSAGE_TEXT_LINE_HEIGHT,
+                                        letterSpacing = 0.sp,
+                                    )
+                                },
+                                meta = {
+                                    MessageMetaRow(
+                                        message = message,
+                                        showNetworkBadge = showNetworkBadge,
+                                        isBookmarked = isBookmarked,
+                                    )
+                                },
                             )
                         }
                         else -> {
-                            LinkifiedMessageText(
-                                text = message.body,
-                                color = Color.White,
-                                linkColor = linkColor,
+                            MessageTextWithMeta(
+                                modifier = inlineMetaModifier,
+                                text = {
+                                    LinkifiedMessageText(
+                                        text = message.body,
+                                        color = Color.White,
+                                        linkColor = linkColor,
+                                        fontSize = MESSAGE_TEXT_SIZE,
+                                        lineHeight = MESSAGE_TEXT_LINE_HEIGHT,
+                                    )
+                                },
+                                meta = {
+                                    MessageMetaRow(
+                                        message = message,
+                                        showNetworkBadge = showNetworkBadge,
+                                        isBookmarked = isBookmarked,
+                                    )
+                                },
                             )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.End,
-                        modifier = Modifier.align(Alignment.End),
-                    ) {
-                        if (showNetworkBadge && message.network != null) {
-                            Text(
-                                text = "${message.network.shortLabel} • ",
-                                color = if (message.isOwn) Color.White.copy(alpha = 0.85f) else message.network.badgeColor,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        if (isBookmarked) {
-                            Icon(
-                                imageVector = Icons.Default.Bookmark,
-                                contentDescription = "Segnalibro",
-                                tint = Color.White.copy(alpha = 0.85f),
-                                modifier = Modifier
-                                    .size(12.dp)
-                                    .padding(end = 2.dp),
-                            )
-                        }
-                        if (message.isEdited) {
-                            Text(
-                                text = "modificato • ",
-                                color = Color.White.copy(alpha = 0.65f),
-                                fontSize = 10.sp,
-                            )
-                        }
-                        Text(
-                            text = formatMessageTime(message.timestampMs),
-                            color = Color.White.copy(alpha = 0.7f),
-                            fontSize = 10.sp,
-                        )
-                        if (message.sendStatus == SendStatus.SENDING) {
-                            Text(" • …", color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
-                        } else if (message.sendStatus == SendStatus.FAILED) {
-                            Text(" • !", color = ConfluoError, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1079,6 +1131,8 @@ private fun MessageBubble(
                                 text = "${r.emoji} ${r.count}",
                                 color = ConfluoTextPrimary,
                                 fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                letterSpacing = 0.sp,
                             )
                         }
                     }
@@ -1157,6 +1211,125 @@ private fun MessageBubble(
                 }
             }
         }
+        }
+    }
+}
+
+/**
+ * Places message text and metadata (timestamp/status) inline when they fit on one row
+ * (WhatsApp/Telegram style), or stacks the metadata tightly at bottom-right otherwise.
+ */
+@Composable
+private fun MessageTextWithMeta(
+    modifier: Modifier = Modifier,
+    inlineGap: Dp = 8.dp,
+    stackedGap: Dp = 2.dp,
+    text: @Composable () -> Unit,
+    meta: @Composable () -> Unit,
+) {
+    Layout(
+        content = {
+            text()
+            meta()
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val textPlaceable = measurables[0].measure(looseConstraints)
+        val metaPlaceable = measurables[1].measure(looseConstraints)
+        val inlineGapPx = inlineGap.roundToPx()
+        val stackedGapPx = stackedGap.roundToPx()
+
+        val fitsInline = textPlaceable.width + inlineGapPx + metaPlaceable.width <= constraints.maxWidth
+        if (fitsInline) {
+            val width = maxOf(constraints.minWidth, textPlaceable.width + inlineGapPx + metaPlaceable.width)
+            val height = maxOf(constraints.minHeight, maxOf(textPlaceable.height, metaPlaceable.height))
+            layout(width, height) {
+                textPlaceable.placeRelative(0, 0)
+                metaPlaceable.placeRelative(
+                    x = width - metaPlaceable.width,
+                    y = height - metaPlaceable.height,
+                )
+            }
+        } else {
+            val width = maxOf(constraints.minWidth, maxOf(textPlaceable.width, metaPlaceable.width))
+            val height = maxOf(constraints.minHeight, textPlaceable.height + stackedGapPx + metaPlaceable.height)
+            layout(width, height) {
+                textPlaceable.placeRelative(0, 0)
+                metaPlaceable.placeRelative(
+                    x = width - metaPlaceable.width,
+                    y = textPlaceable.height + stackedGapPx,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageMetaRow(
+    message: ChatMessage,
+    showNetworkBadge: Boolean,
+    isBookmarked: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.End,
+        modifier = modifier,
+    ) {
+        if (showNetworkBadge && message.network != null) {
+            Text(
+                text = "${message.network.shortLabel} • ",
+                color = if (message.isOwn) Color.White.copy(alpha = 0.85f) else message.network.badgeColor,
+                fontSize = MESSAGE_META_TEXT_SIZE,
+                lineHeight = MESSAGE_META_LINE_HEIGHT,
+                letterSpacing = 0.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        if (isBookmarked) {
+            Icon(
+                imageVector = Icons.Default.Bookmark,
+                contentDescription = "Segnalibro",
+                tint = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .size(11.dp)
+                    .padding(end = 2.dp),
+            )
+        }
+        if (message.isEdited) {
+            Text(
+                text = "modificato • ",
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = MESSAGE_META_TEXT_SIZE,
+                lineHeight = MESSAGE_META_LINE_HEIGHT,
+                letterSpacing = 0.sp,
+            )
+        }
+        Text(
+            text = formatMessageTime(message.timestampMs),
+            color = Color.White.copy(alpha = 0.7f),
+            fontSize = MESSAGE_META_TEXT_SIZE,
+            lineHeight = MESSAGE_META_LINE_HEIGHT,
+            letterSpacing = 0.sp,
+        )
+        if (message.sendStatus == SendStatus.SENDING) {
+            Text(
+                text = " • …",
+                color = Color.White.copy(alpha = 0.7f),
+                fontSize = MESSAGE_META_TEXT_SIZE,
+                lineHeight = MESSAGE_META_LINE_HEIGHT,
+                letterSpacing = 0.sp,
+            )
+        } else if (message.sendStatus == SendStatus.FAILED) {
+            Text(
+                text = " • !",
+                color = ConfluoError,
+                fontSize = MESSAGE_META_TEXT_SIZE,
+                lineHeight = MESSAGE_META_LINE_HEIGHT,
+                letterSpacing = 0.sp,
+                fontWeight = FontWeight.Bold,
+            )
         }
     }
 }
@@ -1263,7 +1436,9 @@ private fun MatrixAudioAttachment(
         Text(
             text = if (hasError) "Impossibile riprodurre l'audio" else label,
             color = Color.White,
-            fontSize = 14.sp,
+            fontSize = MESSAGE_TEXT_SIZE,
+            lineHeight = MESSAGE_TEXT_LINE_HEIGHT,
+            letterSpacing = 0.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
