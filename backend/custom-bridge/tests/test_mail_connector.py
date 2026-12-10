@@ -82,9 +82,13 @@ class FakeMailbox:
             self.state.on_fetch(uid)
         return self.state.messages[uid]
 
-    def search_thread(self, root_id):
+    def search_thread(self, root_id, *other_needles):
         self.state.thread_searches.append(root_id)
-        return [raw for _, raw in sorted(self.state.messages.items()) if threading_headers_contain(raw, root_id)]
+        needles = (root_id, *other_needles)
+        return [
+            raw for _, raw in sorted(self.state.messages.items())
+            if any(threading_headers_contain(raw, needle) for needle in needles)
+        ]
 
     def close(self):
         self.state.closes += 1
@@ -103,7 +107,7 @@ class FakeSender:
             raise FakeSender.verify_error
         FakeSender.verified += 1
 
-    def send(self, to_address, subject, text, in_reply_to, references):
+    def send(self, to_address, subject, text, in_reply_to, references, thread_id=""):
         FakeSender.sent.append((to_address, subject, text, in_reply_to, references))
         return "<sent@example.org>"
 

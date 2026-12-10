@@ -17,6 +17,7 @@ from .parsing import NO_SUBJECT, parse_mail
 from .settings import MailAccount, parse_login_input
 from .smtp_sender import SmtpSender
 from .thread_cache import ReplyTarget, latest_peer_message, reply_target_from
+from .thread_ids import mails_in_thread, outgoing_id_needle
 
 DEFAULT_LOOKBACK_DAYS = 7
 DEFAULT_MAX_MESSAGES_PER_POLL = 50
@@ -123,15 +124,16 @@ class EmailConnector(BaseConnector):
             text,
             target.last_message_id,
             target.reply_references(),
+            thread_id,
         )
 
     async def _rebuild_reply_target(self, account: MailAccount, thread_id: str) -> ReplyTarget:
         raw_messages = await asyncio.to_thread(self._load_thread, account, thread_id)
         mails = [parse_mail(raw, f"thread-{index}@confluo") for index, raw in enumerate(raw_messages)]
-        latest = latest_peer_message(mails, account.address)
+        latest = latest_peer_message(mails_in_thread(mails, thread_id), account.address)
         if latest is None:
             raise ConnectorError("Thread email non trovato")
-        target = reply_target_from(latest)
+        target = reply_target_from(latest, account.address)
         self._inbox.reply_targets[thread_id] = target
         return target
 
@@ -145,7 +147,7 @@ class EmailConnector(BaseConnector):
         mailbox = create_mailbox(self._mailbox_factory, account)
         mailbox.login()
         try:
-            return mailbox.search_thread(thread_id)
+            return mailbox.search_thread(thread_id, outgoing_id_needle(thread_id))
         finally:
             mailbox.close()
 

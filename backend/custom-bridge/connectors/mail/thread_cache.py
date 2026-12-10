@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from .parsing import ParsedMail
+from .settings import ADDRESS_PATTERN
 
 
 @dataclass(frozen=True)
@@ -24,10 +25,18 @@ def angle_bracketed(message_id: str) -> str:
     return message_id if message_id.startswith("<") else f"<{message_id}>"
 
 
-def reply_target_from(mail: ParsedMail) -> ReplyTarget:
+def _reply_addresses(mail: ParsedMail, own_address: str) -> str:
+    valid_reply_to = [
+        address for address in mail.reply_to_addresses
+        if ADDRESS_PATTERN.match(address) and address != own_address.lower()
+    ]
+    return ", ".join(dict.fromkeys(valid_reply_to)) or mail.from_address
+
+
+def reply_target_from(mail: ParsedMail, own_address: str) -> ReplyTarget:
     """Build the reply target that answers the given incoming message."""
     return ReplyTarget(
-        peer_address=mail.reply_to_address or mail.from_address,
+        peer_address=_reply_addresses(mail, own_address),
         subject=mail.subject,
         last_message_id=angle_bracketed(mail.message_id),
         references=tuple(angle_bracketed(reference) for reference in mail.references),

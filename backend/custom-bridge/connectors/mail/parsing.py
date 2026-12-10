@@ -35,7 +35,7 @@ class ParsedMail:
     subject: str
     from_address: str
     from_name: str
-    reply_to_address: str
+    reply_to_addresses: tuple[str, ...]
     timestamp_ms: int
     text: str
     is_bulk: bool
@@ -138,6 +138,10 @@ def _first_address(message: EmailMessage, header: str) -> tuple[str, str]:
     return addresses[0].addr_spec.lower(), addresses[0].display_name
 
 
+def _all_addresses(message: EmailMessage, header: str) -> tuple[str, ...]:
+    return tuple(address.addr_spec.lower() for address in getattr(message.get(header), "addresses", ()))
+
+
 def _attachment_note(message: EmailMessage) -> str:
     count = sum(1 for _ in message.iter_attachments())
     return f"[{count} allegati non mostrati]" if count else ""
@@ -161,7 +165,7 @@ def parse_mail(raw: bytes, fallback_id: str) -> ParsedMail:
         subject=clean_subject(str(message.get("Subject", ""))),
         from_address=from_address,
         from_name=from_name,
-        reply_to_address=_first_address(message, "Reply-To")[0],
+        reply_to_addresses=_all_addresses(message, "Reply-To"),
         timestamp_ms=_timestamp_ms(message),
         text=text,
         is_bulk=is_bulk(message),

@@ -7,6 +7,7 @@ from email.utils import formatdate, make_msgid
 
 from ..base import ConnectorError, SessionExpiredError
 from .settings import ALLOWED_SMTP_PORTS, MailAccount
+from .thread_ids import outgoing_message_id
 
 CONNECTION_TIMEOUT_SECONDS = 20
 IMPLICIT_TLS_PORT = 465
@@ -33,9 +34,10 @@ class SmtpSender:
         text: str,
         in_reply_to: str,
         references: tuple[str, ...],
+        thread_id: str = "",
     ) -> str:
         """Send a threaded reply and return its generated Message-ID."""
-        message = self._build_message(to_address, subject, text, in_reply_to, references)
+        message = self._build_message(to_address, subject, text, in_reply_to, references, thread_id)
         with self._open_session() as session:
             try:
                 session.send_message(message)
@@ -50,13 +52,17 @@ class SmtpSender:
         text: str,
         in_reply_to: str,
         references: tuple[str, ...],
+        thread_id: str,
     ) -> EmailMessage:
+        domain = self._account.address.rpartition("@")[2]
         message = EmailMessage()
         message["From"] = self._account.address
         message["To"] = to_address
         message["Subject"] = subject
         message["Date"] = formatdate(localtime=False)
-        message["Message-ID"] = make_msgid(domain=self._account.address.rpartition("@")[2])
+        message["Message-ID"] = (
+            outgoing_message_id(thread_id, domain) if thread_id else make_msgid(domain=domain)
+        )
         if in_reply_to:
             message["In-Reply-To"] = in_reply_to
         if references:

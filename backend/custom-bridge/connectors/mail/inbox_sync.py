@@ -11,6 +11,7 @@ from .imap_mailbox import create_mailbox
 from .parsing import ParsedMail, parse_mail
 from .settings import MailAccount
 from .thread_cache import ReplyTarget, reply_target_from
+from .thread_ids import resolve_thread
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +115,8 @@ class InboxSync:
                 continue
             if self._filter_bulk and mail.is_bulk:
                 continue
-            self._emitted_thread_by_message[mail.message_id] = mail.root_id
+            thread_id = resolve_thread(mail, self._emitted_thread_by_message)
+            self._emitted_thread_by_message[mail.message_id] = thread_id
             is_self = mail.from_address == account.address
             sender = ExternalSender(
                 id=mail.from_address,
@@ -122,14 +124,14 @@ class InboxSync:
                 is_self=is_self,
             )
             messages.append(
-                ExternalMessage(mail.message_id, mail.root_id, sender, mail.text, mail.timestamp_ms)
+                ExternalMessage(mail.message_id, thread_id, sender, mail.text, mail.timestamp_ms)
             )
             if is_self:
                 continue
             if mail.from_address:
-                self.reply_targets[mail.root_id] = reply_target_from(mail)
-            threads[mail.root_id] = ExternalThread(
-                id=mail.root_id,
+                self.reply_targets[thread_id] = reply_target_from(mail, account.address)
+            threads[thread_id] = ExternalThread(
+                id=thread_id,
                 title=mail.subject,
                 topic=f"{sender.display_name} <{mail.from_address}>",
             )

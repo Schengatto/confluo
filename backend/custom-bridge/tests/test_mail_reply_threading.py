@@ -16,11 +16,11 @@ def test_references_fall_back_to_in_reply_to():
     assert parsed.root_id == "<a@x>"
 
 
-def test_reply_to_address_is_first_lowercased():
+def test_reply_to_addresses_are_all_lowercased():
     parsed = parse_mail(build_raw(Reply_To="Ufficio <Desk@Example.org>, other@example.org"), "fb")
-    assert parsed.reply_to_address == "desk@example.org"
+    assert parsed.reply_to_addresses == ("desk@example.org", "other@example.org")
     assert parsed.from_address == "marta@example.org"
-    assert parse_mail(build_raw(), "fb").reply_to_address == ""
+    assert parse_mail(build_raw(), "fb").reply_to_addresses == ()
 
 
 def test_in_reply_to_only_mail_keeps_thread_root():
