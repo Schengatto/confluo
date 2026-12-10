@@ -121,11 +121,14 @@ class ImapMailbox:
         raise ConnectorError(f"Messaggio email {uid} non disponibile")
 
     def search_thread(self, root_id: str) -> list[bytes]:
-        """Raw messages whose Message-ID or References contain root_id (newest last)."""
+        """Raw messages whose Message-ID, References or In-Reply-To contain root_id (newest last)."""
         if not root_id.isascii() or CONTROL_CHARACTERS.search(root_id):
             return []
         needle = _quoted(root_id)
-        uids = self._search("OR", "HEADER", "Message-ID", needle, "HEADER", "References", needle)
+        uids = self._search(
+            "OR", "HEADER", "Message-ID", needle,
+            "OR", "HEADER", "References", needle, "HEADER", "In-Reply-To", needle,
+        )
         return [self.fetch(uid) for uid in uids[-MAX_THREAD_MESSAGES:]]
 
     def close(self) -> None:

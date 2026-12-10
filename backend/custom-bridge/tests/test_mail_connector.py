@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import email
+import email.policy
 import imaplib
 import smtplib
 from email.message import EmailMessage
@@ -30,6 +32,11 @@ def raw_mail(sender="Marta Rossi <marta@example.org>", subject="Cena", message_i
     return message.as_bytes()
 
 
+def threading_headers_contain(raw, root_id):
+    message = email.message_from_bytes(raw, policy=email.policy.default)
+    return any(root_id in str(message.get(name, "")) for name in ("Message-ID", "References", "In-Reply-To"))
+
+
 class MailboxState:
     def __init__(self, messages=None, uid_validity=1):
         self.messages = dict(messages or {})
@@ -41,6 +48,7 @@ class MailboxState:
         self.closes = 0
         self.always_return_last = False
         self.on_fetch = None
+        self.thread_searches = []
 
     def factory(self, account):
         return FakeMailbox(self)
@@ -75,8 +83,8 @@ class FakeMailbox:
         return self.state.messages[uid]
 
     def search_thread(self, root_id):
-        needle = root_id.encode()
-        return [raw for _, raw in sorted(self.state.messages.items()) if needle in raw]
+        self.state.thread_searches.append(root_id)
+        return [raw for _, raw in sorted(self.state.messages.items()) if threading_headers_contain(raw, root_id)]
 
     def close(self):
         self.state.closes += 1
@@ -173,19 +181,21 @@ def test_fetch_updates_builds_thread_and_ghost():
     assert message.sender.is_self is False and message.timestamp_ms == 10_000
 
 
-def test_fetch_updates_skips_bulk_when_filter_on():
+def test_fetch_updates_skips_bulk_when_filter_on(monkeypatch):
+    monkeypatch.delenv("EMAIL_FILTER_BULK", raising=False)
     state = MailboxState({1: raw_mail(List_Unsubscribe="<mailto:u@x.org>"), 2: raw_mail(message_id="<m2@x>")})
     connector = make_connector(state)
     _, messages = run_logged_in(connector, connector.fetch_updates)
     assert [m.id for m in messages] == ["<m2@x>"]
 
 
-def test_fetch_updates_keeps_bulk_when_filter_off(monkeypatch):
-    monkeypatch.setenv("EMAIL_FILTER_BULK", "false")
+@pytest.mark.parametrize("flag", ["0", "false", "no", "off", " OFF "])
+def test_fetch_updates_keeps_bulk_when_filter_off(monkeypatch, flag):
+    monkeypatch.setenv("EMAIL_FILTER_BULK", flag)
     state = MailboxState({1: raw_mail(List_Unsubscribe="<mailto:u@x.org>")})
     connector = make_connector(state)
     _, messages = run_logged_in(connector, connector.fetch_updates)
-    assert len(messages) == 1
+    assert [m.id for m in messages] == ["<m1@x>"]
 
 
 def test_fetch_updates_marks_self_messages():
@@ -216,7 +226,7 @@ def test_mail_without_sender_is_not_a_reply_target():
         await connector.fetch_updates()
         await connector.send_message("<anon@x>", "ciao")
 
-    with pytest.raises(ConnectorError):
+    with pytest.raises(ConnectorError, match="Thread email non trovato"):
         asyncio.run(scenario())
     assert FakeSender.sent == []
 
@@ -369,6 +379,7 @@ class RecordingSmtp:
     instances = []
     auth_error = False
     auth_code = 535
+    send_error = None
 
     def __init__(self, host, port, **kwargs):
         self.kind = type(self).__name__
@@ -385,6 +396,8 @@ class RecordingSmtp:
         self.calls.append(("login", user))
 
     def send_message(self, message):
+        if RecordingSmtp.send_error:
+            raise RecordingSmtp.send_error
         self.calls.append(("send", message))
 
     def quit(self):
@@ -400,6 +413,7 @@ def smtp_recorder(monkeypatch):
     RecordingSmtp.instances = []
     RecordingSmtp.auth_error = False
     RecordingSmtp.auth_code = 535
+    RecordingSmtp.send_error = None
     monkeypatch.setattr(smtplib, "SMTP", RecordingSmtp)
     monkeypatch.setattr(smtplib, "SMTP_SSL", RecordingSmtpSsl)
 

@@ -27,7 +27,7 @@ def angle_bracketed(message_id: str) -> str:
 def reply_target_from(mail: ParsedMail) -> ReplyTarget:
     """Build the reply target that answers the given incoming message."""
     return ReplyTarget(
-        peer_address=mail.from_address,
+        peer_address=mail.reply_to_address or mail.from_address,
         subject=mail.subject,
         last_message_id=angle_bracketed(mail.message_id),
         references=tuple(angle_bracketed(reference) for reference in mail.references),

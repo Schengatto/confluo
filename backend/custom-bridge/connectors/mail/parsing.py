@@ -35,6 +35,7 @@ class ParsedMail:
     subject: str
     from_address: str
     from_name: str
+    reply_to_address: str
     timestamp_ms: int
     text: str
     is_bulk: bool
@@ -130,8 +131,8 @@ def _timestamp_ms(message: EmailMessage) -> int:
     return int(moment.timestamp() * 1000)
 
 
-def _sender(message: EmailMessage) -> tuple[str, str]:
-    addresses = getattr(message.get("From"), "addresses", ())
+def _first_address(message: EmailMessage, header: str) -> tuple[str, str]:
+    addresses = getattr(message.get(header), "addresses", ())
     if not addresses:
         return "", ""
     return addresses[0].addr_spec.lower(), addresses[0].display_name
@@ -147,10 +148,10 @@ def parse_mail(raw: bytes, fallback_id: str) -> ParsedMail:
     message = email.message_from_bytes(raw, policy=email.policy.default)
     own_ids = _message_ids(message.get("Message-ID"))
     message_id = own_ids[0] if own_ids else fallback_id
-    references = _message_ids(message.get("References"))
     in_reply_to = _message_ids(message.get("In-Reply-To"))
+    references = _message_ids(message.get("References")) or in_reply_to
     root_id = (references or in_reply_to or (message_id,))[0]
-    from_address, from_name = _sender(message)
+    from_address, from_name = _first_address(message, "From")
     body = extract_reply_text(_body_text(message))
     text = "\n\n".join(part for part in (body, _attachment_note(message)) if part)
     return ParsedMail(
@@ -160,6 +161,7 @@ def parse_mail(raw: bytes, fallback_id: str) -> ParsedMail:
         subject=clean_subject(str(message.get("Subject", ""))),
         from_address=from_address,
         from_name=from_name,
+        reply_to_address=_first_address(message, "Reply-To")[0],
         timestamp_ms=_timestamp_ms(message),
         text=text,
         is_bulk=is_bulk(message),
