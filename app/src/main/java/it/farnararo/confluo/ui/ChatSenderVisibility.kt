@@ -10,7 +10,7 @@ internal fun isSingleCorrespondentChat(
     distinctOtherSenders: Int,
 ): Boolean {
     if (isBridgeBotRoom) return true
-    if (network == BridgeNetwork.EMAIL) return distinctOtherSenders <= 1
+    if (network == BridgeNetwork.EMAIL) return joinedMembersCount <= 3 && distinctOtherSenders <= 1
     return isDirect ||
         (joinedMembersCount <= 3 && distinctOtherSenders <= 1) ||
         (network != BridgeNetwork.MATRIX && joinedMembersCount <= 4 && distinctOtherSenders <= 1)

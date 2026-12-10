@@ -21,6 +21,19 @@ class ChatSenderVisibilityTest {
     }
 
     @Test
+    fun emailThreadWithSeveralCorrespondentsShowsSendersBeforeOlderMessagesLoad() {
+        assertFalse(
+            isSingleCorrespondentChat(
+                isDirect = true,
+                isBridgeBotRoom = false,
+                network = BridgeNetwork.EMAIL,
+                joinedMembersCount = 4,
+                distinctOtherSenders = 1,
+            ),
+        )
+    }
+
+    @Test
     fun emailThreadWithOneCorrespondentIsSingle() {
         assertTrue(
             isSingleCorrespondentChat(
