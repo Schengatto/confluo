@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -33,6 +35,8 @@ type AdminAccountView struct {
 	Slug           string `json:"slug"`
 	Domain         string `json:"domain"`
 	Status         string `json:"status"`
+	Suspended      bool   `json:"suspended"`
+	HasToken       bool   `json:"has_token"`
 	Connected      bool   `json:"connected"`
 	ConnectedSince string `json:"connected_since,omitempty"`
 	LastSeenAt     string `json:"last_seen_at,omitempty"`
@@ -102,6 +106,8 @@ func (s *Server) BuildAdminSummary() AdminSummary {
 			Slug:           acc.Slug,
 			Domain:         fmt.Sprintf("%s.%s", acc.Slug, s.cfg.BaseDomain),
 			Status:         status,
+			Suspended:      acc.Suspended,
+			HasToken:       acc.TokenHash != "",
 			Connected:      connected,
 			CreatedAt:      acc.CreatedAt.UTC().Format(time.RFC3339),
 			TrialExpiresAt: acc.TrialExpiresAt.UTC().Format(time.RFC3339),
@@ -216,6 +222,80 @@ func (s *Server) AdminHandler(token string) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, s.BuildAdminSummary())
 	})
+
+	handleAccountAction := func(action string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if !isAuthed(r) {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="confluo-relay-admin"`)
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+				return
+			}
+			slug := strings.TrimSpace(r.PathValue("slug"))
+			if slug == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing account slug"})
+				return
+			}
+
+			var (
+				slugOut      string
+				statusOut    string
+				suspendedOut bool
+				hasTokenOut  bool
+				disconnected bool
+				err          error
+			)
+			now := s.store.Now()
+			switch action {
+			case "pause":
+				a, disc, e := s.PauseAccount(slug)
+				disconnected, err = disc, e
+				if err == nil {
+					slugOut, statusOut, suspendedOut, hasTokenOut = a.Slug, a.EffectiveStatus(now), a.Suspended, a.TokenHash != ""
+				}
+			case "resume":
+				a, e := s.ResumeAccount(slug)
+				err = e
+				if err == nil {
+					slugOut, statusOut, suspendedOut, hasTokenOut = a.Slug, a.EffectiveStatus(now), a.Suspended, a.TokenHash != ""
+				}
+			case "deauth":
+				a, disc, e := s.DeauthAccount(slug)
+				disconnected, err = disc, e
+				if err == nil {
+					slugOut, statusOut, suspendedOut, hasTokenOut = a.Slug, a.EffectiveStatus(now), a.Suspended, a.TokenHash != ""
+				}
+			default:
+				http.NotFound(w, r)
+				return
+			}
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					writeJSON(w, http.StatusNotFound, map[string]any{"error": "account not found"})
+					return
+				}
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to update account"})
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":           true,
+				"action":       action,
+				"slug":         slugOut,
+				"status":       statusOut,
+				"suspended":    suspendedOut,
+				"has_token":    hasTokenOut,
+				"disconnected": disconnected,
+			})
+		}
+	}
+
+	mux.HandleFunc("/admin/accounts/{slug}/pause", handleAccountAction("pause"))
+	mux.HandleFunc("/admin/accounts/{slug}/resume", handleAccountAction("resume"))
+	mux.HandleFunc("/admin/accounts/{slug}/deauth", handleAccountAction("deauth"))
 
 	mux.HandleFunc("/admin/login", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -332,6 +412,16 @@ const adminDashboardHTML = `<!doctype html>
   .actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
   .btn { background:#16202c; color:#e6edf3; border:1px solid #263547; border-radius:8px; padding:7px 12px; font-size:13px; cursor:pointer; text-decoration:none; }
   .btn:hover { background:#1e2b3b; }
+  .btn:disabled { opacity:.5; cursor:wait; }
+  .btn-sm { padding:4px 9px; font-size:12px; border-radius:6px; }
+  .btn-warn { background:#3b270c; border-color:#784d12; color:#fcd34d; }
+  .btn-warn:hover { background:#4c3310; }
+  .btn-ok { background:#064e3b; border-color:#0f766e; color:#6ee7b7; }
+  .btn-ok:hover { background:#0a634b; }
+  .btn-danger { background:#3f1515; border-color:#7f1d1d; color:#fca5a5; }
+  .btn-danger:hover { background:#541b1b; }
+  .row-actions { display:flex; align-items:center; gap:6px; }
+  .badges { display:flex; align-items:center; gap:6px; }
   .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px; margin-bottom:20px; }
   .card { background:#111821; border:1px solid #1f2b3a; border-radius:10px; padding:14px 16px; }
   .label { color:#8b9bb0; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
@@ -345,6 +435,7 @@ const adminDashboardHTML = `<!doctype html>
   .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; }
   .b-on { background:#064e3b; color:#6ee7b7; }
   .b-off { background:#1f2937; color:#9ca3af; }
+  .b-revoked { background:#3b1d38; color:#f0abfc; }
   .b-trial { background:#1e3a5f; color:#93c5fd; }
   .b-active { background:#064e3b; color:#6ee7b7; }
   .b-expired { background:#451a1a; color:#fca5a5; }
@@ -352,6 +443,7 @@ const adminDashboardHTML = `<!doctype html>
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .muted { color:#8b9bb0; }
   .err { color:#f87171; font-size:13px; margin-bottom:12px; }
+  .notice { color:#6ee7b7; font-size:13px; margin-bottom:12px; }
 </style>
 </head>
 <body>
@@ -368,6 +460,7 @@ const adminDashboardHTML = `<!doctype html>
     </div>
   </header>
   <div class="err" id="err"></div>
+  <div class="notice" id="notice"></div>
   <div class="grid">
     <div class="card"><div class="label">Active Tunnels</div><div class="val ok" id="c-connected">-</div></div>
     <div class="card"><div class="label">Accounts</div><div class="val" id="c-total">-</div></div>
@@ -388,10 +481,11 @@ const adminDashboardHTML = `<!doctype html>
           <th>Last Seen</th>
           <th>Requests</th>
           <th>Traffic</th>
+          <th>Actions</th>
         </tr>
       </thead>
       <tbody id="rows">
-        <tr><td colspan="8" class="muted">Loading...</td></tr>
+        <tr><td colspan="9" class="muted">Loading...</td></tr>
       </tbody>
     </table>
   </div>
@@ -431,6 +525,45 @@ function td(content, cls) {
   else cell.appendChild(content);
   return cell;
 }
+async function accountAction(slug, domain, action, btn) {
+  const errEl = document.getElementById('err');
+  const noticeEl = document.getElementById('notice');
+  if (action === 'deauth') {
+    const ok = window.confirm('Deauthenticate ' + domain + '?\n\nThis disconnects the active tunnel and revokes its relay token permanently.');
+    if (!ok) return;
+  }
+  btn.disabled = true;
+  errEl.textContent = '';
+  try {
+    const res = await fetch('/admin/accounts/' + encodeURIComponent(slug) + '/' + action, {
+      method: 'POST',
+      cache: 'no-store'
+    });
+    if (res.status === 401) { window.location.reload(); return; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    const labels = {
+      pause: 'Paused ' + domain + (data.disconnected ? ' (tunnel disconnected)' : ''),
+      resume: 'Resumed ' + domain,
+      deauth: 'Deauthenticated ' + domain + (data.disconnected ? ' (tunnel disconnected)' : '')
+    };
+    noticeEl.textContent = labels[action] || ('Updated ' + domain);
+    await load();
+  } catch (e) {
+    noticeEl.textContent = '';
+    errEl.textContent = 'Action failed: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+function actionBtn(label, cls, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'btn btn-sm ' + cls;
+  b.textContent = label;
+  b.addEventListener('click', () => onClick(b));
+  return b;
+}
 async function load() {
   const errEl = document.getElementById('err');
   try {
@@ -452,14 +585,20 @@ async function load() {
     if (!data.accounts || data.accounts.length === 0) {
       const tr = document.createElement('tr');
       const cell = td('No accounts registered yet.', 'muted');
-      cell.colSpan = 8;
+      cell.colSpan = 9;
       tr.appendChild(cell);
       tbody.appendChild(tr);
       return;
     }
     for (const acc of data.accounts) {
       const tr = document.createElement('tr');
-      tr.appendChild(td(badge(acc.connected ? 'ONLINE' : 'offline', acc.connected ? 'b-on' : 'b-off')));
+      const tunnelWrap = document.createElement('div');
+      tunnelWrap.className = 'badges';
+      tunnelWrap.appendChild(badge(acc.connected ? 'ONLINE' : 'offline', acc.connected ? 'b-on' : 'b-off'));
+      if (!acc.has_token) {
+        tunnelWrap.appendChild(badge('revoked', 'b-revoked'));
+      }
+      tr.appendChild(td(tunnelWrap));
       tr.appendChild(td(acc.domain, 'mono'));
       tr.appendChild(td(badge(acc.status, 'b-' + acc.status)));
       tr.appendChild(td(String(acc.days_remaining) + 'd'));
@@ -467,6 +606,23 @@ async function load() {
       tr.appendChild(td(fmtTime(acc.last_seen_at)));
       tr.appendChild(td(String(acc.requests_total)));
       tr.appendChild(td(fmtBytes(acc.bytes_in + acc.bytes_out)));
+
+      const actWrap = document.createElement('div');
+      actWrap.className = 'row-actions';
+      if (acc.suspended) {
+        actWrap.appendChild(actionBtn('Resume', 'btn-ok', (b) => accountAction(acc.slug, acc.domain, 'resume', b)));
+      } else {
+        actWrap.appendChild(actionBtn('Pause', 'btn-warn', (b) => accountAction(acc.slug, acc.domain, 'pause', b)));
+      }
+      if (acc.has_token) {
+        actWrap.appendChild(actionBtn('Deauth', 'btn-danger', (b) => accountAction(acc.slug, acc.domain, 'deauth', b)));
+      } else {
+        const span = document.createElement('span');
+        span.className = 'muted';
+        span.textContent = 'Deauthed';
+        actWrap.appendChild(span);
+      }
+      tr.appendChild(td(actWrap));
       tbody.appendChild(tr);
     }
   } catch (e) {

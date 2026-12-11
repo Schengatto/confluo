@@ -656,3 +656,183 @@ func TestStoreGCAndAccountCap(t *testing.T) {
 		t.Fatalf("expected 0 remaining accounts, got %d", len(st.List()))
 	}
 }
+
+func TestAdminPauseResumeAndDeauth(t *testing.T) {
+	mockSynapse := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer mockSynapse.Close()
+
+	now := time.Date(2026, 12, 11, 15, 0, 0, 0, time.UTC)
+	st, err := store.New("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SetClock(func() time.Time { return now })
+
+	relaySrv := server.New(server.Config{
+		BaseDomain:    "relay.confluo.app",
+		PoWDifficulty: 8,
+	}, st)
+	ts := httptest.NewServer(relaySrv)
+	defer ts.Close()
+
+	adminToken := "admin-actions-secret"
+	adminTS := httptest.NewServer(relaySrv.AdminHandler(adminToken))
+	defer adminTS.Close()
+
+	acc, token, err := st.CreateTrial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	domain := acc.Slug + ".relay.confluo.app"
+
+	// Start client and wait for tunnel connection.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cl := client.New(client.Config{
+		RelayURL:        ts.URL,
+		Token:           token,
+		SynapseUpstream: mockSynapse.URL,
+		PingInterval:    5 * time.Second,
+	})
+	go func() { _ = cl.Run(ctx) }()
+
+	waitConnected := func(want bool) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			sum := relaySrv.BuildAdminSummary()
+			if len(sum.Accounts) == 1 && sum.Accounts[0].Connected == want {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for connected=%v", want)
+	}
+	waitConnected(true)
+
+	// Unauthenticated request must return 401.
+	unauthReq, _ := http.NewRequest(http.MethodPost, adminTS.URL+"/admin/accounts/"+acc.Slug+"/pause", nil)
+	unauthResp, err := http.DefaultClient.Do(unauthReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated pause, got %d", unauthResp.StatusCode)
+	}
+
+	adminPost := func(path string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, adminTS.URL+path, nil)
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// Unknown slug must return 404.
+	notFoundResp := adminPost("/admin/accounts/u-doesnotexist/pause")
+	_ = notFoundResp.Body.Close()
+	if notFoundResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown slug, got %d", notFoundResp.StatusCode)
+	}
+
+	// 1. Pause disconnects the active tunnel and blocks proxy + tls-ask.
+	pauseResp := adminPost("/admin/accounts/" + acc.Slug + "/pause")
+	var pauseBody struct {
+		OK           bool   `json:"ok"`
+		Status       string `json:"status"`
+		Suspended    bool   `json:"suspended"`
+		HasToken     bool   `json:"has_token"`
+		Disconnected bool   `json:"disconnected"`
+	}
+	if err := json.NewDecoder(pauseResp.Body).Decode(&pauseBody); err != nil {
+		t.Fatal(err)
+	}
+	_ = pauseResp.Body.Close()
+	if pauseResp.StatusCode != http.StatusOK || !pauseBody.OK || !pauseBody.Suspended || !pauseBody.Disconnected || !pauseBody.HasToken || pauseBody.Status != "suspended" {
+		t.Fatalf("unexpected pause response (%d): %+v", pauseResp.StatusCode, pauseBody)
+	}
+
+	waitConnected(false)
+
+	proxyReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/_matrix/client/versions", nil)
+	proxyReq.Host = domain
+	proxyResp, err := http.DefaultClient.Do(proxyReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = proxyResp.Body.Close()
+	if proxyResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on paused subdomain, got %d", proxyResp.StatusCode)
+	}
+
+	tlsResp, err := http.Get(ts.URL + "/internal/tls-ask?domain=" + url.QueryEscape(domain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = tlsResp.Body.Close()
+	if tlsResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on tls-ask for paused account, got %d", tlsResp.StatusCode)
+	}
+
+	// 2. Resume allows the client to reconnect and restores proxy traffic.
+	resumeResp := adminPost("/admin/accounts/" + acc.Slug + "/resume")
+	_ = resumeResp.Body.Close()
+	if resumeResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on resume, got %d", resumeResp.StatusCode)
+	}
+
+	waitConnected(true)
+
+	okReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/_matrix/client/versions", nil)
+	okReq.Host = domain
+	okResp, err := http.DefaultClient.Do(okReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = okResp.Body.Close()
+	if okResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on resumed subdomain, got %d", okResp.StatusCode)
+	}
+
+	// 3. Deauth disconnects the tunnel and revokes the relay token permanently.
+	deauthResp := adminPost("/admin/accounts/" + acc.Slug + "/deauth")
+	var deauthBody struct {
+		OK           bool `json:"ok"`
+		HasToken     bool `json:"has_token"`
+		Disconnected bool `json:"disconnected"`
+	}
+	if err := json.NewDecoder(deauthResp.Body).Decode(&deauthBody); err != nil {
+		t.Fatal(err)
+	}
+	_ = deauthResp.Body.Close()
+	if deauthResp.StatusCode != http.StatusOK || !deauthBody.OK || deauthBody.HasToken || !deauthBody.Disconnected {
+		t.Fatalf("unexpected deauth response (%d): %+v", deauthResp.StatusCode, deauthBody)
+	}
+
+	waitConnected(false)
+
+	// Status with old token now returns 401.
+	stReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/status", nil)
+	stReq.Header.Set("Authorization", "Bearer "+token)
+	stResp, err := http.DefaultClient.Do(stReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stResp.Body.Close()
+	if stResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for revoked token on /api/v1/status, got %d", stResp.StatusCode)
+	}
+
+	// Summary shows has_token=false.
+	sum := relaySrv.BuildAdminSummary()
+	if len(sum.Accounts) != 1 || sum.Accounts[0].HasToken {
+		t.Fatalf("expected has_token=false in admin summary, got %+v", sum.Accounts)
+	}
+}

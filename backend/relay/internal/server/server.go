@@ -274,7 +274,7 @@ func (s *Server) handleTLSAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	acc, exists := s.store.GetBySlug(slug)
-	if !exists || acc.Suspended {
+	if !exists || acc.Suspended || acc.TokenHash == "" {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -351,6 +351,9 @@ func (s *Server) handleBillingWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
+	if acc.Suspended {
+		s.DisconnectSlug(acc.Slug)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"slug":   acc.Slug,
 		"status": acc.EffectiveStatus(s.store.Now()),
@@ -368,10 +371,16 @@ func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := acc.EffectiveStatus(s.store.Now())
-	if status == "expired" || status == "suspended" {
+	if status == "expired" {
 		writeJSON(w, http.StatusPaymentRequired, map[string]any{
 			"error":        "relay trial or subscription expired",
 			"checkout_url": s.cfg.CheckoutBase + acc.Slug,
+		})
+		return
+	}
+	if status == "suspended" {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "relay account suspended",
 		})
 		return
 	}
@@ -516,6 +525,53 @@ func (s *Server) handleSubdomainProxy(w http.ResponseWriter, r *http.Request, sl
 	s.recordProxyTraffic(slug, int64(len(body)), int64(len(resp.Body)))
 	w.WriteHeader(resp.Status)
 	_, _ = w.Write(resp.Body)
+}
+
+func (s *Server) DisconnectSlug(slug string) bool {
+	now := s.store.Now()
+	s.mu.Lock()
+	session, exists := s.sessions[slug]
+	if exists {
+		delete(s.sessions, slug)
+		st := s.statsLocked(slug)
+		st.ConnectedSince = time.Time{}
+		st.LastSeenAt = now
+	}
+	s.mu.Unlock()
+	if !exists {
+		return false
+	}
+	_ = session.conn.Close()
+	return true
+}
+
+func (s *Server) PauseAccount(slug string) (store.Account, bool, error) {
+	acc, err := s.store.SetSuspended(slug, true)
+	if err != nil {
+		return store.Account{}, false, err
+	}
+	disconnected := s.DisconnectSlug(slug)
+	log.Printf("relay: admin paused account slug=%s disconnected=%v", slug, disconnected)
+	return acc, disconnected, nil
+}
+
+func (s *Server) ResumeAccount(slug string) (store.Account, error) {
+	acc, err := s.store.SetSuspended(slug, false)
+	if err != nil {
+		return store.Account{}, err
+	}
+	log.Printf("relay: admin resumed account slug=%s", slug)
+	return acc, nil
+}
+
+func (s *Server) DeauthAccount(slug string) (store.Account, bool, error) {
+	acc, err := s.store.RevokeToken(slug)
+	if err != nil {
+		return store.Account{}, false, err
+	}
+	disconnected := s.DisconnectSlug(slug)
+	log.Printf("relay: admin deauthenticated account slug=%s disconnected=%v", slug, disconnected)
+	return acc, disconnected, nil
 }
 
 func (s *Server) statsLocked(slug string) *slugStats {

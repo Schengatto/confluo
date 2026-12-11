@@ -323,11 +323,50 @@ func (s *Store) Authenticate(token string) (Account, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, acc := range s.accounts {
+		if acc.TokenHash == "" {
+			continue
+		}
 		if subtle.ConstantTimeCompare([]byte(acc.TokenHash), target) == 1 {
 			return acc, true
 		}
 	}
 	return Account{}, false
+}
+
+// SetSuspended pauses or resumes an account and persists the change.
+func (s *Store) SetSuspended(slug string, suspended bool) (Account, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acc, ok := s.accounts[slug]
+	if !ok {
+		return Account{}, os.ErrNotExist
+	}
+	prev := acc
+	acc.Suspended = suspended
+	s.accounts[slug] = acc
+	if err := s.saveLocked(); err != nil {
+		s.accounts[slug] = prev
+		return Account{}, err
+	}
+	return acc, nil
+}
+
+// RevokeToken invalidates an account's relay token so its client can no longer authenticate.
+func (s *Store) RevokeToken(slug string) (Account, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acc, ok := s.accounts[slug]
+	if !ok {
+		return Account{}, os.ErrNotExist
+	}
+	prev := acc
+	acc.TokenHash = ""
+	s.accounts[slug] = acc
+	if err := s.saveLocked(); err != nil {
+		s.accounts[slug] = prev
+		return Account{}, err
+	}
+	return acc, nil
 }
 
 // ApplyBillingEvent updates paid status from a verified billing webhook.
