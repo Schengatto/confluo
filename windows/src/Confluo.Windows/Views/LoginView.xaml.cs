@@ -159,7 +159,7 @@ public sealed partial class LoginView : UserControl
             AccessMode: mode,
             Domain: mode == BackendAccessMode.Relay ? string.Empty : domainBox.Text.Trim(),
             AdminUser: userBox.Text.Trim(),
-            Profiles: new[] { "whatsapp", "telegram", "push" });
+            Profiles: new[] { "whatsapp" });
 
         ErrorInfoBar.IsOpen = false;
         LoginButton.IsEnabled = false;
@@ -170,6 +170,38 @@ public sealed partial class LoginView : UserControl
         BackendSetupEvent? readyEvent = null;
         try
         {
+            if (!isSsh)
+            {
+                LoginButtonText.Text = "Verifica Docker Desktop…";
+                var dockerStatus = await BackendSetupRunner.CheckDockerStatusAsync();
+                if (dockerStatus != DockerStatus.Ready)
+                {
+                    var isMissing = dockerStatus == DockerStatus.NotInstalled;
+                    var dockerDialog = new ContentDialog
+                    {
+                        Title = isMissing ? "Docker Desktop non installato" : "Docker Desktop non avviato",
+                        Content = new TextBlock
+                        {
+                            Text = isMissing
+                                ? "Per eseguire il server Confluo su questo PC serve Docker Desktop. Vuoi installarlo e avviarlo automaticamente adesso?"
+                                : "Docker Desktop è installato ma il demone non è ancora avviato. Vuoi avviarlo automaticamente adesso?",
+                            TextWrapping = TextWrapping.Wrap,
+                        },
+                        PrimaryButtonText = isMissing ? "Installa e avvia Docker" : "Avvia Docker",
+                        CloseButtonText = "Annulla",
+                        DefaultButton = ContentDialogButton.Primary,
+                        XamlRoot = XamlRoot,
+                    };
+                    if (await dockerDialog.ShowAsync() != ContentDialogResult.Primary)
+                    {
+                        return;
+                    }
+
+                    await BackendSetupRunner.InstallAndStartDockerAsync(msg =>
+                        DispatcherQueue.TryEnqueue(() => LoginButtonText.Text = msg));
+                }
+            }
+
             await BackendSetupRunner.RunAsync(req, ev =>
             {
                 if (ev.Event == "step" && !string.IsNullOrWhiteSpace(ev.Message))
