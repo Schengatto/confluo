@@ -53,6 +53,7 @@ import it.farnararo.confluo.BuildConfig
 import it.farnararo.confluo.data.AppLockSettings
 import it.farnararo.confluo.data.AppLockTimeout
 import it.farnararo.confluo.data.PushSettings
+import it.farnararo.confluo.data.SttSettings
 import it.farnararo.confluo.data.ThemeMode
 import it.farnararo.confluo.model.AutoArchiveRule
 import it.farnararo.confluo.model.SyncStatus
@@ -137,6 +138,8 @@ fun SettingsScreen(
     onSelectAutoArchiveRule: (AutoArchiveRule) -> Unit = {},
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     onSelectThemeMode: (ThemeMode) -> Unit = {},
+    sttSettings: SttSettings = SttSettings(),
+    onSaveSttSettings: (autoTranscribe: Boolean, baseUrl: String) -> Unit = { _, _ -> },
     onRecoverEncryption: (String, (Result<Unit>) -> Unit) -> Unit,
     onSavePushSettings: (enabled: Boolean, gatewayUrl: String) -> Unit,
     onToggleAlwaysConnected: (Boolean) -> Unit = {},
@@ -147,6 +150,8 @@ fun SettingsScreen(
 ) {
     var pushEnabled by remember(pushSettings) { mutableStateOf(pushSettings.enabled) }
     var gatewayUrl by remember(pushSettings) { mutableStateOf(pushSettings.gatewayUrl) }
+    var sttAutoTranscribe by remember(sttSettings) { mutableStateOf(sttSettings.autoTranscribe) }
+    var sttBaseUrl by remember(sttSettings) { mutableStateOf(sttSettings.baseUrl) }
     var recoveryKey by remember { mutableStateOf("") }
     var recoveryFeedback by remember { mutableStateOf<String?>(null) }
     var showAdvanced by remember { mutableStateOf(false) }
@@ -429,6 +434,57 @@ fun SettingsScreen(
                             color = ConfluoPrimary,
                             fontWeight = FontWeight.SemiBold,
                         )
+                    }
+                }
+            }
+
+            Surface(
+                color = ConfluoSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        "Trascrizione vocali (STT)",
+                        color = ConfluoTextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Trascrivi automaticamente", color = ConfluoTextPrimary, fontSize = 14.sp)
+                            Text(
+                                "Usa il servizio STT del backend Confluo per i messaggi vocali",
+                                color = ConfluoTextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        Switch(
+                            checked = sttAutoTranscribe,
+                            onCheckedChange = { checked ->
+                                sttAutoTranscribe = checked
+                                onSaveSttSettings(checked, sttBaseUrl)
+                            },
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = sttBaseUrl,
+                        onValueChange = { sttBaseUrl = it },
+                        label = { Text("URL server STT (opzionale)") },
+                        placeholder = { Text("Vuoto = /_confluo/stt sul tuo server") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { onSaveSttSettings(sttAutoTranscribe, sttBaseUrl) },
+                    ) {
+                        Text("Salva impostazioni STT")
                     }
                 }
             }

@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -175,6 +176,11 @@ fun ChatScreen(
     onUnmergeGroup: (String) -> Unit = {},
     onLoadMedia: suspend (MediaSource) -> ByteArray?,
     onLoadAvatar: suspend (String) -> ByteArray? = { null },
+    transcriptions: Map<String, String> = emptyMap(),
+    transcribingEventIds: Set<String> = emptySet(),
+    transcriptionErrors: Map<String, String> = emptyMap(),
+    autoTranscribeAudio: Boolean = false,
+    onTranscribeAudio: (eventId: String, source: MediaSource, filename: String?, mimeType: String?) -> Unit = { _, _, _, _ -> },
 ) {
     var showHeaderMenu by remember { mutableStateOf(false) }
     var showManageMergeDialog by remember { mutableStateOf(false) }
@@ -799,6 +805,17 @@ fun ChatScreen(
                     onReact = { emoji -> onToggleReaction(msg.eventId, emoji) },
                     onLoadMedia = onLoadMedia,
                     onLoadAvatar = onLoadAvatar,
+                    transcription = msg.eventId?.let { transcriptions[it] },
+                    isTranscribing = msg.eventId != null && msg.eventId in transcribingEventIds,
+                    transcriptionError = msg.eventId?.let { transcriptionErrors[it] },
+                    autoTranscribeAudio = autoTranscribeAudio,
+                    onTranscribeAudio = {
+                        val eid = msg.eventId
+                        val src = msg.mediaSource
+                        if (eid != null && src != null) {
+                            onTranscribeAudio(eid, src, msg.filename, msg.mimeType)
+                        }
+                    },
                 )
             }
         }
@@ -892,6 +909,11 @@ private fun MessageBubble(
     onReact: (String) -> Unit,
     onLoadMedia: suspend (MediaSource) -> ByteArray?,
     onLoadAvatar: suspend (String) -> ByteArray?,
+    transcription: String? = null,
+    isTranscribing: Boolean = false,
+    transcriptionError: String? = null,
+    autoTranscribeAudio: Boolean = false,
+    onTranscribeAudio: () -> Unit = {},
 ) {
     if (message.kind == MessageKind.NOTICE) {
         Box(
@@ -1040,10 +1062,18 @@ private fun MessageBubble(
                         }
                         MessageKind.AUDIO -> {
                             MatrixAudioAttachment(
+                                eventId = message.eventId,
                                 label = message.filename ?: "Messaggio vocale",
                                 source = message.mediaSource,
                                 contentColor = bubbleContentColor,
+                                secondaryColor = bubbleSecondaryColor,
+                                isOwn = message.isOwn,
                                 onLoadMedia = onLoadMedia,
+                                transcription = transcription,
+                                isTranscribing = isTranscribing,
+                                transcriptionError = transcriptionError,
+                                autoTranscribeAudio = autoTranscribeAudio,
+                                onTranscribe = onTranscribeAudio,
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             MessageMetaRow(
@@ -1361,10 +1391,18 @@ private class AudioPlayback {
 
 @Composable
 private fun MatrixAudioAttachment(
+    eventId: String?,
     label: String,
     source: MediaSource?,
     contentColor: Color,
+    secondaryColor: Color,
+    isOwn: Boolean,
     onLoadMedia: suspend (MediaSource) -> ByteArray?,
+    transcription: String?,
+    isTranscribing: Boolean,
+    transcriptionError: String?,
+    autoTranscribeAudio: Boolean,
+    onTranscribe: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1372,6 +1410,12 @@ private fun MatrixAudioAttachment(
     var isPreparing by remember { mutableStateOf(false) }
     var hasError by remember { mutableStateOf(false) }
     val playback = remember { AudioPlayback() }
+
+    LaunchedEffect(eventId, autoTranscribeAudio) {
+        if (autoTranscribeAudio && eventId != null && source != null && transcription == null && !isTranscribing && transcriptionError == null) {
+            onTranscribe()
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose { playback.release() }
@@ -1424,34 +1468,85 @@ private fun MatrixAudioAttachment(
         }
     }
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(
-            onClick = {
-                if (isPlaying || isPreparing) {
-                    stopPlayback()
-                } else if (source != null) {
-                    startPlayback(source)
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = {
+                    if (isPlaying || isPreparing) {
+                        stopPlayback()
+                    } else if (source != null) {
+                        startPlayback(source)
+                    }
+                },
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Pausa" else "Riproduci",
+                    tint = contentColor,
+                )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(Icons.Default.Mic, contentDescription = null, tint = contentColor.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = if (hasError) "Impossibile riprodurre l'audio" else label,
+                color = contentColor,
+                fontSize = MESSAGE_TEXT_SIZE,
+                lineHeight = MESSAGE_TEXT_LINE_HEIGHT,
+                letterSpacing = 0.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (eventId != null && source != null && transcription == null) {
+                Spacer(modifier = Modifier.width(6.dp))
+                if (isTranscribing) {
+                    CircularProgressIndicator(
+                        color = contentColor,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Text(
+                        text = if (transcriptionError != null) "Riprova" else "Trascrivi",
+                        color = contentColor.copy(alpha = 0.9f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (isOwn) Color.Black.copy(alpha = 0.18f) else ConfluoDivider.copy(alpha = 0.55f),
+                            )
+                            .clickable { onTranscribe() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
                 }
-            },
-        ) {
-            Icon(
-                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = if (isPlaying) "Pausa" else "Riproduci",
-                tint = contentColor,
+            }
+        }
+        if (transcription != null) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = transcription,
+                color = contentColor,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (isOwn) Color.Black.copy(alpha = 0.16f) else ConfluoDivider.copy(alpha = 0.45f),
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        } else if (transcriptionError != null) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = transcriptionError,
+                color = secondaryColor,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
             )
         }
-        Spacer(modifier = Modifier.width(6.dp))
-        Icon(Icons.Default.Mic, contentDescription = null, tint = contentColor.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(
-            text = if (hasError) "Impossibile riprodurre l'audio" else label,
-            color = contentColor,
-            fontSize = MESSAGE_TEXT_SIZE,
-            lineHeight = MESSAGE_TEXT_LINE_HEIGHT,
-            letterSpacing = 0.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

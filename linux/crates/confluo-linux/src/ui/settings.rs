@@ -273,6 +273,43 @@ impl SettingsView {
         prefs_group.add(&tray_row);
         container.append(&prefs_group);
 
+        // STT group
+        let stt_group = adw::PreferencesGroup::builder()
+            .title("Trascrizione vocali (STT)")
+            .description("Trascrive i messaggi vocali usando il servizio STT del backend Confluo.")
+            .build();
+        let stt_auto_row = adw::SwitchRow::builder()
+            .title("Trascrivi automaticamente")
+            .subtitle("Avvia la trascrizione appena apri una chat con vocali")
+            .active(initial_settings.auto_transcribe_audio)
+            .build();
+        let stt_url_row = adw::EntryRow::builder()
+            .title("URL server STT (vuoto = /_confluo/stt sul tuo server)")
+            .show_apply_button(true)
+            .build();
+        stt_url_row.set_text(&initial_settings.stt_base_url);
+
+        {
+            let ctx_stt = ctx.clone();
+            stt_auto_row.connect_active_notify(move |row| {
+                let mut data = ctx_stt.data.lock().unwrap();
+                data.settings.auto_transcribe_audio = row.is_active();
+                let _ = data.settings.save();
+            });
+        }
+        {
+            let ctx_url = ctx.clone();
+            stt_url_row.connect_apply(move |row| {
+                let mut data = ctx_url.data.lock().unwrap();
+                data.settings.stt_base_url = row.text().trim().to_string();
+                let _ = data.settings.save();
+                ctx_url.emit(UiEvent::InfoToast("URL server STT salvato".into()));
+            });
+        }
+        stt_group.add(&stt_auto_row);
+        stt_group.add(&stt_url_row);
+        container.append(&stt_group);
+
         // Session / Logout group
         let danger_group = adw::PreferencesGroup::builder()
             .title("Sessione")

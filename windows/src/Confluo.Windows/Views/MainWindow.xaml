@@ -627,6 +627,44 @@
                                                     TextWrapping="Wrap"
                                                     IsTextSelectionEnabled="True" />
 
+                                                <!-- Voice Transcription (STT) -->
+                                                <Border
+                                                    Visibility="{Binding HasTranscription, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                    Background="#20000000"
+                                                    CornerRadius="8"
+                                                    Padding="8,6">
+                                                    <TextBlock
+                                                        Text="{x:Bind Transcription}"
+                                                        FontSize="12.5"
+                                                        Foreground="{ThemeResource ConfluoTextPrimaryBrush}"
+                                                        TextWrapping="Wrap"
+                                                        IsTextSelectionEnabled="True" />
+                                                </Border>
+
+                                                <TextBlock
+                                                    Text="Trascrizione in corso…"
+                                                    FontSize="11.5"
+                                                    Opacity="0.8"
+                                                    Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
+                                                    Visibility="{Binding IsTranscribing, Converter={StaticResource BoolToVisibilityConverter}}" />
+
+                                                <Button
+                                                    Content="{x:Bind TranscribeButtonLabel}"
+                                                    FontSize="11.5"
+                                                    Padding="8,3"
+                                                    HorizontalAlignment="Left"
+                                                    Tag="{x:Bind}"
+                                                    Click="MessageTranscribe_Click"
+                                                    Visibility="{Binding CanTranscribe, Converter={StaticResource BoolToVisibilityConverter}}" />
+
+                                                <TextBlock
+                                                    Text="{x:Bind TranscriptionError}"
+                                                    FontSize="11"
+                                                    Opacity="0.8"
+                                                    Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
+                                                    TextWrapping="Wrap"
+                                                    Visibility="{Binding HasTranscriptionError, Converter={StaticResource BoolToVisibilityConverter}}" />
+
                                                 <!-- Footer: edited + timestamp -->
                                                 <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
                                                     <TextBlock

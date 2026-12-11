@@ -460,6 +460,14 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async void MessageTranscribe_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: ChatMessage msg })
+        {
+            await _viewModel.TranscribeAudioAsync(msg);
+        }
+    }
+
     private void GlobalErrorBar_Closed(InfoBar sender, InfoBarClosedEventArgs args) => _viewModel.ErrorMessage = null;
 
     private async void LoadOlder_Click(object sender, RoutedEventArgs e) => await _viewModel.LoadOlderMessagesAsync();

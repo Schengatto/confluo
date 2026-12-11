@@ -23,6 +23,7 @@ type Config struct {
 	Token           string
 	SynapseUpstream string // e.g. "http://synapse:8008"
 	NtfyUpstream    string // e.g. "http://ntfy:8090"
+	SttUpstream     string // e.g. "http://confluo-stt:8092"
 	PingInterval    time.Duration
 }
 
@@ -38,13 +39,16 @@ func New(cfg Config) *Client {
 	if cfg.NtfyUpstream == "" {
 		cfg.NtfyUpstream = "http://ntfy:80"
 	}
+	if cfg.SttUpstream == "" {
+		cfg.SttUpstream = "http://confluo-stt:8092"
+	}
 	if cfg.PingInterval <= 0 {
 		cfg.PingInterval = 25 * time.Second
 	}
 	return &Client{
 		cfg: cfg,
 		httpClient: &http.Client{
-			Timeout: 60 * time.Second,
+			Timeout: 120 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -195,6 +199,16 @@ func (c *Client) handleRequest(ctx context.Context, conn *protocol.Conn, frame p
 			return
 		}
 		base = strings.TrimRight(c.cfg.NtfyUpstream, "/")
+	case policy.TargetStt:
+		if !strings.HasPrefix(frame.Path, "/") || strings.Contains(frame.Path, "..") || strings.Contains(frame.Path, "\\") {
+			_ = conn.WriteFrame(protocol.Frame{
+				Type:  protocol.FrameResponse,
+				ID:    frame.ID,
+				Error: "invalid stt path",
+			})
+			return
+		}
+		base = strings.TrimRight(c.cfg.SttUpstream, "/")
 	default:
 		_ = conn.WriteFrame(protocol.Frame{
 			Type:  protocol.FrameResponse,

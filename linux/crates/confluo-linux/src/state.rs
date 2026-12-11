@@ -103,7 +103,7 @@ impl OptimisticReadTracker {
 
 use confluo_core::{
     BridgeNetwork, BridgeNetworkDetector, ChatMessage, ChatRoomSummary, InboxTab, MatrixHttpClient,
-    SessionCredentials, SyncBatch, SyncStatus, UserSearchHit, UserSettings,
+    SessionCredentials, SttClient, SyncBatch, SyncStatus, UserSearchHit, UserSettings,
 };
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -133,6 +133,14 @@ pub enum UiEvent {
     ErrorToast(String),
     InfoToast(String),
     StageAttachment(PendingAttachment),
+    TranscriptionReady {
+        event_id: String,
+        text: String,
+    },
+    TranscriptionFailed {
+        event_id: String,
+        error: String,
+    },
     LoggedOut,
 }
 
@@ -165,6 +173,9 @@ pub struct AppData {
     pub settings: UserSettings,
     pub sync_generation: u64,
     pub optimistic_reads: OptimisticReadTracker,
+    pub transcriptions: HashMap<String, String>,
+    pub transcribing_events: HashSet<String>,
+    pub transcription_errors: HashMap<String, String>,
     pub own_bridge_ghost_ids: HashSet<String>,
     pub confirmed_own_custom_ghosts: HashSet<String>,
 }
@@ -186,6 +197,9 @@ impl Default for AppData {
             settings: UserSettings::load(),
             sync_generation: 0,
             optimistic_reads: OptimisticReadTracker::default(),
+            transcriptions: HashMap::new(),
+            transcribing_events: HashSet::new(),
+            transcription_errors: HashMap::new(),
             own_bridge_ghost_ids: HashSet::new(),
             confirmed_own_custom_ghosts: HashSet::new(),
         }
@@ -293,7 +307,6 @@ impl AppData {
             }
         }
     }
-
     /// Immediately clears unread state for `room_id` and suppresses stale `/sync` counts.
     pub fn mark_room_read_optimistically(&mut self, room_id: &str) {
         let (last_ts, unread) = self
@@ -448,6 +461,7 @@ impl AppData {
 pub struct AppContext {
     pub runtime: Arc<Runtime>,
     pub matrix: MatrixHttpClient,
+    pub stt: SttClient,
     pub data: Arc<Mutex<AppData>>,
     pub tx: mpsc::UnboundedSender<UiEvent>,
 }
@@ -464,6 +478,7 @@ impl AppContext {
         Self {
             runtime,
             matrix: MatrixHttpClient::new(),
+            stt: SttClient::new(),
             data: Arc::new(Mutex::new(AppData::default())),
             tx,
         }

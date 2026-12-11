@@ -30,6 +30,7 @@ public struct SettingsView: View {
                 accountCard
                 pairingCard
                 appearanceCard
+                sttCard
                 syncAndSecurityCard
                 notificationsCard
                 logoutCard
@@ -177,6 +178,43 @@ public struct SettingsView: View {
                 }
             }
             .pickerStyle(.segmented)
+        }
+        .padding(16)
+        .background(cardBackground)
+    }
+
+    private var sttCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Trascrizione vocali (STT)", systemImage: "waveform.and.magnifyingglass")
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(ConfluoColors.textPrimary)
+
+            Toggle(isOn: Bindable(store).autoTranscribeAudio) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Trascrivi automaticamente")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(ConfluoColors.textPrimary)
+                    Text("Usa il servizio STT del backend Confluo per i messaggi vocali.")
+                        .font(.caption)
+                        .foregroundStyle(ConfluoColors.textSecondary)
+                }
+            }
+            .tint(ConfluoColors.primary)
+
+            TextField("URL server STT (vuoto = /_confluo/stt sul tuo server)", text: Bindable(store).sttBaseURL)
+                .textFieldStyle(.plain)
+                .font(.subheadline)
+                .foregroundStyle(ConfluoColors.textPrimary)
+                .padding(.horizontal, 12)
+                .frame(height: 40)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(ConfluoColors.surfaceElevated)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(ConfluoColors.divider, lineWidth: 1)
+                        )
+                )
         }
         .padding(16)
         .background(cardBackground)

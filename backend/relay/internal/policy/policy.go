@@ -12,9 +12,11 @@ const (
 	TargetDeny    Target = ""
 	TargetSynapse Target = "synapse"
 	TargetNtfy    Target = "ntfy"
+	TargetStt     Target = "stt"
 )
 
 const PushPrefix = "/_confluo/push"
+const SttPrefix = "/_confluo/stt"
 
 // RoutePath enforces a strict allowlist so the relay only carries Matrix
 // client-server traffic and UnifiedPush notifications. Federation, Synapse
@@ -50,6 +52,12 @@ func RoutePath(rawPath string) (Target, string) {
 			trimmed = "/"
 		}
 		return TargetNtfy, trimmed
+	case cleaned == SttPrefix || strings.HasPrefix(cleaned, SttPrefix+"/"):
+		trimmed := strings.TrimPrefix(cleaned, SttPrefix)
+		if trimmed == "" {
+			trimmed = "/"
+		}
+		return TargetStt, trimmed
 	default:
 		return TargetDeny, ""
 	}

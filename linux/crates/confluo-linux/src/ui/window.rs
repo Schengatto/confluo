@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use confluo_core::models::filter_and_sort_rooms;
 use confluo_core::{
-    BridgeNetwork, ChatMessage, ChatRoomSummary, InboxTab, MatrixSession, MessageKind,
-    SessionCredentials, SyncStatus, UserSearchHit,
+    resolve_stt_base_url, BridgeNetwork, ChatMessage, ChatRoomSummary, InboxTab, MatrixSession,
+    MessageKind, SessionCredentials, SyncStatus, UserSearchHit,
 };
 use gtk4::gdk;
 use gtk4::gio;
@@ -773,6 +773,23 @@ impl MainWindow {
             UiEvent::StageAttachment(att) => {
                 self.stage_pending_attachment(att);
             }
+            UiEvent::TranscriptionReady { event_id, text } => {
+                {
+                    let mut data = self.ctx.data.lock().unwrap();
+                    data.transcribing_events.remove(&event_id);
+                    data.transcription_errors.remove(&event_id);
+                    data.transcriptions.insert(event_id, text);
+                }
+                self.render_active_chat_with_scroll(false);
+            }
+            UiEvent::TranscriptionFailed { event_id, error } => {
+                {
+                    let mut data = self.ctx.data.lock().unwrap();
+                    data.transcribing_events.remove(&event_id);
+                    data.transcription_errors.insert(event_id, error);
+                }
+                self.render_active_chat_with_scroll(false);
+            }
             UiEvent::LoggedOut => {
                 {
                     let mut data = self.ctx.data.lock().unwrap();
@@ -782,6 +799,9 @@ impl MainWindow {
                     data.prev_batches.clear();
                     data.typing_users.clear();
                     data.optimistic_reads.clear_all();
+                    data.transcriptions.clear();
+                    data.transcribing_events.clear();
+                    data.transcription_errors.clear();
                     data.own_bridge_ghost_ids.clear();
                     data.confirmed_own_custom_ghosts.clear();
                     data.selected_room_id = None;
@@ -1276,6 +1296,81 @@ impl MainWindow {
         body_lbl.set_selectable(true);
         bubble.append(&body_lbl);
 
+        if msg.kind == MessageKind::Audio {
+            if let (Some(event_id), Some(media_url)) =
+                (msg.event_id.clone(), msg.media_url.clone())
+            {
+                let (transcription, is_transcribing, tx_error, auto_tx) = {
+                    let data = self.ctx.data.lock().unwrap();
+                    (
+                        data.transcriptions.get(&event_id).cloned(),
+                        data.transcribing_events.contains(&event_id),
+                        data.transcription_errors.get(&event_id).cloned(),
+                        data.settings.auto_transcribe_audio,
+                    )
+                };
+
+                if let Some(text) = transcription {
+                    let tx_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                    tx_box.add_css_class("confluo-reply-quote");
+                    tx_box.set_margin_top(4);
+                    let tx_lbl = gtk4::Label::new(Some(&text));
+                    tx_lbl.set_wrap(true);
+                    tx_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                    tx_lbl.set_max_width_chars(56);
+                    tx_lbl.set_xalign(0.0);
+                    tx_lbl.set_selectable(true);
+                    tx_box.append(&tx_lbl);
+                    bubble.append(&tx_box);
+                } else if is_transcribing {
+                    let status_lbl = gtk4::Label::new(Some("Trascrizione in corso..."));
+                    status_lbl.add_css_class("confluo-caption");
+                    status_lbl.set_halign(gtk4::Align::Start);
+                    bubble.append(&status_lbl);
+                } else {
+                    if auto_tx && tx_error.is_none() {
+                        self.request_transcription(
+                            event_id.clone(),
+                            media_url.clone(),
+                            msg.body.clone(),
+                            msg.mime_type.clone(),
+                        );
+                    }
+                    let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    row_box.set_margin_top(4);
+                    let btn_label = if tx_error.is_some() {
+                        "Riprova trascrizione"
+                    } else {
+                        "Trascrivi"
+                    };
+                    let tx_btn = gtk4::Button::with_label(btn_label);
+                    tx_btn.add_css_class("flat");
+                    let mw_tx = self.clone();
+                    let ev_clone = event_id.clone();
+                    let url_clone = media_url.clone();
+                    let fname = msg.body.clone();
+                    let mime = msg.mime_type.clone();
+                    tx_btn.connect_clicked(move |_| {
+                        mw_tx.request_transcription(
+                            ev_clone.clone(),
+                            url_clone.clone(),
+                            fname.clone(),
+                            mime.clone(),
+                        );
+                    });
+                    row_box.append(&tx_btn);
+                    if let Some(err) = tx_error {
+                        let err_lbl = gtk4::Label::new(Some(&err));
+                        err_lbl.add_css_class("confluo-caption");
+                        err_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                        err_lbl.set_max_width_chars(36);
+                        row_box.append(&err_lbl);
+                    }
+                    bubble.append(&row_box);
+                }
+            }
+        }
+
         let meta_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         meta_row.set_halign(gtk4::Align::End);
         let mut meta_txt = format_timestamp_ms(msg.timestamp_ms);
@@ -1321,6 +1416,76 @@ impl MainWindow {
         }
 
         outer
+    }
+
+    fn request_transcription(
+        self: &Rc<Self>,
+        event_id: String,
+        mxc_url: String,
+        filename: String,
+        mime_type: Option<String>,
+    ) {
+        let (creds, stt_override) = {
+            let mut data = self.ctx.data.lock().unwrap();
+            if data.transcriptions.contains_key(&event_id)
+                || data.transcribing_events.contains(&event_id)
+            {
+                return;
+            }
+            data.transcribing_events.insert(event_id.clone());
+            data.transcription_errors.remove(&event_id);
+            (data.credentials.clone(), data.settings.stt_base_url.clone())
+        };
+        let Some(creds) = creds else {
+            self.ctx.emit(UiEvent::TranscriptionFailed {
+                event_id,
+                error: "Sessione non attiva".into(),
+            });
+            return;
+        };
+        let ctx_bg = self.ctx.clone();
+        let base_url = resolve_stt_base_url(&creds.homeserver, &stt_override);
+        self.ctx.runtime.spawn(async move {
+            if let Some(cached) = ctx_bg
+                .stt
+                .get_cached(&base_url, &creds.access_token, &event_id)
+                .await
+            {
+                ctx_bg.emit(UiEvent::TranscriptionReady {
+                    event_id,
+                    text: cached,
+                });
+                return;
+            }
+            let bytes = match ctx_bg.matrix.download_media(&creds, &mxc_url).await {
+                Ok(b) => b,
+                Err(err) => {
+                    ctx_bg.emit(UiEvent::TranscriptionFailed {
+                        event_id,
+                        error: format!("Download audio fallito: {err}"),
+                    });
+                    return;
+                }
+            };
+            match ctx_bg
+                .stt
+                .transcribe(
+                    &base_url,
+                    &creds.access_token,
+                    bytes,
+                    &filename,
+                    mime_type.as_deref(),
+                    Some(&event_id),
+                )
+                .await
+            {
+                Ok(text) => ctx_bg.emit(UiEvent::TranscriptionReady { event_id, text }),
+                Err(err) => ctx_bg.emit(UiEvent::TranscriptionFailed {
+                    event_id,
+                    error: err.to_string(),
+                }),
+            }
+        });
     }
 
     fn show_message_context_popover(

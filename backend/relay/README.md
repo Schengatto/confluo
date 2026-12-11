@@ -4,7 +4,7 @@ Optional zero-config HTTPS reverse tunnel for self-hosted Confluo backends.
 
 - **Free 30-day trial** (no credit card required), then **€2.99/month** or **€29/year**.
 - **Bridge traffic never touches the relay:** Mautrix bridges stay on the user's home network and exit from the user's residential IP.
-- **Strict allowlist:** only Matrix client-server endpoints (`/_matrix/client/*`, `/_matrix/media/*`, `/.well-known/matrix/client`) and UnifiedPush (`/_confluo/push/*`) are forwarded. Matrix federation and arbitrary web hosting are blocked (`403`).
+- **Strict allowlist:** only Matrix client-server endpoints (`/_matrix/client/*`, `/_matrix/media/*`, `/.well-known/matrix/client`), UnifiedPush (`/_confluo/push/*`), and Speech-to-Text (`/_confluo/stt/*`) are forwarded. Matrix federation and arbitrary web hosting are blocked (`403`).
 
 ## Running the Relay Server (VPS)
 

@@ -9,7 +9,9 @@ namespace Confluo.Windows.Services;
 public sealed record WindowsUserSettings(
     bool NotificationsEnabled = true,
     bool StartWithWindows = false,
-    ThemeMode ThemeMode = ThemeMode.System
+    ThemeMode ThemeMode = ThemeMode.System,
+    bool AutoTranscribeAudio = false,
+    string SttBaseUrl = ""
 );
 
 /// <summary>

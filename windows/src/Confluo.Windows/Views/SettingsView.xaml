@@ -159,6 +159,63 @@
                 </StackPanel>
             </Border>
 
+            <!-- Voice Transcription (STT) -->
+            <Border Style="{StaticResource ConfluoCardStyle}">
+                <StackPanel Spacing="12">
+                    <TextBlock
+                        Text="Trascrizione vocali (STT)"
+                        FontSize="15"
+                        FontWeight="SemiBold"
+                        Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
+                    <TextBlock
+                        Text="Trascrive i messaggi vocali usando il servizio STT del backend Confluo."
+                        FontSize="12"
+                        Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
+                        TextWrapping="Wrap" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock
+                                Text="Trascrivi automaticamente"
+                                FontSize="13.5"
+                                Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
+                            <TextBlock
+                                Text="Avvia la trascrizione appena apri una chat con vocali"
+                                FontSize="11.5"
+                                Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
+                        </StackPanel>
+                        <ToggleSwitch
+                            x:Name="SttAutoTranscribeToggle"
+                            Grid.Column="1"
+                            OnContent=""
+                            OffContent=""
+                            Toggled="SttAutoTranscribeToggle_Toggled" />
+                    </Grid>
+
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <TextBox
+                            x:Name="SttBaseUrlBox"
+                            Grid.Column="0"
+                            PlaceholderText="URL server STT (vuoto = /_confluo/stt sul tuo server)" />
+
+                        <Button
+                            Grid.Column="1"
+                            Content="Salva"
+                            Style="{StaticResource ConfluoPrimaryButtonStyle}"
+                            Click="SaveSttUrl_Click" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
             <!-- Windows Preferences -->
             <Border Style="{StaticResource ConfluoCardStyle}">
                 <StackPanel Spacing="14">

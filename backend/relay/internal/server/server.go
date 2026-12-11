@@ -135,7 +135,7 @@ func New(cfg Config, st *store.Store) *Server {
 		cfg.CheckoutBase = "https://confluo.app/relay/checkout?slug="
 	}
 	if cfg.RequestTimeout <= 0 {
-		cfg.RequestTimeout = 65 * time.Second // accommodates Matrix long-poll / sliding sync
+		cfg.RequestTimeout = 125 * time.Second // accommodates Matrix long-poll and STT transcriptions
 	}
 	return &Server{
 		cfg:       cfg,
@@ -155,6 +155,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/healthz" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case r.URL.Path == "/internal/tls-ask" && r.Method == http.MethodGet:
+		s.handleTLSAsk(w, r)
 	case r.URL.Path == "/api/v1/trials" && r.Method == http.MethodPost:
 		s.handleCreateTrial(w, r)
 	case r.URL.Path == "/api/v1/status" && r.Method == http.MethodGet:
@@ -194,6 +196,25 @@ func bearerToken(r *http.Request) string {
 		return strings.TrimSpace(auth[7:])
 	}
 	return ""
+}
+
+func (s *Server) handleTLSAsk(w http.ResponseWriter, r *http.Request) {
+	domain := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("domain")))
+	if domain == strings.ToLower(s.cfg.BaseDomain) {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	slug, ok := s.extractSlug(domain)
+	if !ok {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	acc, exists := s.store.GetBySlug(slug)
+	if !exists || acc.Suspended {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 func (s *Server) allowTrialRequest(remoteAddr string) bool {

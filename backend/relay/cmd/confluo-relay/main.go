@@ -80,6 +80,7 @@ func runClient(ctx context.Context, args []string) {
 	token := fs.String("token", os.Getenv("CONFLUO_RELAY_TOKEN"), "Confluo Relay authentication token")
 	synapse := fs.String("synapse", envOr("SYNAPSE_UPSTREAM", "http://synapse:8008"), "local Synapse upstream URL")
 	ntfy := fs.String("ntfy", envOr("NTFY_UPSTREAM", "http://ntfy:80"), "local ntfy upstream URL")
+	stt := fs.String("stt", envOr("STT_UPSTREAM", "http://confluo-stt:8092"), "local STT upstream URL")
 	_ = fs.Parse(args)
 
 	if *token == "" {
@@ -91,6 +92,7 @@ func runClient(ctx context.Context, args []string) {
 		Token:           *token,
 		SynapseUpstream: *synapse,
 		NtfyUpstream:    *ntfy,
+		SttUpstream:     *stt,
 	})
 	if err := cl.Run(ctx); err != nil && ctx.Err() == nil {
 		log.Fatalf("client error: %v", err)

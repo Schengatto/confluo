@@ -46,6 +46,24 @@ public final class ConfluoStore {
         }
     }
 
+    public var autoTranscribeAudio: Bool {
+        didSet {
+            UserDefaults.standard.set(autoTranscribeAudio, forKey: Self.autoTranscribeKey)
+        }
+    }
+
+    public var sttBaseURL: String {
+        didSet {
+            UserDefaults.standard.set(sttBaseURL, forKey: Self.sttBaseURLKey)
+        }
+    }
+
+    // MARK: - Voice Transcriptions (STT)
+
+    public var transcriptionsByEventId: [String: String] = [:]
+    public var transcribingEventIds: Set<String> = []
+    public var transcriptionErrorsByEventId: [String: String] = [:]
+
     /// Optional callback invoked when a new incoming message arrives during live sync.
     public var onNewIncomingMessage: (@MainActor (ChatRoomSummary, ChatMessage) -> Void)?
 
@@ -57,6 +75,7 @@ public final class ConfluoStore {
 
     private let client: any MatrixSessionProtocol
     private let credentialStore: any CredentialStoreProtocol
+    private let sttClient = SttClient()
     private let optimisticReadTracker = OptimisticReadTracker()
     private var syncTask: Task<Void, Never>?
     private var nextBatchToken: String?
@@ -70,6 +89,8 @@ public final class ConfluoStore {
     private var confirmedOwnCustomGhosts: Set<String> = []
 
     private static let notificationsKey = "confluo.notifications.enabled"
+    private static let autoTranscribeKey = "confluo.stt.autoTranscribe"
+    private static let sttBaseURLKey = "confluo.stt.baseURL"
 
     public init(
         client: any MatrixSessionProtocol = MatrixHTTPClient(),
@@ -82,6 +103,8 @@ public final class ConfluoStore {
         } else {
             self.notificationsEnabled = UserDefaults.standard.bool(forKey: Self.notificationsKey)
         }
+        self.autoTranscribeAudio = UserDefaults.standard.bool(forKey: Self.autoTranscribeKey)
+        self.sttBaseURL = UserDefaults.standard.string(forKey: Self.sttBaseURLKey) ?? ""
     }
 
     // MARK: - Computed Views
@@ -94,6 +117,56 @@ public final class ConfluoStore {
     public var activeMessages: [ChatMessage] {
         guard let activeRoomId else { return [] }
         return messagesByRoom[activeRoomId] ?? []
+    }
+
+    // MARK: - Voice Transcription (STT)
+
+    public func transcribeAudio(for message: ChatMessage) async {
+        guard message.kind == .audio,
+              let eventId = message.eventId, !eventId.isEmpty,
+              let mxcUrl = message.mediaMxcUrl, !mxcUrl.isEmpty else {
+            return
+        }
+        guard transcriptionsByEventId[eventId] == nil,
+              !transcribingEventIds.contains(eventId) else {
+            return
+        }
+        guard let creds = credentials else {
+            transcriptionErrorsByEventId[eventId] = "Sessione non attiva"
+            return
+        }
+
+        transcribingEventIds.insert(eventId)
+        transcriptionErrorsByEventId.removeValue(forKey: eventId)
+        defer { transcribingEventIds.remove(eventId) }
+
+        let baseURL = SttClient.resolveBaseURL(
+            homeserverURL: creds.homeserverURL,
+            overrideURL: sttBaseURL
+        )
+        if let cached = await sttClient.getCached(
+            baseURL: baseURL,
+            accessToken: creds.accessToken,
+            eventId: eventId
+        ) {
+            transcriptionsByEventId[eventId] = cached
+            return
+        }
+
+        do {
+            let audioData = try await client.downloadMedia(mxcUrl: mxcUrl)
+            let text = try await sttClient.transcribe(
+                baseURL: baseURL,
+                accessToken: creds.accessToken,
+                audioData: audioData,
+                filename: message.filename ?? message.body,
+                mimeType: message.mimeType,
+                eventId: eventId
+            )
+            transcriptionsByEventId[eventId] = text
+        } catch {
+            transcriptionErrorsByEventId[eventId] = error.localizedDescription
+        }
     }
 
     public var activeTypingUsers: [String] {
@@ -236,6 +309,9 @@ public final class ConfluoStore {
         ownBridgeGhostIds = []
         confirmedOwnCustomGhosts = []
         optimisticReadTracker.clearAll()
+        transcriptionsByEventId = [:]
+        transcribingEventIds = []
+        transcriptionErrorsByEventId = [:]
         directRoomIds = []
         nextBatchToken = nil
         replyingTo = nil

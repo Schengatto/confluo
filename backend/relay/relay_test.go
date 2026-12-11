@@ -30,6 +30,8 @@ func TestPolicyAllowlist(t *testing.T) {
 		{"/_matrix/media/v3/download/a/b", policy.TargetSynapse, "/_matrix/media/v3/download/a/b"},
 		{"/.well-known/matrix/client", policy.TargetSynapse, "/.well-known/matrix/client"},
 		{"/_confluo/push/topic123", policy.TargetNtfy, "/topic123"},
+		{"/_confluo/stt/transcribe", policy.TargetStt, "/transcribe"},
+		{"/_confluo/stt/transcriptions/$ev1", policy.TargetStt, "/transcriptions/$ev1"},
 		{"/_matrix/federation/v1/version", policy.TargetDeny, ""},
 		{"/_synapse/admin/v1/users", policy.TargetDeny, ""},
 		{"/index.html", policy.TargetDeny, ""},
@@ -61,6 +63,13 @@ func TestEndToEndRelayTunnelAndBilling(t *testing.T) {
 		_, _ = w.Write([]byte(`{"pushed":true}`))
 	}))
 	defer mockNtfy.Close()
+
+	mockStt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Stt-Path", r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"text":"ciao"}`))
+	}))
+	defer mockStt.Close()
 
 	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
 	st, err := store.New("")
@@ -108,6 +117,7 @@ func TestEndToEndRelayTunnelAndBilling(t *testing.T) {
 		Token:           trial.Token,
 		SynapseUpstream: mockSynapse.URL,
 		NtfyUpstream:    mockNtfy.URL,
+		SttUpstream:     mockStt.URL,
 		PingInterval:    5 * time.Second,
 	})
 	go func() { _ = cl.Run(ctx) }()
@@ -159,6 +169,18 @@ func TestEndToEndRelayTunnelAndBilling(t *testing.T) {
 	_ = pResp.Body.Close()
 	if pResp.StatusCode != http.StatusOK || pResp.Header.Get("X-Ntfy-Path") != "/my-topic" {
 		t.Fatalf("unexpected push response: status=%d path=%q", pResp.StatusCode, pResp.Header.Get("X-Ntfy-Path"))
+	}
+
+	// 4b. STT route works and strips /_confluo/stt prefix.
+	sttReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/_confluo/stt/transcribe", bytes.NewBufferString("audio"))
+	sttReq.Host = trial.Domain
+	sResp, err := http.DefaultClient.Do(sttReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = sResp.Body.Close()
+	if sResp.StatusCode != http.StatusOK || sResp.Header.Get("X-Stt-Path") != "/transcribe" {
+		t.Fatalf("unexpected stt response: status=%d path=%q", sResp.StatusCode, sResp.Header.Get("X-Stt-Path"))
 	}
 
 	// 5. Federation, double-encoded traversal, and arbitrary web paths are blocked.

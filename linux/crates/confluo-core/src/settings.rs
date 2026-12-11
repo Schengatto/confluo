@@ -50,6 +50,10 @@ pub struct UserSettings {
     pub minimize_to_tray: bool,
     #[serde(default)]
     pub theme_mode: ThemeMode,
+    #[serde(default)]
+    pub auto_transcribe_audio: bool,
+    #[serde(default)]
+    pub stt_base_url: String,
 }
 
 impl Default for UserSettings {
@@ -59,6 +63,8 @@ impl Default for UserSettings {
             start_on_login: false,
             minimize_to_tray: true,
             theme_mode: ThemeMode::System,
+            auto_transcribe_audio: false,
+            stt_base_url: String::new(),
         }
     }
 }
@@ -147,6 +153,8 @@ mod tests {
             start_on_login: true,
             minimize_to_tray: false,
             theme_mode: ThemeMode::Light,
+            auto_transcribe_audio: true,
+            stt_base_url: "http://192.0.2.10:8092".into(),
         };
         settings.save_to(&settings_path).unwrap();
         assert_eq!(UserSettings::load_from(&settings_path), settings);

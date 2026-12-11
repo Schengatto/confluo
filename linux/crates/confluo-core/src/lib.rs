@@ -6,6 +6,7 @@ pub mod policy;
 pub mod recovery;
 pub mod settings;
 pub mod setup;
+pub mod stt;
 
 pub use detector::BridgeNetworkDetector;
 pub use matrix::{MatrixError, MatrixHttpClient, MatrixSession, SyncBatch};
@@ -24,3 +25,4 @@ pub use setup::{
     build_setup_argv, locate_local_setup_script, parse_setup_event_line, run_backend_setup,
     AccessMode, BackendSetupRequest, SetupEvent, SetupTarget,
 };
+pub use stt::{resolve_stt_base_url, SttClient, SttError};

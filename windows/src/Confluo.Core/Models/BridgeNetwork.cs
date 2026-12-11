@@ -479,9 +479,25 @@ public sealed record ChatMessage(
     SendStatus SendStatus = SendStatus.Sent,
     bool IsEdited = false,
     string RoomId = "",
-    BridgeNetwork? Network = null)
+    BridgeNetwork? Network = null,
+    string? Transcription = null,
+    bool IsTranscribing = false,
+    string? TranscriptionError = null)
 {
     public IReadOnlyList<ReactionCount> SafeReactions => Reactions ?? Array.Empty<ReactionCount>();
+
+    public bool HasTranscription => !string.IsNullOrWhiteSpace(Transcription);
+
+    public bool HasTranscriptionError => !string.IsNullOrWhiteSpace(TranscriptionError) && !HasTranscription;
+
+    public bool CanTranscribe =>
+        Kind == MessageKind.Audio
+        && !string.IsNullOrWhiteSpace(EventId)
+        && !string.IsNullOrWhiteSpace(MediaMxcUri)
+        && !HasTranscription
+        && !IsTranscribing;
+
+    public string TranscribeButtonLabel => HasTranscriptionError ? "Riprova trascrizione" : "Trascrivi";
 
     public bool HasReply => !string.IsNullOrWhiteSpace(ReplyToBody);
 

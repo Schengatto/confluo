@@ -286,6 +286,38 @@ services:
       retries: 3
       start_period: 20s
 
+  # --- Optional Speech-to-Text (enable via --profile stt) ---
+  # Trascrizione server-side dei messaggi vocali (/_confluo/stt/*).
+  # Parla con whisper.cpp (es. http://192.0.2.10:8080/inference) o API OpenAI-compatible.
+
+  confluo-stt:
+    build: ./stt
+    profiles: ["stt"]
+    restart: unless-stopped
+    depends_on:
+      - synapse
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      MATRIX_HOMESERVER: http://synapse:8008
+      STT_URL: ${STT_URL:-http://host.docker.internal:8080/inference}
+      STT_PROVIDER: ${STT_PROVIDER:-auto}
+      STT_API_KEY: ${STT_API_KEY:-}
+      STT_MODEL: ${STT_MODEL:-whisper-1}
+      STT_LANGUAGE: ${STT_LANGUAGE:-auto}
+      STT_DB_PATH: /data/transcriptions.db
+      ALLOWED_USERS: ${ALLOWED_USERS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./data/stt:/data
+    ports:
+      - "127.0.0.1:8092:8092"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
   # --- Optional Confluo Relay (enable via --profile relay) ---
   # Tunnel HTTPS cifrato in uscita verso Confluo Relay (nessuna porta router, nessuna VPN sul telefono).
   # Il traffico dei bridge Mautrix resta sempre sull'IP di casa dell'utente.
@@ -297,7 +329,8 @@ services:
     depends_on:
       - synapse
     environment:
-      CONFLUO_RELAY_URL: ${CONFLUO_RELAY_URL:-https://relay.fixora.it}
+      CONFLUO_RELAY_URL: ${CONFLUO_RELAY_URL:-https://relay.getconfluo.it}
       CONFLUO_RELAY_TOKEN: ${CONFLUO_RELAY_TOKEN:?Set CONFLUO_RELAY_TOKEN in .env}
       SYNAPSE_UPSTREAM: http://synapse:8008
       NTFY_UPSTREAM: http://ntfy:80
+      STT_UPSTREAM: ${STT_UPSTREAM:-http://confluo-stt:8092}

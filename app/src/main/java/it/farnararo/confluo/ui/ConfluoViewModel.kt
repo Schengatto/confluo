@@ -11,6 +11,8 @@ import it.farnararo.confluo.ConfluoApp
 import it.farnararo.confluo.data.AppLockSettings
 import it.farnararo.confluo.data.AppLockTimeout
 import it.farnararo.confluo.data.PushSettings
+import it.farnararo.confluo.data.SttClient
+import it.farnararo.confluo.data.SttSettings
 import it.farnararo.confluo.data.ThemeMode
 import it.farnararo.confluo.data.TimelineSession
 import it.farnararo.confluo.model.AutoArchivePolicy
@@ -179,6 +181,17 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val reminders: StateFlow<List<ChatReminder>> = sessionStore.remindersFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val sttSettings: StateFlow<SttSettings> = sessionStore.sttSettingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SttSettings())
+
+    private val _transcriptions = MutableStateFlow<Map<String, String>>(emptyMap())
+    val transcriptions: StateFlow<Map<String, String>> = _transcriptions.asStateFlow()
+
+    private val _transcribingEventIds = MutableStateFlow<Set<String>>(emptySet())
+    val transcribingEventIds: StateFlow<Set<String>> = _transcribingEventIds.asStateFlow()
+
+    private val _transcriptionErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val transcriptionErrors: StateFlow<Map<String, String>> = _transcriptionErrors.asStateFlow()
 
     private val uiPrefs = application.getSharedPreferences(UI_PREFS_NAME, android.content.Context.MODE_PRIVATE)
     private val autoArchiveTracker = AutoArchiveTracker(loadRestoredFromArchive())
@@ -909,6 +922,65 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch {
             sessionStore.setThemeMode(mode)
+        }
+    }
+
+    fun saveSttSettings(autoTranscribe: Boolean, baseUrl: String) {
+        viewModelScope.launch {
+            sessionStore.saveSttSettings(autoTranscribe, baseUrl)
+        }
+    }
+
+    fun transcribeAudio(
+        eventId: String,
+        source: MediaSource,
+        filename: String?,
+        mimeType: String?,
+    ) {
+        if (eventId.isBlank()) return
+        if (_transcriptions.value.containsKey(eventId)) return
+        if (!_transcribingEventIds.value.contains(eventId)) {
+            _transcribingEventIds.value = _transcribingEventIds.value + eventId
+            _transcriptionErrors.value = _transcriptionErrors.value - eventId
+        } else {
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val session = sessionStore.loadSession()
+                if (session == null) {
+                    _transcriptionErrors.value = _transcriptionErrors.value + (eventId to "Sessione non attiva")
+                    return@launch
+                }
+                val baseUrl = SttClient.resolveBaseUrl(session.homeserverUrl, sttSettings.value.baseUrl)
+                val cached = SttClient.getCached(baseUrl, session.accessToken, eventId)
+                if (cached != null) {
+                    _transcriptions.value = _transcriptions.value + (eventId to cached)
+                    return@launch
+                }
+                val bytes = loadMedia(source)
+                if (bytes == null || bytes.isEmpty()) {
+                    _transcriptionErrors.value = _transcriptionErrors.value + (eventId to "Audio non disponibile")
+                    return@launch
+                }
+                val result = SttClient.transcribe(
+                    baseUrl = baseUrl,
+                    accessToken = session.accessToken,
+                    audioBytes = bytes,
+                    filename = filename ?: "voice.m4a",
+                    mimeType = mimeType,
+                    eventId = eventId,
+                )
+                result.onSuccess { text ->
+                    _transcriptions.value = _transcriptions.value + (eventId to text)
+                }.onFailure { err ->
+                    _transcriptionErrors.value = _transcriptionErrors.value + (
+                        eventId to (err.message ?: "Trascrizione non riuscita")
+                    )
+                }
+            } finally {
+                _transcribingEventIds.value = _transcribingEventIds.value - eventId
+            }
         }
     }
 

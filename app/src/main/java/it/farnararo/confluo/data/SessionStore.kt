@@ -97,6 +97,8 @@ class SessionStore(private val context: Context) {
         private val KEY_SCHEDULED_MESSAGES_JSON = stringPreferencesKey("scheduled_messages_json")
         private val KEY_REMINDERS_JSON = stringPreferencesKey("reminders_json")
         private val KEY_WIDGET_SNAPSHOT_JSON = stringPreferencesKey("widget_snapshot_json")
+        private val KEY_STT_AUTO_TRANSCRIBE = booleanPreferencesKey("stt_auto_transcribe")
+        private val KEY_STT_BASE_URL = stringPreferencesKey("stt_base_url")
         private val jsonCodec = Json { ignoreUnknownKeys = true }
     }
 
@@ -416,6 +418,25 @@ class SessionStore(private val context: Context) {
     suspend fun saveWidgetSnapshot(snapshot: WidgetSnapshot) {
         context.dataStore.edit { prefs ->
             prefs[KEY_WIDGET_SNAPSHOT_JSON] = jsonCodec.encodeToString(WidgetSnapshot.serializer(), snapshot)
+        }
+    }
+
+    val sttSettingsFlow: Flow<SttSettings> = context.dataStore.data.map { prefs ->
+        SttSettings(
+            autoTranscribe = prefs[KEY_STT_AUTO_TRANSCRIBE] ?: false,
+            baseUrl = prefs[KEY_STT_BASE_URL].orEmpty(),
+        )
+    }
+
+    suspend fun saveSttSettings(autoTranscribe: Boolean, baseUrl: String) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_STT_AUTO_TRANSCRIBE] = autoTranscribe
+            val trimmed = baseUrl.trim()
+            if (trimmed.isEmpty()) {
+                prefs.remove(KEY_STT_BASE_URL)
+            } else {
+                prefs[KEY_STT_BASE_URL] = trimmed
+            }
         }
     }
 }

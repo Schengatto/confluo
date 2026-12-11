@@ -130,6 +130,8 @@ private fun ConfluoRoot(
         ConfluoRootContent(
             deepLinkRoomId = deepLinkRoomId,
             onConsumeDeepLink = onConsumeDeepLink,
+            pairingUri = pairingUri,
+            onConsumePairingUri = onConsumePairingUri,
             vm = vm,
             isRestoring = isRestoring,
             isLoggedIn = isLoggedIn,
@@ -146,6 +148,8 @@ private fun ConfluoRoot(
 private fun ConfluoRootContent(
     deepLinkRoomId: String?,
     onConsumeDeepLink: () -> Unit,
+    pairingUri: String? = null,
+    onConsumePairingUri: () -> Unit = {},
     vm: ConfluoViewModel,
     isRestoring: Boolean,
     isLoggedIn: Boolean,
@@ -444,6 +448,10 @@ private fun ConfluoRootContent(
     val recoveryState by vm.recoveryState.collectAsState()
     val verificationState by vm.verificationState.collectAsState()
     val pushSettings by vm.pushSettings.collectAsState()
+    val sttSettings by vm.sttSettings.collectAsState()
+    val transcriptions by vm.transcriptions.collectAsState()
+    val transcribingEventIds by vm.transcribingEventIds.collectAsState()
+    val transcriptionErrors by vm.transcriptionErrors.collectAsState()
     val showBridgeBots by vm.showBridgeBots.collectAsState()
     val autoMergeEnabled by vm.autoMergeEnabled.collectAsState()
     val roomDrafts by vm.roomDrafts.collectAsState()
@@ -625,6 +633,11 @@ private fun ConfluoRootContent(
                 },
                 onLoadMedia = vm::loadMedia,
                 onLoadAvatar = vm::loadAvatar,
+                transcriptions = transcriptions,
+                transcribingEventIds = transcribingEventIds,
+                transcriptionErrors = transcriptionErrors,
+                autoTranscribeAudio = sttSettings.autoTranscribe,
+                onTranscribeAudio = vm::transcribeAudio,
             )
         }
 
@@ -715,6 +728,8 @@ private fun ConfluoRootContent(
                 onSelectAutoArchiveRule = vm::setAutoArchiveRule,
                 themeMode = themeMode,
                 onSelectThemeMode = vm::setThemeMode,
+                sttSettings = sttSettings,
+                onSaveSttSettings = vm::saveSttSettings,
                 onRecoverEncryption = vm::recoverEncryption,
                 onSavePushSettings = vm::savePushSettings,
                 onToggleAlwaysConnected = vm::setAlwaysConnected,

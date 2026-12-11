@@ -236,6 +236,13 @@ public struct ChatView: View {
                             },
                             onReact: { emoji in
                                 Task { await store.toggleReaction(emoji, on: message, in: room.id) }
+                            },
+                            transcription: message.eventId.flatMap { store.transcriptionsByEventId[$0] },
+                            isTranscribing: message.eventId.map { store.transcribingEventIds.contains($0) } ?? false,
+                            transcriptionError: message.eventId.flatMap { store.transcriptionErrorsByEventId[$0] },
+                            autoTranscribeAudio: store.autoTranscribeAudio,
+                            onTranscribe: {
+                                Task { await store.transcribeAudio(for: message) }
                             }
                         )
                         .id(message.id)
@@ -570,6 +577,11 @@ private struct MessageBubbleRow: View {
     let onEdit: () -> Void
     let onDelete: () -> Void
     let onReact: (String) -> Void
+    let transcription: String?
+    let isTranscribing: Bool
+    let transcriptionError: String?
+    let autoTranscribeAudio: Bool
+    let onTranscribe: () -> Void
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
@@ -721,20 +733,71 @@ private struct MessageBubbleRow: View {
                 .foregroundStyle(metaColor)
 
         case .image, .audio, .video, .file:
-            HStack(spacing: 8) {
-                Image(systemName: mediaIcon)
-                    .font(.title3)
-                    .foregroundStyle(message.isOwn ? .white : ConfluoColors.primaryBright)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(message.filename ?? message.body)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(ConfluoColors.textPrimary)
-                        .lineLimit(2)
-                    if let mime = message.mimeType {
-                        Text(mime)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: mediaIcon)
+                        .font(.title3)
+                        .foregroundStyle(message.isOwn ? .white : ConfluoColors.primaryBright)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(message.filename ?? message.body)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(message.isOwn ? .white : ConfluoColors.textPrimary)
+                            .lineLimit(2)
+                        if let mime = message.mimeType {
+                            Text(mime)
+                                .font(.caption2)
+                                .foregroundStyle(metaColor)
+                        }
+                    }
+                    if message.kind == .audio, message.eventId != nil, message.mediaMxcUrl != nil, transcription == nil {
+                        Spacer(minLength: 4)
+                        if isTranscribing {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Button(transcriptionError != nil ? "Riprova" : "Trascrivi") {
+                                onTranscribe()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(message.isOwn ? Color.black.opacity(0.22) : ConfluoColors.surface)
+                            )
+                            .foregroundStyle(message.isOwn ? .white : ConfluoColors.primaryBright)
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                if message.kind == .audio {
+                    if let transcription {
+                        Text(transcription)
+                            .font(.footnote)
+                            .foregroundStyle(message.isOwn ? .white : ConfluoColors.textPrimary)
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(message.isOwn ? Color.black.opacity(0.18) : ConfluoColors.surface.opacity(0.85))
+                            )
+                    } else if let transcriptionError {
+                        Text(transcriptionError)
                             .font(.caption2)
                             .foregroundStyle(metaColor)
                     }
+                }
+            }
+            .task(id: "\(message.eventId ?? "")-\(autoTranscribeAudio)") {
+                if message.kind == .audio,
+                   autoTranscribeAudio,
+                   transcription == nil,
+                   !isTranscribing,
+                   transcriptionError == nil,
+                   message.eventId != nil,
+                   message.mediaMxcUrl != nil {
+                    onTranscribe()
                 }
             }
 

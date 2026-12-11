@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using Confluo.Core.Matrix;
 using Confluo.Core.Models;
 using Confluo.Core.Security;
+using Confluo.Core.STT;
 
 namespace Confluo.Core.ViewModels;
 
@@ -17,6 +18,12 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
 {
     private readonly IMatrixClient _matrixClient;
     private readonly ICredentialStore _credentialStore;
+    private readonly SttClient _sttClient = new();
+    private readonly object _sttLock = new();
+    private readonly SemaphoreSlim _sttConcurrency = new(3, 3);
+    private readonly Dictionary<string, string> _transcriptionsByEventId = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _transcribingEventIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _transcriptionErrorsByEventId = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ChatRoomSummary> _roomsById = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<ChatMessage>> _messagesByRoom = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string?> _prevBatchByRoom = new(StringComparer.Ordinal);
@@ -51,6 +58,8 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     private bool _notificationsEnabled = true;
     private bool _startWithWindows;
     private ThemeMode _themeMode = ThemeMode.System;
+    private bool _autoTranscribeAudio;
+    private string _sttBaseUrl = string.Empty;
     private string _recoveryKeyInput = string.Empty;
     private bool _isLoadingOlderMessages;
 
@@ -264,6 +273,18 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _themeMode, value);
     }
 
+    public bool AutoTranscribeAudio
+    {
+        get => _autoTranscribeAudio;
+        set => SetProperty(ref _autoTranscribeAudio, value);
+    }
+
+    public string SttBaseUrl
+    {
+        get => _sttBaseUrl;
+        set => SetProperty(ref _sttBaseUrl, value);
+    }
+
     public string RecoveryKeyInput
     {
         get => _recoveryKeyInput;
@@ -382,6 +403,12 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
 
         _roomsById.Clear();
         _messagesByRoom.Clear();
+        lock (_sttLock)
+        {
+            _transcriptionsByEventId.Clear();
+            _transcribingEventIds.Clear();
+            _transcriptionErrorsByEventId.Clear();
+        }
         _prevBatchByRoom.Clear();
         _typingByRoom.Clear();
         _localMarkedUnread.Clear();
@@ -1351,12 +1378,166 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     private void SyncActiveMessagesCollection(string roomId)
     {
         ActiveMessages.Clear();
+        List<ChatMessage>? autoTargets = null;
         if (_messagesByRoom.TryGetValue(roomId, out var list))
         {
-            foreach (var msg in list)
+            foreach (var raw in list)
             {
+                var msg = ApplyTranscriptionState(raw);
                 ActiveMessages.Add(msg);
+                if (AutoTranscribeAudio
+                    && msg.CanTranscribe
+                    && string.IsNullOrWhiteSpace(msg.TranscriptionError))
+                {
+                    autoTargets ??= new List<ChatMessage>();
+                    autoTargets.Add(msg);
+                }
             }
+        }
+
+        if (autoTargets is not null)
+        {
+            foreach (var target in autoTargets)
+            {
+                _ = TranscribeAudioAsync(target);
+            }
+        }
+    }
+
+    private ChatMessage ApplyTranscriptionState(ChatMessage msg)
+    {
+        if (msg.Kind != MessageKind.Audio || string.IsNullOrWhiteSpace(msg.EventId))
+        {
+            return msg;
+        }
+
+        string? text;
+        bool busy;
+        string? err;
+        lock (_sttLock)
+        {
+            _transcriptionsByEventId.TryGetValue(msg.EventId, out text);
+            busy = _transcribingEventIds.Contains(msg.EventId);
+            _transcriptionErrorsByEventId.TryGetValue(msg.EventId, out err);
+        }
+
+        if (msg.Transcription == text && msg.IsTranscribing == busy && msg.TranscriptionError == err)
+        {
+            return msg;
+        }
+
+        return msg with
+        {
+            Transcription = text,
+            IsTranscribing = busy,
+            TranscriptionError = err,
+        };
+    }
+
+    private void UpdateActiveMessageInPlace(string eventId)
+    {
+        for (var i = 0; i < ActiveMessages.Count; i++)
+        {
+            if (string.Equals(ActiveMessages[i].EventId, eventId, StringComparison.Ordinal))
+            {
+                ActiveMessages[i] = ApplyTranscriptionState(ActiveMessages[i]);
+                break;
+            }
+        }
+    }
+
+    public async Task TranscribeAudioAsync(ChatMessage message, CancellationToken cancellationToken = default)
+    {
+        if (message.Kind != MessageKind.Audio
+            || string.IsNullOrWhiteSpace(message.EventId)
+            || string.IsNullOrWhiteSpace(message.MediaMxcUri))
+        {
+            return;
+        }
+
+        var eventId = message.EventId;
+        lock (_sttLock)
+        {
+            if (_transcriptionsByEventId.ContainsKey(eventId) || !_transcribingEventIds.Add(eventId))
+            {
+                return;
+            }
+
+            _transcriptionErrorsByEventId.Remove(eventId);
+        }
+
+        RunOnUi(() => UpdateActiveMessageInPlace(eventId));
+
+        var acquired = false;
+        try
+        {
+            await _sttConcurrency.WaitAsync(cancellationToken).ConfigureAwait(false);
+            acquired = true;
+
+            var session = _matrixClient.CurrentSession;
+            if (session is null || string.IsNullOrWhiteSpace(session.AccessToken))
+            {
+                lock (_sttLock)
+                {
+                    _transcriptionErrorsByEventId[eventId] = "Sessione non attiva";
+                }
+                return;
+            }
+
+            var baseUrl = SttClient.ResolveBaseUrl(session.HomeserverUrl, SttBaseUrl);
+            var cached = await _sttClient.GetCachedAsync(baseUrl, session.AccessToken, eventId, cancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(cached))
+            {
+                lock (_sttLock)
+                {
+                    _transcriptionsByEventId[eventId] = cached;
+                }
+                return;
+            }
+
+            var audioBytes = await _matrixClient.DownloadMediaAsync(message.MediaMxcUri, cancellationToken).ConfigureAwait(false);
+            if (audioBytes is null || audioBytes.Length == 0)
+            {
+                lock (_sttLock)
+                {
+                    _transcriptionErrorsByEventId[eventId] = "Audio non disponibile";
+                }
+                return;
+            }
+
+            var text = await _sttClient.TranscribeAsync(
+                baseUrl,
+                session.AccessToken,
+                audioBytes,
+                message.FileName ?? message.Body,
+                message.MimeType,
+                eventId,
+                cancellationToken).ConfigureAwait(false);
+            lock (_sttLock)
+            {
+                _transcriptionsByEventId[eventId] = text;
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (_sttLock)
+            {
+                _transcriptionErrorsByEventId[eventId] = ex.Message;
+            }
+        }
+        finally
+        {
+            if (acquired)
+            {
+                _sttConcurrency.Release();
+            }
+
+            lock (_sttLock)
+            {
+                _transcribingEventIds.Remove(eventId);
+            }
+
+            RunOnUi(() => UpdateActiveMessageInPlace(eventId));
         }
     }
 
@@ -1389,6 +1570,8 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         StopSyncLoop();
+        _sttClient.Dispose();
+        _sttConcurrency.Dispose();
         _matrixClient.Dispose();
     }
 }

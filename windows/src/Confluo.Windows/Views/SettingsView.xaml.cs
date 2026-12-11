@@ -36,6 +36,8 @@ public sealed partial class SettingsView : UserControl
         _viewModel.NotificationsEnabled = saved.NotificationsEnabled;
         _viewModel.StartWithWindows = saved.StartWithWindows || WindowsStartupService.IsEnabled();
         _viewModel.ThemeMode = saved.ThemeMode;
+        _viewModel.AutoTranscribeAudio = saved.AutoTranscribeAudio;
+        _viewModel.SttBaseUrl = saved.SttBaseUrl ?? string.Empty;
 
         RefreshState();
     }
@@ -49,7 +51,9 @@ public sealed partial class SettingsView : UserControl
             or nameof(ConfluoViewModel.SyncStatusLabel)
             or nameof(ConfluoViewModel.NotificationsEnabled)
             or nameof(ConfluoViewModel.StartWithWindows)
-            or nameof(ConfluoViewModel.ThemeMode))
+            or nameof(ConfluoViewModel.ThemeMode)
+            or nameof(ConfluoViewModel.AutoTranscribeAudio)
+            or nameof(ConfluoViewModel.SttBaseUrl))
         {
             RefreshState();
         }
@@ -78,6 +82,8 @@ public sealed partial class SettingsView : UserControl
         _isUpdatingToggles = true;
         NotificationsToggle.IsOn = _viewModel.NotificationsEnabled;
         StartupToggle.IsOn = _viewModel.StartWithWindows;
+        SttAutoTranscribeToggle.IsOn = _viewModel.AutoTranscribeAudio;
+        SttBaseUrlBox.Text = _viewModel.SttBaseUrl;
         ThemeModeCombo.SelectedIndex = _viewModel.ThemeMode switch
         {
             ThemeMode.Light => 1,
@@ -95,7 +101,7 @@ public sealed partial class SettingsView : UserControl
         }
 
         _viewModel.NotificationsEnabled = NotificationsToggle.IsOn;
-        _settingsStore.Save(new WindowsUserSettings(_viewModel.NotificationsEnabled, _viewModel.StartWithWindows, _viewModel.ThemeMode));
+        SaveCurrentSettings();
     }
 
     private void StartupToggle_Toggled(object sender, RoutedEventArgs e)
@@ -108,7 +114,44 @@ public sealed partial class SettingsView : UserControl
         var desired = StartupToggle.IsOn;
         var ok = WindowsStartupService.SetEnabled(desired);
         _viewModel.StartWithWindows = ok ? desired : WindowsStartupService.IsEnabled();
-        _settingsStore.Save(new WindowsUserSettings(_viewModel.NotificationsEnabled, _viewModel.StartWithWindows, _viewModel.ThemeMode));
+        SaveCurrentSettings();
+    }
+
+    private void SttAutoTranscribeToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_isUpdatingToggles || _viewModel is null)
+        {
+            return;
+        }
+
+        _viewModel.AutoTranscribeAudio = SttAutoTranscribeToggle.IsOn;
+        SaveCurrentSettings();
+    }
+
+    private void SaveSttUrl_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        _viewModel.SttBaseUrl = SttBaseUrlBox.Text.Trim();
+        SaveCurrentSettings();
+    }
+
+    private void SaveCurrentSettings()
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        _settingsStore.Save(new WindowsUserSettings(
+            _viewModel.NotificationsEnabled,
+            _viewModel.StartWithWindows,
+            _viewModel.ThemeMode,
+            _viewModel.AutoTranscribeAudio,
+            _viewModel.SttBaseUrl));
     }
 
     private void ThemeModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -127,7 +170,7 @@ public sealed partial class SettingsView : UserControl
         if (_viewModel.ThemeMode != selected)
         {
             _viewModel.ThemeMode = selected;
-            _settingsStore.Save(new WindowsUserSettings(_viewModel.NotificationsEnabled, _viewModel.StartWithWindows, _viewModel.ThemeMode));
+            SaveCurrentSettings();
         }
     }
 
