@@ -534,7 +534,7 @@ impl MainWindow {
             });
         }
 
-        // Send button & Enter / Shift+Enter in composer
+        // Send button & Enter / Shift+Enter / Ctrl+V media paste in composer
         {
             let mw_ref = mw.clone();
             send_btn.connect_clicked(move |_| mw_ref.submit_composer());
@@ -549,9 +549,41 @@ impl MainWindow {
                     mw_ref.submit_composer();
                     return gtk4::glib::Propagation::Stop;
                 }
+                if state.contains(gdk::ModifierType::CONTROL_MASK)
+                    && (key == gdk::Key::v || key == gdk::Key::V)
+                    && mw_ref.try_paste_clipboard_media()
+                {
+                    return gtk4::glib::Propagation::Stop;
+                }
                 gtk4::glib::Propagation::Proceed
             });
             composer_view.add_controller(key_ctrl);
+        }
+        {
+            let mw_ref = mw.clone();
+            composer_view.connect_paste_clipboard(move |tv| {
+                if mw_ref.try_paste_clipboard_media() {
+                    tv.stop_signal_emission_by_name("paste-clipboard");
+                }
+            });
+        }
+        {
+            let drop_target = gtk4::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+            let mw_ref = mw.clone();
+            drop_target.connect_drop(move |_target, value, _x, _y| {
+                if let Ok(file_list) = value.get::<gdk::FileList>() {
+                    let mut sent_any = false;
+                    for file in file_list.files() {
+                        if let Some(path) = file.path() {
+                            mw_ref.send_file_path(path);
+                            sent_any = true;
+                        }
+                    }
+                    return sent_any;
+                }
+                false
+            });
+            chat_content_box.add_controller(drop_target);
         }
 
         // Attachment file chooser
@@ -1213,6 +1245,22 @@ impl MainWindow {
         }
         menu.append(&emoji_row);
 
+        let copy_btn = gtk4::Button::with_label("Copia");
+        copy_btn.add_css_class("flat");
+        {
+            let mw = self.clone();
+            let body = msg.body.clone();
+            let pop = popover.clone();
+            copy_btn.connect_clicked(move |_| {
+                pop.popdown();
+                if let Some(display) = gdk::Display::default() {
+                    display.clipboard().set_text(&body);
+                    mw.ctx.emit(UiEvent::InfoToast("Messaggio copiato negli appunti".into()));
+                }
+            });
+        }
+        menu.append(&copy_btn);
+
         let reply_btn = gtk4::Button::with_label("Rispondi");
         reply_btn.add_css_class("flat");
         {
@@ -1358,6 +1406,139 @@ impl MainWindow {
         });
     }
 
+    fn try_paste_clipboard_media(&self) -> bool {
+        let has_active_room = self.ctx.data.lock().unwrap().selected_room_id.is_some();
+        if !has_active_room {
+            return false;
+        }
+        let Some(display) = gdk::Display::default() else {
+            return false;
+        };
+        let clipboard = display.clipboard();
+        let formats = clipboard.formats();
+
+        if formats.contains_type(gdk::FileList::static_type()) {
+            let ctx = self.ctx.clone();
+            clipboard.read_value_async(
+                gdk::FileList::static_type(),
+                gtk4::glib::Priority::DEFAULT,
+                gio::Cancellable::NONE,
+                move |res| {
+                    if let Ok(value) = res {
+                        if let Ok(file_list) = value.get::<gdk::FileList>() {
+                            for file in file_list.files() {
+                                if let Some(path) = file.path() {
+                                    Self::send_file_path_with_ctx(ctx.clone(), path);
+                                }
+                            }
+                        }
+                    }
+                },
+            );
+            return true;
+        }
+
+        let has_image = formats.contains_type(gdk::Texture::static_type())
+            || formats.contain_mime_type("image/png")
+            || formats.contain_mime_type("image/jpeg")
+            || formats.contain_mime_type("image/webp")
+            || formats.contain_mime_type("image/bmp");
+        if has_image {
+            let ctx = self.ctx.clone();
+            clipboard.read_texture_async(gio::Cancellable::NONE, move |res| {
+                match res {
+                    Ok(Some(texture)) => {
+                        let png_bytes = texture.save_to_png_bytes();
+                        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+                        let filename = format!("immagine-{ts}.png");
+                        Self::send_media_bytes_with_ctx(
+                            ctx.clone(),
+                            filename,
+                            "image/png".to_string(),
+                            png_bytes.to_vec(),
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        ctx.emit(UiEvent::ErrorToast(format!(
+                            "Impossibile leggere immagine dagli appunti: {err}"
+                        )));
+                    }
+                }
+            });
+            return true;
+        }
+
+        false
+    }
+
+    fn send_file_path(&self, path: std::path::PathBuf) {
+        Self::send_file_path_with_ctx(self.ctx.clone(), path);
+    }
+
+    fn send_file_path_with_ctx(ctx: AppContext, path: std::path::PathBuf) {
+        let (creds, room_id) = {
+            let data = ctx.data.lock().unwrap();
+            (data.credentials.clone(), data.selected_room_id.clone())
+        };
+        let (Some(_), Some(_)) = (creds, room_id) else {
+            return;
+        };
+        let ctx_bg = ctx.clone();
+        ctx.runtime.spawn(async move {
+            match tokio::fs::read(&path).await {
+                Ok(bytes) => {
+                    let filename = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("allegato")
+                        .to_string();
+                    let mime = guess_mime(&filename).to_string();
+                    Self::send_media_bytes_with_ctx(ctx_bg, filename, mime, bytes);
+                }
+                Err(err) => ctx_bg.emit(UiEvent::ErrorToast(format!(
+                    "Impossibile leggere il file: {err}"
+                ))),
+            }
+        });
+    }
+
+    fn send_media_bytes_with_ctx(ctx: AppContext, filename: String, mime: String, bytes: Vec<u8>) {
+        let (creds, room_id) = {
+            let data = ctx.data.lock().unwrap();
+            (data.credentials.clone(), data.selected_room_id.clone())
+        };
+        let (Some(creds), Some(room_id)) = (creds, room_id) else {
+            return;
+        };
+        let ctx_bg = ctx.clone();
+        ctx.runtime.spawn(async move {
+            let size = bytes.len();
+            match ctx_bg
+                .matrix
+                .upload_media(&creds, &filename, &mime, bytes)
+                .await
+            {
+                Ok(mxc) => {
+                    if let Err(err) = ctx_bg
+                        .matrix
+                        .send_media_message(&creds, &room_id, &mxc, &filename, &mime, size)
+                        .await
+                    {
+                        ctx_bg.emit(UiEvent::ErrorToast(format!(
+                            "Invio allegato fallito: {err}"
+                        )));
+                    } else {
+                        ctx_bg.emit(UiEvent::InfoToast(format!("Allegato inviato: {filename}")));
+                    }
+                }
+                Err(err) => ctx_bg.emit(UiEvent::ErrorToast(format!(
+                    "Upload fallito: {err}"
+                ))),
+            }
+        });
+    }
+
     fn open_file_attachment_dialog(&self) {
         let dialog = gtk4::FileDialog::builder()
             .title("Seleziona file da inviare")
@@ -1370,50 +1551,7 @@ impl MainWindow {
             let Some(path) = file.path() else {
                 return;
             };
-            let (creds, room_id) = {
-                let data = ctx.data.lock().unwrap();
-                (data.credentials.clone(), data.selected_room_id.clone())
-            };
-            let (Some(creds), Some(room_id)) = (creds, room_id) else {
-                return;
-            };
-            let ctx_bg = ctx.clone();
-            ctx.runtime.spawn(async move {
-                match tokio::fs::read(&path).await {
-                    Ok(bytes) => {
-                        let filename = path
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("allegato")
-                            .to_string();
-                        let mime = guess_mime(&filename).to_string();
-                        let size = bytes.len();
-                        match ctx_bg
-                            .matrix
-                            .upload_media(&creds, &filename, &mime, bytes)
-                            .await
-                        {
-                            Ok(mxc) => {
-                                if let Err(err) = ctx_bg
-                                    .matrix
-                                    .send_media_message(&creds, &room_id, &mxc, &filename, &mime, size)
-                                    .await
-                                {
-                                    ctx_bg.emit(UiEvent::ErrorToast(format!(
-                                        "Invio allegato fallito: {err}"
-                                    )));
-                                }
-                            }
-                            Err(err) => ctx_bg.emit(UiEvent::ErrorToast(format!(
-                                "Upload fallito: {err}"
-                            ))),
-                        }
-                    }
-                    Err(err) => ctx_bg.emit(UiEvent::ErrorToast(format!(
-                        "Impossibile leggere il file: {err}"
-                    ))),
-                }
-            });
+            Self::send_file_path_with_ctx(ctx, path);
         });
     }
 
@@ -1615,14 +1753,38 @@ fn guess_mime(filename: &str) -> &'static str {
         "image/webp"
     } else if lower.ends_with(".gif") {
         "image/gif"
-    } else if lower.ends_with(".mp4") {
+    } else if lower.ends_with(".bmp") {
+        "image/bmp"
+    } else if lower.ends_with(".heic") || lower.ends_with(".heif") {
+        "image/heic"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".mp4") || lower.ends_with(".m4v") {
         "video/mp4"
+    } else if lower.ends_with(".mov") {
+        "video/quicktime"
+    } else if lower.ends_with(".webm") {
+        "video/webm"
+    } else if lower.ends_with(".mkv") {
+        "video/x-matroska"
+    } else if lower.ends_with(".avi") {
+        "video/x-msvideo"
     } else if lower.ends_with(".mp3") {
         "audio/mpeg"
-    } else if lower.ends_with(".ogg") {
+    } else if lower.ends_with(".ogg") || lower.ends_with(".opus") {
         "audio/ogg"
+    } else if lower.ends_with(".wav") {
+        "audio/wav"
+    } else if lower.ends_with(".m4a") {
+        "audio/mp4"
+    } else if lower.ends_with(".flac") {
+        "audio/flac"
     } else if lower.ends_with(".pdf") {
         "application/pdf"
+    } else if lower.ends_with(".zip") {
+        "application/zip"
+    } else if lower.ends_with(".txt") {
+        "text/plain"
     } else {
         "application/octet-stream"
     }
