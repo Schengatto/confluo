@@ -21,10 +21,20 @@ import (
 )
 
 type Config struct {
-	BaseDomain     string // e.g. "relay.confluo.app" (subdomains: <slug>.relay.confluo.app)
-	CheckoutBase   string // e.g. "https://confluo.app/relay/checkout?slug="
-	WebhookSecret  string
-	RequestTimeout time.Duration
+	BaseDomain               string // e.g. "relay.confluo.app" (subdomains: <slug>.relay.confluo.app)
+	CheckoutBase             string // e.g. "https://confluo.app/relay/checkout?slug="
+	WebhookSecret            string
+	RequestTimeout           time.Duration
+	PoWDifficulty            int // leading zero bits (default 20)
+	PoWSecret                string
+	PoWTTL                   time.Duration
+	DisablePoW               bool
+	MaxTrialsPerIPPerHour    int
+	MaxTrialsPerSubnetPerDay int
+	MaxTrialsGlobalPerHour   int
+	MaxTrialsGlobalPerDay    int
+	NeverConnectedTTL        time.Duration
+	ExpiredAccountTTL        time.Duration
 }
 
 type tunnelSession struct {
@@ -127,14 +137,19 @@ type slugStats struct {
 }
 
 type Server struct {
-	cfg       Config
-	store     *store.Store
-	startedAt time.Time
-	mu        sync.RWMutex
-	sessions  map[string]*tunnelSession
-	stats     map[string]*slugStats
-	trialMu   sync.Mutex
-	trialHits map[string][]time.Time
+	cfg            Config
+	store          *store.Store
+	startedAt      time.Time
+	powSecret      []byte
+	mu             sync.RWMutex
+	sessions       map[string]*tunnelSession
+	stats          map[string]*slugStats
+	trialMu        sync.Mutex
+	trialHits      map[string][]time.Time
+	challengeHits  map[string][]time.Time
+	subnetHits     map[string][]time.Time
+	globalHits     []time.Time
+	usedChallenges map[string]time.Time
 }
 
 func New(cfg Config, st *store.Store) *Server {
@@ -147,13 +162,48 @@ func New(cfg Config, st *store.Store) *Server {
 	if cfg.RequestTimeout <= 0 {
 		cfg.RequestTimeout = 125 * time.Second // accommodates Matrix long-poll and STT transcriptions
 	}
+	if cfg.PoWDifficulty <= 0 {
+		cfg.PoWDifficulty = DefaultPoWDifficulty
+	}
+	if cfg.PoWTTL <= 0 {
+		cfg.PoWTTL = DefaultPoWTTL
+	}
+	if cfg.MaxTrialsPerIPPerHour <= 0 {
+		cfg.MaxTrialsPerIPPerHour = DefaultMaxTrialsPerIPPerHour
+	}
+	if cfg.MaxTrialsPerSubnetPerDay <= 0 {
+		cfg.MaxTrialsPerSubnetPerDay = DefaultMaxTrialsPerSubnetPerDay
+	}
+	if cfg.MaxTrialsGlobalPerHour <= 0 {
+		cfg.MaxTrialsGlobalPerHour = DefaultMaxTrialsGlobalPerHour
+	}
+	if cfg.MaxTrialsGlobalPerDay <= 0 {
+		cfg.MaxTrialsGlobalPerDay = DefaultMaxTrialsGlobalPerDay
+	}
+	if cfg.NeverConnectedTTL <= 0 {
+		cfg.NeverConnectedTTL = store.DefaultNeverConnectedTTL
+	}
+	if cfg.ExpiredAccountTTL <= 0 {
+		cfg.ExpiredAccountTTL = store.DefaultExpiredAccountTTL
+	}
+	st.SetPruneTTLs(cfg.NeverConnectedTTL, cfg.ExpiredAccountTTL)
+	var powSecret []byte
+	if cfg.PoWSecret != "" {
+		powSecret = []byte(cfg.PoWSecret)
+	} else {
+		powSecret = generateRandomSecret()
+	}
 	return &Server{
-		cfg:       cfg,
-		store:     st,
-		startedAt: st.Now(),
-		sessions:  make(map[string]*tunnelSession),
-		stats:     make(map[string]*slugStats),
-		trialHits: make(map[string][]time.Time),
+		cfg:            cfg,
+		store:          st,
+		startedAt:      st.Now(),
+		powSecret:      powSecret,
+		sessions:       make(map[string]*tunnelSession),
+		stats:          make(map[string]*slugStats),
+		trialHits:      make(map[string][]time.Time),
+		challengeHits:  make(map[string][]time.Time),
+		subnetHits:     make(map[string][]time.Time),
+		usedChallenges: make(map[string]time.Time),
 	}
 }
 
@@ -169,6 +219,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	case r.URL.Path == "/internal/tls-ask" && r.Method == http.MethodGet:
 		s.handleTLSAsk(w, r)
+	case r.URL.Path == "/api/v1/trials/challenge" && r.Method == http.MethodGet:
+		s.handleTrialChallenge(w, r)
 	case r.URL.Path == "/api/v1/trials" && r.Method == http.MethodPost:
 		s.handleCreateTrial(w, r)
 	case r.URL.Path == "/api/v1/status" && r.Method == http.MethodGet:
@@ -226,51 +278,18 @@ func (s *Server) handleTLSAsk(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
+	if acc.EffectiveStatus(s.store.Now()) == "expired" {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	s.mu.RLock()
+	_, connected := s.sessions[slug]
+	s.mu.RUnlock()
+	if acc.LastConnectedAt.IsZero() && !connected && acc.PaidUntil.IsZero() {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	w.WriteHeader(http.StatusOK)
-}
-
-func (s *Server) allowTrialRequest(remoteAddr string) bool {
-	ip := stripPort(remoteAddr)
-	now := s.store.Now()
-	cutoff := now.Add(-1 * time.Hour)
-
-	s.trialMu.Lock()
-	defer s.trialMu.Unlock()
-	kept := s.trialHits[ip][:0]
-	for _, ts := range s.trialHits[ip] {
-		if ts.After(cutoff) {
-			kept = append(kept, ts)
-		}
-	}
-	if len(kept) >= 5 {
-		s.trialHits[ip] = kept
-		return false
-	}
-	s.trialHits[ip] = append(kept, now)
-	return true
-}
-
-func (s *Server) handleCreateTrial(w http.ResponseWriter, r *http.Request) {
-	if !s.allowTrialRequest(r.RemoteAddr) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many trial requests, try again later"})
-		return
-	}
-	acc, token, err := s.store.CreateTrial()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to provision trial"})
-		return
-	}
-	domain := fmt.Sprintf("%s.%s", acc.Slug, s.cfg.BaseDomain)
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"slug":             acc.Slug,
-		"domain":           domain,
-		"homeserver_url":   "https://" + domain,
-		"token":            token,
-		"status":           "trial",
-		"trial_expires_at": acc.TrialExpiresAt.Format(time.RFC3339),
-		"checkout_url":     s.cfg.CheckoutBase + acc.Slug,
-		"pricing":          store.DefaultPricing(),
-	})
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -387,6 +406,9 @@ func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
 	st.ConnectedSince = now
 	st.LastSeenAt = now
 	s.mu.Unlock()
+	if err := s.store.MarkConnected(acc.Slug); err != nil {
+		log.Printf("relay: failed to persist last_connected_at slug=%s: %v", acc.Slug, err)
+	}
 
 	log.Printf("relay: tunnel connected slug=%s", acc.Slug)
 	go session.readLoop(func() {

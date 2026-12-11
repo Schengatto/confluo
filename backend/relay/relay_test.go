@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -76,12 +77,13 @@ func TestEndToEndRelayTunnelAndBilling(t *testing.T) {
 	relaySrv := server.New(server.Config{
 		BaseDomain:    "relay.confluo.app",
 		WebhookSecret: webhookSecret,
+		PoWDifficulty: 8,
 	}, st)
 	ts := httptest.NewServer(relaySrv)
 	defer ts.Close()
 
-	// 1. Provision a 30-day free trial.
-	resp, err := http.Post(ts.URL+"/api/v1/trials", "application/json", nil)
+	// 1. Provision a 30-day free trial via PoW challenge.
+	resp, err := postTrialWithPoW(ts.URL, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,6 +103,16 @@ func TestEndToEndRelayTunnelAndBilling(t *testing.T) {
 	}
 	if trial.Pricing.TrialDays != 30 || trial.Pricing.MonthlyEUR != 2.99 || trial.Pricing.YearlyEUR != 29.00 {
 		t.Fatalf("unexpected pricing: %+v", trial.Pricing)
+	}
+
+	// Before the tunnel ever connects, /internal/tls-ask must deny cert issuance for ghost trials.
+	askBefore, err := http.Get(ts.URL + "/internal/tls-ask?domain=" + url.QueryEscape(trial.Domain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = askBefore.Body.Close()
+	if askBefore.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on /internal/tls-ask before first tunnel connect, got %d", askBefore.StatusCode)
 	}
 
 	// 2. Start the home-PC relay client.
@@ -137,6 +149,16 @@ func TestEndToEndRelayTunnelAndBilling(t *testing.T) {
 	}
 	if !connected {
 		t.Fatal("relay client did not connect in time")
+	}
+
+	// Once connected, /internal/tls-ask allows certificate issuance.
+	askAfter, err := http.Get(ts.URL + "/internal/tls-ask?domain=" + url.QueryEscape(trial.Domain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = askAfter.Body.Close()
+	if askAfter.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /internal/tls-ask after tunnel connect, got %d", askAfter.StatusCode)
 	}
 
 	// 3. Mobile app hits Matrix client endpoint through subdomain.
@@ -325,5 +347,312 @@ func TestEndToEndRelayTunnelAndBilling(t *testing.T) {
 	}
 	if !disconnected {
 		t.Fatal("expected connected count to drop to 0 after client cancel")
+	}
+}
+
+type testChallenge struct {
+	Challenge  string `json:"challenge"`
+	Difficulty int    `json:"difficulty"`
+	ExpiresAt  int64  `json:"expires_at"`
+	Signature  string `json:"signature"`
+}
+
+func solveTestPoW(challenge string, difficulty int) string {
+	if difficulty <= 0 {
+		return "0"
+	}
+	fullBytes := difficulty / 8
+	remBits := difficulty % 8
+	mask := byte(0xFF << (8 - remBits))
+	for n := 0; ; n++ {
+		nonce := fmt.Sprintf("%d", n)
+		d := sha256.Sum256([]byte(challenge + ":" + nonce))
+		ok := true
+		for i := 0; i < fullBytes; i++ {
+			if d[i] != 0 {
+				ok = false
+				break
+			}
+		}
+		if ok && remBits > 0 && d[fullBytes]&mask != 0 {
+			ok = false
+		}
+		if ok {
+			return nonce
+		}
+	}
+}
+
+func fetchTestChallenge(baseURL, xff string) (testChallenge, error) {
+	req, _ := http.NewRequest(http.MethodGet, baseURL+"/api/v1/trials/challenge", nil)
+	if xff != "" {
+		req.Header.Set("X-Forwarded-For", xff)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return testChallenge{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return testChallenge{}, fmt.Errorf("challenge status %d", resp.StatusCode)
+	}
+	var ch testChallenge
+	if err := json.NewDecoder(resp.Body).Decode(&ch); err != nil {
+		return testChallenge{}, err
+	}
+	return ch, nil
+}
+
+func postTrialWithPoW(baseURL, xff string) (*http.Response, error) {
+	ch, err := fetchTestChallenge(baseURL, xff)
+	if err != nil {
+		return nil, err
+	}
+	nonce := solveTestPoW(ch.Challenge, ch.Difficulty)
+	payload, _ := json.Marshal(map[string]any{
+		"challenge":  ch.Challenge,
+		"difficulty": ch.Difficulty,
+		"expires_at": ch.ExpiresAt,
+		"signature":  ch.Signature,
+		"nonce":      nonce,
+	})
+	req, _ := http.NewRequest(http.MethodPost, baseURL+"/api/v1/trials", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	if xff != "" {
+		req.Header.Set("X-Forwarded-For", xff)
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func TestTrialPoWValidationAndReplayProtection(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	st, err := store.New("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SetClock(func() time.Time { return now })
+
+	srv := server.New(server.Config{
+		BaseDomain:            "relay.confluo.app",
+		PoWDifficulty:         10,
+		MaxTrialsPerIPPerHour: 10,
+	}, st)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	// Missing PoW body must be rejected.
+	r, err := http.Post(ts.URL+"/api/v1/trials", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty PoW, got %d", r.StatusCode)
+	}
+
+	ch, err := fetchTestChallenge(ts.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := solveTestPoW(ch.Challenge, ch.Difficulty)
+	validBody, _ := json.Marshal(map[string]any{
+		"challenge":  ch.Challenge,
+		"difficulty": ch.Difficulty,
+		"expires_at": ch.ExpiresAt,
+		"signature":  ch.Signature,
+		"nonce":      nonce,
+	})
+
+	// Tampered signature must fail.
+	badSigBody, _ := json.Marshal(map[string]any{
+		"challenge":  ch.Challenge,
+		"difficulty": ch.Difficulty,
+		"expires_at": ch.ExpiresAt,
+		"signature":  "deadbeef",
+		"nonce":      nonce,
+	})
+	r, _ = http.Post(ts.URL+"/api/v1/trials", "application/json", bytes.NewReader(badSigBody))
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid signature, got %d", r.StatusCode)
+	}
+
+	// Valid PoW succeeds.
+	r, _ = http.Post(ts.URL+"/api/v1/trials", "application/json", bytes.NewReader(validBody))
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for valid PoW, got %d", r.StatusCode)
+	}
+
+	// Replaying the exact same PoW must fail.
+	r, _ = http.Post(ts.URL+"/api/v1/trials", "application/json", bytes.NewReader(validBody))
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for replayed PoW, got %d", r.StatusCode)
+	}
+
+	// Expired challenge must fail.
+	ch2, err := fetchTestChallenge(ts.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce2 := solveTestPoW(ch2.Challenge, ch2.Difficulty)
+	now = now.Add(10 * time.Minute)
+	expBody, _ := json.Marshal(map[string]any{
+		"challenge":  ch2.Challenge,
+		"difficulty": ch2.Difficulty,
+		"expires_at": ch2.ExpiresAt,
+		"signature":  ch2.Signature,
+		"nonce":      nonce2,
+	})
+	r, _ = http.Post(ts.URL+"/api/v1/trials", "application/json", bytes.NewReader(expBody))
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for expired PoW, got %d", r.StatusCode)
+	}
+}
+
+func TestTrialRateLimitsAndXFFSpoofing(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	st, err := store.New("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SetClock(func() time.Time { return now })
+
+	srv := server.New(server.Config{
+		BaseDomain:               "relay.confluo.app",
+		PoWDifficulty:            8,
+		MaxTrialsPerIPPerHour:    2,
+		MaxTrialsPerSubnetPerDay: 3,
+		MaxTrialsGlobalPerHour:   4,
+		MaxTrialsGlobalPerDay:    10,
+	}, st)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	// Spoofing leftmost X-Forwarded-For (single header or multiple headers) must NOT bypass per-IP limit.
+	for i, xff := range []string{"1.1.1.1, 198.51.100.10", "2.2.2.2, 198.51.100.10"} {
+		resp, err := postTrialWithPoW(ts.URL, xff)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("request %d expected 201, got %d", i+1, resp.StatusCode)
+		}
+	}
+	// Multiple X-Forwarded-For header lines: attacker sends spoofed first header, proxy appends second header.
+	chMulti, err := fetchTestChallenge(ts.URL, "198.51.100.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	multiPayload, _ := json.Marshal(map[string]any{
+		"challenge":  chMulti.Challenge,
+		"difficulty": chMulti.Difficulty,
+		"expires_at": chMulti.ExpiresAt,
+		"signature":  chMulti.Signature,
+		"nonce":      solveTestPoW(chMulti.Challenge, chMulti.Difficulty),
+	})
+	multiReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/trials", bytes.NewReader(multiPayload))
+	multiReq.Header.Set("Content-Type", "application/json")
+	multiReq.Header.Add("X-Forwarded-For", "3.3.3.3")
+	multiReq.Header.Add("X-Forwarded-For", "198.51.100.10")
+	resp, err := http.DefaultClient.Do(multiReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on 3rd request via multi-header XFF from same real IP, got %d", resp.StatusCode)
+	}
+
+	// Another IP in the same /24 succeeds once (3rd in subnet), then 4th in subnet is blocked.
+	resp, err = postTrialWithPoW(ts.URL, "198.51.100.20")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for 3rd request in /24, got %d", resp.StatusCode)
+	}
+	resp, err = postTrialWithPoW(ts.URL, "198.51.100.21")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on 4th request in same /24, got %d", resp.StatusCode)
+	}
+
+	// Different /24 hits global hourly limit (4 total allowed; 5th blocked).
+	resp, err = postTrialWithPoW(ts.URL, "203.0.113.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for 4th global request, got %d", resp.StatusCode)
+	}
+	resp, err = postTrialWithPoW(ts.URL, "203.0.114.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on 5th global request in same hour, got %d", resp.StatusCode)
+	}
+}
+
+func TestStoreGCAndAccountCap(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	st, err := store.New("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SetClock(func() time.Time { return now })
+	st.SetMaxAccounts(2)
+
+	ghost, _, err := st.CreateTrial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	connected, _, err := st.CreateTrial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkConnected(connected.Slug); err != nil {
+		t.Fatal(err)
+	}
+
+	// Capacity reached before 24h -> CreateTrial fails with ErrStoreFull.
+	if _, _, err := st.CreateTrial(); err != store.ErrStoreFull {
+		t.Fatalf("expected ErrStoreFull, got %v", err)
+	}
+
+	// Advance 25h: ghost trial was never connected, so CreateTrial auto-prunes it and succeeds.
+	now = now.Add(25 * time.Hour)
+	replacement, _, err := st.CreateTrial()
+	if err != nil {
+		t.Fatalf("expected CreateTrial to succeed after auto-pruning ghost: %v", err)
+	}
+	if _, exists := st.GetBySlug(ghost.Slug); exists {
+		t.Fatal("ghost account should have been pruned")
+	}
+	if _, exists := st.GetBySlug(connected.Slug); !exists {
+		t.Fatal("connected account must not be pruned at 25h")
+	}
+	if _, exists := st.GetBySlug(replacement.Slug); !exists {
+		t.Fatal("replacement account should exist")
+	}
+
+	// Advance 65 days: connected trial expired >30d ago and should be pruned by PruneStale.
+	now = now.Add(65 * 24 * time.Hour)
+	removed := st.PruneStale(store.DefaultNeverConnectedTTL, store.DefaultExpiredAccountTTL)
+	if len(removed) != 2 {
+		t.Fatalf("expected 2 pruned accounts, got %d", len(removed))
+	}
+	if len(st.List()) != 0 {
+		t.Fatalf("expected 0 remaining accounts, got %d", len(st.List()))
 	}
 }
