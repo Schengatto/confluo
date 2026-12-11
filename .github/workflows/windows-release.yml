@@ -94,6 +94,7 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
           gh release upload "$TAG" \
+            --repo "${{ github.repository }}" \
             dist/Confluo-Setup-x64.exe \
             dist/confluo-windows-x64.zip \
             --clobber

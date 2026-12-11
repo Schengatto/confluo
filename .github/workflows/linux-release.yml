@@ -103,6 +103,7 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
           gh release upload "$TAG" \
+            --repo "${{ github.repository }}" \
             dist/confluo-linux-x86_64.tar.gz \
             dist/confluo-linux-x86_64.deb \
             dist/confluo-linux-x86_64.rpm \
