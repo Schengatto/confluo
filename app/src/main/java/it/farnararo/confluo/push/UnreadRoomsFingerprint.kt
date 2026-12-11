@@ -36,6 +36,67 @@ internal fun roomsWithNewActivity(
         effectiveUnread(room) > seen.unreadCount
 }
 
+/** Azione da eseguire sulla notifica dei messaggi in base allo stato non letto corrente. */
+internal sealed interface UnreadNotificationAction {
+    data object NoOp : UnreadNotificationAction
+    data object Cancel : UnreadNotificationAction
+    data class Show(
+        val topRoom: ChatRoomSummary,
+        val totalUnread: Int,
+        val unreadRoomCount: Int,
+        val silent: Boolean,
+    ) : UnreadNotificationAction
+}
+
+internal fun resolveUnreadNotificationAction(
+    unreadRooms: List<ChatRoomSummary>,
+    previous: Map<String, SeenUnreadState>,
+    hasActiveNotification: Boolean,
+): UnreadNotificationAction {
+    if (unreadRooms.isEmpty()) return UnreadNotificationAction.Cancel
+    val fresh = roomsWithNewActivity(unreadRooms, previous)
+    val totalUnread = unreadRooms.sumOf { effectiveUnread(it) }
+    if (fresh.isNotEmpty()) {
+        return UnreadNotificationAction.Show(
+            topRoom = latestActiveRoom(fresh),
+            totalUnread = totalUnread,
+            unreadRoomCount = unreadRooms.size,
+            silent = false,
+        )
+    }
+    val current = unreadStateOf(unreadRooms)
+    if (hasActiveNotification && current != previous) {
+        return UnreadNotificationAction.Show(
+            topRoom = latestActiveRoom(unreadRooms),
+            totalUnread = totalUnread,
+            unreadRoomCount = unreadRooms.size,
+            silent = true,
+        )
+    }
+    return UnreadNotificationAction.NoOp
+}
+
+/**
+ * Aggiorna lo stato visto dopo una lettura senza "bruciare" eventuali attività nuove di altre
+ * stanze che devono ancora essere notificate: rimuove le stanze lette e abbassa i conteggi
+ * diminuiti, ma non aggiunge né alza stanze non ancora notificate.
+ */
+internal fun pruneSeenStateAfterRead(
+    previous: Map<String, SeenUnreadState>,
+    current: Map<String, SeenUnreadState>,
+): Map<String, SeenUnreadState> {
+    if (current.isEmpty()) return emptyMap()
+    val updated = LinkedHashMap<String, SeenUnreadState>(previous.size)
+    for ((roomId, seen) in previous) {
+        val now = current[roomId] ?: continue
+        updated[roomId] = SeenUnreadState(
+            unreadCount = minOf(seen.unreadCount, now.unreadCount),
+            lastTimestampMs = minOf(seen.lastTimestampMs, now.lastTimestampMs),
+        )
+    }
+    return updated
+}
+
 /** Una riga per stanza: `roomId<TAB>unread<TAB>timestamp`, ordinate per ID. */
 internal fun encodeSeenUnreadState(state: Map<String, SeenUnreadState>): String =
     state.entries

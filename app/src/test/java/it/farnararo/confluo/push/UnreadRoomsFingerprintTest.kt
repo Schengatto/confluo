@@ -122,4 +122,117 @@ class UnreadRoomsFingerprintTest {
             encodeSeenUnreadState(unreadStateOf(listOf(b, a))),
         )
     }
+
+    @Test
+    fun resolveActionCancelsWhenNoUnreadRoomsRemain() {
+        val previous = unreadStateOf(listOf(room("!a", 1_000, unreadCount = 2)))
+
+        val action = resolveUnreadNotificationAction(
+            unreadRooms = emptyList(),
+            previous = previous,
+            hasActiveNotification = true,
+        )
+
+        assertEquals(UnreadNotificationAction.Cancel, action)
+    }
+
+    @Test
+    fun resolveActionSilentlyRefreshesActiveNotificationWhenOneRoomIsRead() {
+        val roomA = room("!a", 1_000, unreadCount = 2)
+        val roomB = room("!b", 2_000, unreadCount = 1)
+        val previous = unreadStateOf(listOf(roomA, roomB))
+
+        // !b è stata letta, resta solo !a e la notifica di sistema è ancora visibile.
+        val action = resolveUnreadNotificationAction(
+            unreadRooms = listOf(roomA),
+            previous = previous,
+            hasActiveNotification = true,
+        )
+
+        assertEquals(
+            UnreadNotificationAction.Show(
+                topRoom = roomA,
+                totalUnread = 2,
+                unreadRoomCount = 1,
+                silent = true,
+            ),
+            action,
+        )
+    }
+
+    @Test
+    fun resolveActionDoesNotRecreateDismissedNotificationAfterRead() {
+        val roomA = room("!a", 1_000, unreadCount = 2)
+        val roomB = room("!b", 2_000, unreadCount = 1)
+        val previous = unreadStateOf(listOf(roomA, roomB))
+
+        val action = resolveUnreadNotificationAction(
+            unreadRooms = listOf(roomA),
+            previous = previous,
+            hasActiveNotification = false,
+        )
+
+        assertEquals(UnreadNotificationAction.NoOp, action)
+    }
+
+    @Test
+    fun resolveActionAlertsOnNewActivity() {
+        val roomA = room("!a", 1_000, unreadCount = 1)
+        val roomB = room("!b", 3_000, unreadCount = 2)
+        val previous = unreadStateOf(listOf(roomA))
+
+        val action = resolveUnreadNotificationAction(
+            unreadRooms = listOf(roomA, roomB),
+            previous = previous,
+            hasActiveNotification = true,
+        )
+
+        assertEquals(
+            UnreadNotificationAction.Show(
+                topRoom = roomB,
+                totalUnread = 3,
+                unreadRoomCount = 2,
+                silent = false,
+            ),
+            action,
+        )
+    }
+
+    @Test
+    fun pruneSeenStateDropsReadRoomWithoutMaskingUnnotifiedActivity() {
+        val previous = unreadStateOf(listOf(room("!a", 1_000, unreadCount = 2), room("!b", 2_000, unreadCount = 1)))
+        // !a è stata letta, nel frattempo !b ha ricevuto un nuovo messaggio e !c è nuova.
+        val currentRooms = listOf(room("!b", 3_000, unreadCount = 2), room("!c", 4_000, unreadCount = 1))
+        val pruned = pruneSeenStateAfterRead(previous, unreadStateOf(currentRooms))
+
+        assertEquals(mapOf("!b" to SeenUnreadState(unreadCount = 1, lastTimestampMs = 2_000)), pruned)
+        assertEquals(listOf("!b", "!c"), roomsWithNewActivity(currentRooms, pruned).map { it.id })
+    }
+
+    @Test
+    fun resolveActionIsNoOpWhenActiveNotificationStateUnchanged() {
+        val roomA = room("!a", 1_000, unreadCount = 2)
+        val previous = unreadStateOf(listOf(roomA))
+
+        val action = resolveUnreadNotificationAction(
+            unreadRooms = listOf(roomA),
+            previous = previous,
+            hasActiveNotification = true,
+        )
+
+        assertEquals(UnreadNotificationAction.NoOp, action)
+    }
+
+    @Test
+    fun pruneSeenStateHandlesEmptyCurrentAndDecreasedUnreadCount() {
+        val previous = unreadStateOf(listOf(room("!a", 2_000, unreadCount = 5)))
+
+        assertTrue(pruneSeenStateAfterRead(previous, emptyMap()).isEmpty())
+
+        val decreased = unreadStateOf(listOf(room("!a", 2_000, unreadCount = 2)))
+        assertEquals(
+            mapOf("!a" to SeenUnreadState(unreadCount = 2, lastTimestampMs = 2_000)),
+            pruneSeenStateAfterRead(previous, decreased),
+        )
+    }
 }

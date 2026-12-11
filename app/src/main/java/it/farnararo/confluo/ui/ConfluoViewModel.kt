@@ -40,6 +40,7 @@ import it.farnararo.confluo.model.mergeTimelines
 import it.farnararo.confluo.model.mergedRoomIdFor
 import it.farnararo.confluo.model.resolveOutgoingRoomId
 import it.farnararo.confluo.push.ConfluoSyncService
+import it.farnararo.confluo.push.NotificationHelper
 import it.farnararo.confluo.push.PushRegistrar
 import it.farnararo.confluo.push.PushSyncWorker
 import kotlinx.coroutines.Dispatchers
@@ -477,8 +478,15 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleUnreadRoom(roomId: String, currentlyUnread: Boolean) {
+        val targetIds = resolveTargetRoomIds(roomId)
+        if (currentlyUnread) {
+            manager.markRoomsReadOptimistically(targetIds)
+            viewModelScope.launch(Dispatchers.IO) {
+                NotificationHelper.syncNotificationAfterRead(app)
+            }
+        }
         viewModelScope.launch {
-            resolveTargetRoomIds(roomId).forEach { id ->
+            targetIds.forEach { id ->
                 manager.setRoomUnread(id, !currentlyUnread)
             }
         }
@@ -541,6 +549,16 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         if (_activeRoomId.value == roomId &&
             (activeTimelineSessions.isNotEmpty() || timelineJobs.any { it.isActive })
         ) {
+            val unreadMembers = openMemberSummaries()
+                .filter { it.unreadCount > 0 || it.isMarkedUnread }
+                .map { it.id }
+            if (unreadMembers.isNotEmpty()) {
+                manager.markRoomsReadOptimistically(unreadMembers)
+                manager.markRoomsReadOnServer(unreadMembers)
+                viewModelScope.launch(Dispatchers.IO) {
+                    NotificationHelper.syncNotificationAfterRead(app)
+                }
+            }
             return
         }
         closeRoom()
@@ -554,6 +572,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         val groupId = extractMergedGroupId(roomId)
         val group = groupId?.let { gid -> manager.mergedPayload.value.groups.firstOrNull { it.id == gid } }
         val targetRoomIds = group?.roomIds?.distinct()?.takeIf { it.isNotEmpty() } ?: listOf(roomId)
+        manager.markRoomsReadOptimistically(targetRoomIds)
+        viewModelScope.launch(Dispatchers.IO) {
+            NotificationHelper.syncNotificationAfterRead(app)
+        }
         openGroupDefaultRoomId = group?.defaultRoomId
         openMemberIds = targetRoomIds.toSet()
         outgoingSelector = if (groupId != null) MergedOutgoingSelector(openedAtMs = System.currentTimeMillis()) else null
@@ -684,6 +706,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             ) ?: newIds.firstOrNull()
         }
         if (added.isNotEmpty()) {
+            manager.markRoomsReadOptimistically(added)
+            viewModelScope.launch(Dispatchers.IO) {
+                NotificationHelper.syncNotificationAfterRead(app)
+            }
             timelineJobs += viewModelScope.launch {
                 openMemberSessions(generation, added)
             }

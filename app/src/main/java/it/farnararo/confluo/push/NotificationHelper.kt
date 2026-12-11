@@ -89,7 +89,8 @@ object NotificationHelper {
     /**
      * Notifica solo se almeno una stanza ha attività nuova rispetto all'ultimo stato visto
      * (più non letti o messaggio più recente). Lo stato visto viene sempre aggiornato, così
-     * leggere una chat non fa ri-notificare le altre ancora non lette.
+     * leggere una chat non fa ri-notificare le altre ancora non lette. Se una chat viene letta
+     * mentre la notifica è attiva, la cancella o la aggiorna silenziosamente con il conteggio residuo.
      */
     suspend fun notifyIfNewUnread(app: ConfluoApp) = notifyMutex.withLock {
         val rooms = app.matrixManager.rooms.value
@@ -98,33 +99,83 @@ object NotificationHelper {
         val unreadRooms = unreadRoomsForNotification(rooms)
         val previous = decodeSeenUnreadState(app.sessionStore.getLastNotifiedEventId())
         val current = unreadStateOf(unreadRooms)
-        val fresh = roomsWithNewActivity(unreadRooms, previous)
         if (current != previous) {
             app.sessionStore.setLastNotifiedEventId(encodeSeenUnreadState(current))
+        }
+        val action = resolveUnreadNotificationAction(
+            unreadRooms = unreadRooms,
+            previous = previous,
+            hasActiveNotification = isMessageNotificationActive(app),
+        )
+        applyNotificationAction(app, action)
+    }
+
+    /**
+     * Chiamato subito quando l'utente apre o segna come letta una chat: cancella o aggiorna
+     * silenziosamente la notifica di sistema senza aspettare il debounce del servizio di sync.
+     */
+    suspend fun syncNotificationAfterRead(app: ConfluoApp) = notifyMutex.withLock {
+        val rooms = app.matrixManager.rooms.value
+        if (rooms.isEmpty()) return@withLock
+        val unreadRooms = unreadRoomsForNotification(rooms)
+        val previous = decodeSeenUnreadState(app.sessionStore.getLastNotifiedEventId())
+        val current = unreadStateOf(unreadRooms)
+        val pruned = pruneSeenStateAfterRead(previous, current)
+        if (pruned != previous) {
+            app.sessionStore.setLastNotifiedEventId(encodeSeenUnreadState(pruned))
         }
         if (unreadRooms.isEmpty()) {
             NotificationManagerCompat.from(app).cancel(MESSAGE_NOTIFICATION_ID)
             return@withLock
         }
-        if (fresh.isEmpty()) return@withLock
-
-        val top = latestActiveRoom(fresh)
+        if (pruned == previous || !isMessageNotificationActive(app)) return@withLock
         val totalUnread = unreadRooms.sumOf { effectiveUnread(it) }
-        val title = if (unreadRooms.size == 1) {
-            "${top.network.displayName} • ${top.displayName}"
-        } else {
-            "$totalUnread nuovi messaggi in ${unreadRooms.size} chat"
-        }
-        val body = top.lastMessage.ifBlank { "Nuovo messaggio" }
-        showMessageNotification(
-            context = app,
-            notificationId = MESSAGE_NOTIFICATION_ID,
-            title = title,
-            body = body,
-            // Con una sola chat il tocco apre direttamente quella chat.
-            roomId = top.id.takeIf { unreadRooms.size == 1 },
-            extraRoomId = top.id,
+        applyNotificationAction(
+            app = app,
+            action = UnreadNotificationAction.Show(
+                topRoom = latestActiveRoom(unreadRooms),
+                totalUnread = totalUnread,
+                unreadRoomCount = unreadRooms.size,
+                silent = true,
+            ),
         )
+    }
+
+    private fun applyNotificationAction(app: ConfluoApp, action: UnreadNotificationAction) {
+        when (action) {
+            UnreadNotificationAction.NoOp -> Unit
+            UnreadNotificationAction.Cancel -> {
+                NotificationManagerCompat.from(app).cancel(MESSAGE_NOTIFICATION_ID)
+            }
+            is UnreadNotificationAction.Show -> {
+                val top = action.topRoom
+                val title = if (action.unreadRoomCount == 1) {
+                    "${top.network.displayName} • ${top.displayName}"
+                } else {
+                    "${action.totalUnread} nuovi messaggi in ${action.unreadRoomCount} chat"
+                }
+                val body = top.lastMessage.ifBlank { "Nuovo messaggio" }
+                showMessageNotification(
+                    context = app,
+                    notificationId = MESSAGE_NOTIFICATION_ID,
+                    title = title,
+                    body = body,
+                    // Con una sola chat il tocco apre direttamente quella chat.
+                    roomId = top.id.takeIf { action.unreadRoomCount == 1 },
+                    extraRoomId = top.id,
+                    silent = action.silent,
+                    badgeCount = action.totalUnread,
+                )
+            }
+        }
+    }
+
+    private fun isMessageNotificationActive(context: Context): Boolean {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return false
+        return runCatching {
+            manager.activeNotifications.any { it.id == MESSAGE_NOTIFICATION_ID }
+        }.getOrDefault(false)
     }
 
     /** Rimuove le notifiche dell'account (al logout). */
@@ -143,6 +194,8 @@ object NotificationHelper {
         body: String,
         roomId: String? = null,
         extraRoomId: String? = roomId,
+        silent: Boolean = false,
+        badgeCount: Int? = null,
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -172,6 +225,12 @@ object NotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+        if (silent) {
+            builder.setSilent(true).setOnlyAlertOnce(true)
+        }
+        if (badgeCount != null && badgeCount > 0) {
+            builder.setNumber(badgeCount)
+        }
         if (!extraRoomId.isNullOrBlank()) {
             builder.addExtras(Bundle().apply { putString(EXTRA_ROOM_ID, extraRoomId) })
         }
