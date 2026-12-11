@@ -47,14 +47,15 @@ jobs:
 
       - name: Package Windows ZIP
         run: |
+          $version = $env:RELEASE_TAG -replace '^v', ''
           mkdir -Force release-out
-          Compress-Archive -Path windows/publish/win-x64/* -DestinationPath release-out/Confluo-Windows-x64.zip -Force
+          Compress-Archive -Path windows/publish/win-x64/* -DestinationPath "release-out/Confluo-$version-Windows-x64.zip" -Force
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
           name: release-windows
-          path: release-out/Confluo-Windows-x64.zip
+          path: release-out/Confluo-*-Windows-x64.zip
           if-no-files-found: error
 
   linux:
@@ -106,14 +107,14 @@ jobs:
            marketplace, and AI networks on your own Matrix homeserver.
           EOF
 
-          dpkg-deb --build "$PKG_DIR" "release-out/confluo-linux-x86_64.deb"
+          dpkg-deb --build "$PKG_DIR" "release-out/confluo-${VERSION}-linux-x86_64.deb"
 
-          TAR_DIR="confluo-linux-x86_64"
+          TAR_DIR="confluo-${VERSION}-linux-x86_64"
           mkdir -p "$TAR_DIR"
           install -m 755 linux/target/release/confluo "$TAR_DIR/confluo"
           install -m 644 linux/assets/it.farnararo.confluo.desktop "$TAR_DIR/it.farnararo.confluo.desktop"
           install -m 644 linux/assets/confluo_logo.png "$TAR_DIR/confluo_logo.png"
-          tar -czf "release-out/confluo-linux-x86_64.tar.gz" "$TAR_DIR"
+          tar -czf "release-out/confluo-${VERSION}-linux-x86_64.tar.gz" "$TAR_DIR"
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
@@ -154,6 +155,7 @@ jobs:
 
       - name: Package macOS DMG
         run: |
+          VERSION="${RELEASE_TAG#v}"
           mkdir -p release-out dmg-staging
           cp -R apple/build/Build/Products/Release/Confluo.app dmg-staging/Confluo.app
           ln -s /Applications dmg-staging/Applications
@@ -162,13 +164,13 @@ jobs:
             -srcfolder dmg-staging \
             -ov \
             -format UDZO \
-            release-out/Confluo-macOS-arm64.dmg
+            "release-out/Confluo-${VERSION}-macOS-arm64.dmg"
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
           name: release-macos
-          path: release-out/Confluo-macOS-arm64.dmg
+          path: release-out/Confluo-*-macOS-arm64.dmg
           if-no-files-found: error
 
   publish:

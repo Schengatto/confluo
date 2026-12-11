@@ -82,19 +82,22 @@ jobs:
 
       - name: Package portable ZIP archive
         shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item windows/publish/installer/Confluo-Setup-x64.exe dist/Confluo-Setup-x64.exe
-          Compress-Archive -Path windows/publish/win-x64/* -DestinationPath dist/Confluo-Windows-x64.zip -Force
+          Copy-Item "windows/publish/installer/Confluo-$env:VERSION-Setup-x64.exe" "dist/Confluo-$env:VERSION-Setup-x64.exe"
+          Compress-Archive -Path windows/publish/win-x64/* -DestinationPath "dist/Confluo-$env:VERSION-Windows-x64.zip" -Force
 
       - name: Upload Windows packages to GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           gh release upload "$TAG" \
             --repo "${{ github.repository }}" \
-            dist/Confluo-Setup-x64.exe \
-            dist/Confluo-Windows-x64.zip \
+            "dist/Confluo-${VERSION}-Setup-x64.exe" \
+            "dist/Confluo-${VERSION}-Windows-x64.zip" \
             --clobber

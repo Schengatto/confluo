@@ -98,6 +98,10 @@ android {
     }
 }
 
+base {
+    archivesName.set("confluo-${android.defaultConfig.versionName}")
+}
+
 // Without a keystore a release build would silently produce an unsigned (uninstallable) APK.
 // Fail only when release packaging actually runs, so debug builds and CI keep working.
 val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {

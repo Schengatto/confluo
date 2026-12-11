@@ -33,7 +33,7 @@ WizardStyle=modern
 SetupIconFile=..\src\Confluo.Windows\Assets\confluo.ico
 UninstallDisplayIcon={app}\Confluo.Windows.exe
 OutputDir={#OutputDir}
-OutputBaseFilename=Confluo-Setup-x64
+OutputBaseFilename=Confluo-{#AppVersion}-Setup-x64
 CloseApplications=yes
 RestartApplications=no
 

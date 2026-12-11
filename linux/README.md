@@ -17,10 +17,10 @@ Native Linux desktop client for **Confluo** built in Rust with **GTK4**, **Libad
 
 Prebuilt Linux packages are published on [GitHub Releases](https://github.com/getconfluo/confluo/releases/latest):
 
-- **Arch Linux / EndeavourOS / Manjaro**: `sudo pacman -U confluo-linux-x86_64.pkg.tar.zst`
-- **Debian / Ubuntu / Linux Mint**: `sudo apt install ./confluo-linux-x86_64.deb`
-- **Fedora / openSUSE**: `sudo dnf install ./confluo-linux-x86_64.rpm` (or `sudo zypper install ./confluo-linux-x86_64.rpm`)
-- **Flatpak (all distros)**: `flatpak install --user confluo-linux-x86_64.flatpak`
+- **Arch Linux / EndeavourOS / Manjaro**: `sudo pacman -U confluo-<version>-linux-x86_64.pkg.tar.zst`
+- **Debian / Ubuntu / Linux Mint**: `sudo apt install ./confluo-<version>-linux-x86_64.deb`
+- **Fedora / openSUSE**: `sudo dnf install ./confluo-<version>-linux-x86_64.rpm` (or `sudo zypper install ./confluo-<version>-linux-x86_64.rpm`)
+- **Flatpak (all distros)**: `flatpak install --user confluo-<version>-linux-x86_64.flatpak`
 
 Packaging manifests (`nfpm.yaml`, Arch `PKGBUILD`, Flatpak manifest, and AppStream metadata) live under [`packaging/`](packaging/).
 

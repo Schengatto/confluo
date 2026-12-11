@@ -12,7 +12,7 @@ provides=('confluo')
 conflicts=('confluo' 'confluo-git')
 options=('!debug' '!strip')
 source=(
-  "confluo-${pkgver}-linux-x86_64.tar.gz::https://github.com/getconfluo/confluo/releases/download/v${pkgver}/confluo-linux-x86_64.tar.gz"
+  "https://github.com/getconfluo/confluo/releases/download/v${pkgver}/confluo-${pkgver}-linux-x86_64.tar.gz"
   "LICENSE-${pkgver}::https://raw.githubusercontent.com/getconfluo/confluo/v${pkgver}/LICENSE"
 )
 sha256sums=(
@@ -21,7 +21,7 @@ sha256sums=(
 )
 
 package() {
-  cd "${srcdir}/confluo-linux-x86_64"
+  cd "${srcdir}/confluo-${pkgver}-linux-x86_64"
   install -Dm755 confluo "${pkgdir}/usr/bin/confluo"
   install -Dm644 it.farnararo.confluo.desktop \
     "${pkgdir}/usr/share/applications/it.farnararo.confluo.desktop"

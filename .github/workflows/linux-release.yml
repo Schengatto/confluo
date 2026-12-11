@@ -56,13 +56,16 @@ jobs:
         run: cargo build --release --bin confluo
 
       - name: Package tarball (.tar.gz)
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          mkdir -p dist/confluo-linux-x86_64
-          cp linux/target/release/confluo dist/confluo-linux-x86_64/confluo
-          cp linux/assets/it.farnararo.confluo.desktop dist/confluo-linux-x86_64/
-          cp linux/assets/confluo_logo.png dist/confluo-linux-x86_64/
-          cp linux/packaging/it.farnararo.confluo.metainfo.xml dist/confluo-linux-x86_64/
-          tar -C dist -czf dist/confluo-linux-x86_64.tar.gz confluo-linux-x86_64
+          TAR_DIR="confluo-${VERSION}-linux-x86_64"
+          mkdir -p "dist/${TAR_DIR}"
+          cp linux/target/release/confluo "dist/${TAR_DIR}/confluo"
+          cp linux/assets/it.farnararo.confluo.desktop "dist/${TAR_DIR}/"
+          cp linux/assets/confluo_logo.png "dist/${TAR_DIR}/"
+          cp linux/packaging/it.farnararo.confluo.metainfo.xml "dist/${TAR_DIR}/"
+          tar -C dist -czf "dist/confluo-${VERSION}-linux-x86_64.tar.gz" "${TAR_DIR}"
 
       - name: Install nFPM
         run: |
@@ -75,24 +78,28 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          nfpm package --config linux/packaging/nfpm.yaml --packager deb --target dist/confluo-linux-x86_64.deb
-          nfpm package --config linux/packaging/nfpm.yaml --packager rpm --target dist/confluo-linux-x86_64.rpm
-          nfpm package --config linux/packaging/nfpm.yaml --packager archlinux --target dist/confluo-linux-x86_64.pkg.tar.zst
+          nfpm package --config linux/packaging/nfpm.yaml --packager deb --target "dist/confluo-${VERSION}-linux-x86_64.deb"
+          nfpm package --config linux/packaging/nfpm.yaml --packager rpm --target "dist/confluo-${VERSION}-linux-x86_64.rpm"
+          nfpm package --config linux/packaging/nfpm.yaml --packager archlinux --target "dist/confluo-${VERSION}-linux-x86_64.pkg.tar.zst"
 
       - name: Build Flatpak bundle (.flatpak)
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub org.gnome.Platform//48 org.gnome.Sdk//48
           flatpak-builder --user --force-clean --repo=flatpak-repo flatpak-build \
             linux/packaging/flatpak/it.farnararo.confluo.yml
-          flatpak build-bundle flatpak-repo dist/confluo-linux-x86_64.flatpak \
+          flatpak build-bundle flatpak-repo "dist/confluo-${VERSION}-linux-x86_64.flatpak" \
             it.farnararo.confluo \
             --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
 
       - name: Compute tarball SHA256
         id: sha
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          TAR_SHA256="$(sha256sum dist/confluo-linux-x86_64.tar.gz | awk '{print $1}')"
+          TAR_SHA256="$(sha256sum "dist/confluo-${VERSION}-linux-x86_64.tar.gz" | awk '{print $1}')"
           LICENSE_SHA256="$(sha256sum LICENSE | awk '{print $1}')"
           echo "tar_sha256=${TAR_SHA256}" >> "$GITHUB_OUTPUT"
           echo "license_sha256=${LICENSE_SHA256}" >> "$GITHUB_OUTPUT"
@@ -101,14 +108,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           gh release upload "$TAG" \
             --repo "${{ github.repository }}" \
-            dist/confluo-linux-x86_64.tar.gz \
-            dist/confluo-linux-x86_64.deb \
-            dist/confluo-linux-x86_64.rpm \
-            dist/confluo-linux-x86_64.pkg.tar.zst \
-            dist/confluo-linux-x86_64.flatpak \
+            "dist/confluo-${VERSION}-linux-x86_64.tar.gz" \
+            "dist/confluo-${VERSION}-linux-x86_64.deb" \
+            "dist/confluo-${VERSION}-linux-x86_64.rpm" \
+            "dist/confluo-${VERSION}-linux-x86_64.pkg.tar.zst" \
+            "dist/confluo-${VERSION}-linux-x86_64.flatpak" \
             --clobber
 
     outputs:
