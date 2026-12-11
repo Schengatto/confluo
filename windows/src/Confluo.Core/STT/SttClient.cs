@@ -27,12 +27,94 @@ public sealed class SttClient : IDisposable
         var custom = (overrideUrl ?? string.Empty).Trim().TrimEnd('/');
         if (!string.IsNullOrEmpty(custom))
         {
-            return custom;
+            // Every STT request carries the Matrix access token: an untrusted override yields "".
+            return IsTrustedOverride(homeserverUrl ?? string.Empty, custom) ? custom : string.Empty;
         }
 
         var hs = (homeserverUrl ?? string.Empty).Trim().TrimEnd('/');
         return string.IsNullOrEmpty(hs) ? string.Empty : $"{hs}/_confluo/stt";
     }
+
+    /// <summary>
+    /// A custom STT URL may receive the access token only if it is on the homeserver's host over
+    /// https, or on a loopback/private/LAN address (where plain http is also accepted).
+    /// </summary>
+    public static bool IsTrustedOverride(string homeserverUrl, string overrideUrl)
+    {
+        if (!Uri.TryCreate((overrideUrl ?? string.Empty).Trim(), UriKind.Absolute, out var target))
+        {
+            return false;
+        }
+
+        var scheme = target.Scheme.ToLowerInvariant();
+        if (scheme != "https" && scheme != "http")
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(target.UserInfo))
+        {
+            return false;
+        }
+
+        var host = NormalizeHost(target.Host);
+        if (string.IsNullOrEmpty(host))
+        {
+            return false;
+        }
+
+        if (IsPrivateHost(host))
+        {
+            return true;
+        }
+
+        if (scheme != "https")
+        {
+            return false;
+        }
+
+        return Uri.TryCreate((homeserverUrl ?? string.Empty).Trim(), UriKind.Absolute, out var hs)
+            && NormalizeHost(hs.Host) == host;
+    }
+
+    internal static bool IsPrivateHost(string host)
+    {
+        if (host == "localhost" || host.EndsWith(".localhost", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        string[] privateSuffixes = [".local", ".lan", ".internal", ".home.arpa"];
+        if (privateSuffixes.Any(suffix => host.EndsWith(suffix, StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        if (System.Net.IPAddress.TryParse(host, out var ip))
+        {
+            if (System.Net.IPAddress.IsLoopback(ip))
+            {
+                return true;
+            }
+
+            if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+            {
+                var o = ip.GetAddressBytes();
+                return o[0] == 10
+                    || (o[0] == 172 && o[1] >= 16 && o[1] <= 31)
+                    || (o[0] == 192 && o[1] == 168)
+                    || (o[0] == 169 && o[1] == 254)
+                    || (o[0] == 100 && o[1] >= 64 && o[1] <= 127);
+            }
+
+            return ip.IsIPv6LinkLocal || ip.IsIPv6UniqueLocal;
+        }
+
+        return false;
+    }
+
+    private static string NormalizeHost(string host) =>
+        (host ?? string.Empty).Trim('[', ']').TrimEnd('.').ToLowerInvariant();
 
     public async Task<string?> GetCachedAsync(
         string baseUrl,
@@ -80,7 +162,7 @@ public sealed class SttClient : IDisposable
         var baseClean = (baseUrl ?? string.Empty).Trim().TrimEnd('/');
         if (string.IsNullOrEmpty(baseClean))
         {
-            throw new InvalidOperationException("URL STT non configurato");
+            throw new InvalidOperationException("URL STT non valido: usa il server Matrix (https) o un indirizzo della rete locale");
         }
 
         if (audioBytes is null || audioBytes.Length == 0)

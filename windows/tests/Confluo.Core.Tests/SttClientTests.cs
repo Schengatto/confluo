@@ -14,8 +14,32 @@ public sealed class SttClientTests
             "https://matrix.example.com/_confluo/stt",
             SttClient.ResolveBaseUrl("https://matrix.example.com/"));
         Assert.Equal(
-            "http://192.0.2.10:8092",
-            SttClient.ResolveBaseUrl("https://matrix.example.com", "http://192.0.2.10:8092/"));
+            "http://192.168.1.10:8092",
+            SttClient.ResolveBaseUrl("https://matrix.example.com", "http://192.168.1.10:8092/"));
+    }
+
+    [Theory]
+    [InlineData("https://stt.thirdparty.com")]
+    [InlineData("http://matrix.example.com/_confluo/stt")]
+    [InlineData("https://user@matrix.example.com")]
+    [InlineData("ftp://192.168.1.10")]
+    [InlineData("http://8.8.8.8:8092")]
+    [InlineData("https://matrix.example.com.evil.com")]
+    [InlineData("https://box.tail1234.ts.net")]
+    public void ResolveBaseUrl_RejectsOverridesThatWouldLeakTheToken(string overrideUrl)
+    {
+        Assert.Equal(string.Empty, SttClient.ResolveBaseUrl("https://matrix.example.com", overrideUrl));
+    }
+
+    [Theory]
+    [InlineData("https://matrix.example.com:8443/stt")]
+    [InlineData("http://10.0.0.5:8092")]
+    [InlineData("http://100.100.1.2:8092")]
+    [InlineData("http://localhost:8092")]
+    [InlineData("http://[fd00::1]:8092")]
+    public void ResolveBaseUrl_AcceptsHomeserverHostAndLocalNetwork(string overrideUrl)
+    {
+        Assert.Equal(overrideUrl, SttClient.ResolveBaseUrl("https://matrix.example.com", overrideUrl));
     }
 
     [Fact]

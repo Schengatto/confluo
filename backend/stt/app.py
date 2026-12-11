@@ -216,8 +216,10 @@ class MatrixTokenVerifier:
                 self._cache = {k: v for k, v in self._cache.items() if v[1] > now}
             self._cache[token_hash] = (user_id, now + self._ttl)
 
-        if self._allowed_users and user_id not in self._allowed_users:
-            raise web.HTTPForbidden(text="User not permitted to use STT")
+        # Fail closed like the bridge and ai-bot: an empty allowlist means nobody may use STT,
+        # otherwise any account on the homeserver (bridge ghosts included) could spend the API.
+        if user_id not in self._allowed_users:
+            raise web.HTTPForbidden(text="User not permitted to use STT (check ALLOWED_USERS)")
         return user_id
 
     async def _whoami(self, token: str) -> str:
@@ -564,6 +566,8 @@ def main() -> None:
         config.resolved_provider,
         config.stt_url,
     )
+    if not config.allowed_users:
+        logger.error("ALLOWED_USERS is empty: every STT request will be rejected (403)")
     app = create_app(config)
     web.run_app(app, host=config.listen_host, port=config.listen_port, print=None)
 

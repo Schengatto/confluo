@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
-from aiohttp import FormData
+from aiohttp import FormData, web
 from aiohttp.test_utils import TestClient, TestServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -78,6 +78,7 @@ def test_health_and_auth_and_caching(tmp_path):
         )
         verifier = stt_app.MatrixTokenVerifier(
             homeserver=cfg.matrix_homeserver,
+            allowed_users=frozenset({"@alice:example.com", "@bob:example.com"}),
             http_client=http_client,
         )
         whisper = stt_app.WhisperClient(config=cfg, http_client=http_client)
@@ -218,3 +219,20 @@ def test_openai_provider_and_allowed_users_and_limits(tmp_path):
         await http_client.aclose()
 
     _run(scenario())
+
+
+def test_empty_allowlist_rejects_every_user():
+    async def scenario():
+        transport = _make_mock_transport(
+            whoami_tokens={"tok-alice": "@alice:example.com"},
+            stt_calls=[],
+        )
+        async with httpx.AsyncClient(transport=transport) as http_client:
+            verifier = stt_app.MatrixTokenVerifier(
+                homeserver="http://synapse.test",
+                http_client=http_client,
+            )
+            with pytest.raises(web.HTTPForbidden):
+                await verifier.verify("tok-alice")
+
+    asyncio.run(scenario())

@@ -1,20 +1,25 @@
 package server
 
 import (
-	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
-const adminCookieName = "confluo_admin_session"
+const (
+	adminCookieName = "confluo_admin_session"
+	adminSessionTTL = 7 * 24 * time.Hour
+)
 
 type AdminCounts struct {
 	AccountsTotal int `json:"accounts_total"`
@@ -156,13 +161,36 @@ func (s *Server) BuildAdminSummary() AdminSummary {
 func (s *Server) AdminHandler(token string) http.Handler {
 	token = strings.TrimSpace(token)
 	var tokenDigest [32]byte
-	var sessionCookieValue string
 	authEnabled := token != ""
 	if authEnabled {
 		tokenDigest = sha256.Sum256([]byte(token))
-		mac := hmac.New(sha256.New, []byte(token))
-		mac.Write([]byte("confluo-admin-session-v1"))
-		sessionCookieValue = hex.EncodeToString(mac.Sum(nil))
+	}
+
+	// Admin UI sessions are random IDs kept server-side (by SHA-256 digest) with an expiry,
+	// so logout revokes them and a leaked cookie does not outlive its session.
+	var sessionsMu sync.Mutex
+	sessions := make(map[[32]byte]time.Time)
+	newSession := func() (string, error) {
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err != nil {
+			return "", err
+		}
+		id := hex.EncodeToString(buf)
+		now := s.store.Now()
+		sessionsMu.Lock()
+		for k, exp := range sessions {
+			if !now.Before(exp) {
+				delete(sessions, k)
+			}
+		}
+		sessions[sha256.Sum256([]byte(id))] = now.Add(adminSessionTTL)
+		sessionsMu.Unlock()
+		return id, nil
+	}
+	dropSession := func(id string) {
+		sessionsMu.Lock()
+		delete(sessions, sha256.Sum256([]byte(id)))
+		sessionsMu.Unlock()
 	}
 
 	checkToken := func(candidate string) bool {
@@ -180,7 +208,36 @@ func (s *Server) AdminHandler(token string) http.Handler {
 		if !authEnabled {
 			return true
 		}
-		return subtle.ConstantTimeCompare([]byte(val), []byte(sessionCookieValue)) == 1
+		if val == "" {
+			return false
+		}
+		key := sha256.Sum256([]byte(val))
+		sessionsMu.Lock()
+		defer sessionsMu.Unlock()
+		exp, ok := sessions[key]
+		if !ok {
+			return false
+		}
+		if !s.store.Now().Before(exp) {
+			delete(sessions, key)
+			return false
+		}
+		return true
+	}
+
+	// sameOrigin rejects cross-site form posts: browsers always send Origin on POST.
+	sameOrigin := func(r *http.Request) bool {
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			return true
+		}
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		// Behind a reverse proxy that rewrites Host, the public host is in X-Forwarded-Host.
+		return strings.EqualFold(u.Host, r.Host) ||
+			strings.EqualFold(u.Host, strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]))
 	}
 
 	isAuthed := func(r *http.Request) bool {
@@ -227,6 +284,10 @@ func (s *Server) AdminHandler(token string) http.Handler {
 		return func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodPost {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if !sameOrigin(r) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "cross-origin request rejected"})
 				return
 			}
 			if !isAuthed(r) {
@@ -302,6 +363,10 @@ func (s *Server) AdminHandler(token string) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		if !sameOrigin(r) {
+			http.Error(w, "cross-origin request rejected", http.StatusForbidden)
+			return
+		}
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "invalid form", http.StatusBadRequest)
 			return
@@ -313,11 +378,16 @@ func (s *Server) AdminHandler(token string) http.Handler {
 			_, _ = w.Write([]byte(strings.Replace(adminLoginHTML, "{{ERROR}}", "Invalid admin token.", 1)))
 			return
 		}
+		sessionID, err := newSession()
+		if err != nil {
+			http.Error(w, "failed to create session", http.StatusInternalServerError)
+			return
+		}
 		http.SetCookie(w, &http.Cookie{
 			Name:     adminCookieName,
-			Value:    sessionCookieValue,
+			Value:    sessionID,
 			Path:     "/",
-			MaxAge:   30 * 24 * 3600,
+			MaxAge:   int(adminSessionTTL / time.Second),
 			HttpOnly: true,
 			Secure:   isSecureReq(r),
 			SameSite: http.SameSiteStrictMode,
@@ -329,6 +399,13 @@ func (s *Server) AdminHandler(token string) http.Handler {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
+		}
+		if !sameOrigin(r) {
+			http.Error(w, "cross-origin request rejected", http.StatusForbidden)
+			return
+		}
+		if c, err := r.Cookie(adminCookieName); err == nil {
+			dropSession(c.Value)
 		}
 		http.SetCookie(w, &http.Cookie{
 			Name:     adminCookieName,

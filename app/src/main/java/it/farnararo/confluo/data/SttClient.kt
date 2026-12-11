@@ -27,11 +27,55 @@ object SttClient {
         val text: String = "",
     )
 
+    /**
+     * Returns the STT base URL. A custom override is only used when [isTrustedOverride] accepts it,
+     * because every STT request carries the Matrix access token; an untrusted override yields "".
+     */
     fun resolveBaseUrl(homeserverUrl: String, overrideUrl: String = ""): String {
         val custom = overrideUrl.trim().trimEnd('/')
-        if (custom.isNotEmpty()) return custom
+        if (custom.isNotEmpty()) {
+            return if (isTrustedOverride(homeserverUrl, custom)) custom else ""
+        }
         val hs = homeserverUrl.trim().trimEnd('/')
         return "$hs/_confluo/stt"
+    }
+
+    /**
+     * A custom STT URL may receive the access token only if it is on the homeserver's host over
+     * https, or on a loopback/private/LAN address (where plain http is also accepted).
+     */
+    fun isTrustedOverride(homeserverUrl: String, overrideUrl: String): Boolean {
+        val target = runCatching { java.net.URI(overrideUrl.trim()) }.getOrNull() ?: return false
+        val scheme = target.scheme?.lowercase() ?: return false
+        if (scheme != "https" && scheme != "http") return false
+        val host = target.host?.lowercase()?.trim('[', ']')?.trimEnd('.') ?: return false
+        if (host.isEmpty() || target.rawUserInfo != null) return false
+        if (isPrivateHost(host)) return true
+        if (scheme != "https") return false
+        val hsHost = runCatching { java.net.URI(homeserverUrl.trim()).host }.getOrNull()
+            ?.lowercase()?.trim('[', ']')?.trimEnd('.')
+        return hsHost != null && hsHost == host
+    }
+
+    internal fun isPrivateHost(host: String): Boolean {
+        if (host == "localhost" || host.endsWith(".localhost")) return true
+        val privateSuffixes = listOf(".local", ".lan", ".internal", ".home.arpa")
+        if (privateSuffixes.any { host.endsWith(it) }) return true
+        val v4 = host.split('.')
+        if (v4.size == 4 && v4.all { p -> p.isNotEmpty() && p.length <= 3 && p.all(Char::isDigit) }) {
+            val o = v4.map { it.toInt() }
+            if (o.any { it > 255 }) return false
+            return o[0] == 10 || o[0] == 127 ||
+                (o[0] == 172 && o[1] in 16..31) ||
+                (o[0] == 192 && o[1] == 168) ||
+                (o[0] == 169 && o[1] == 254) ||
+                (o[0] == 100 && o[1] in 64..127)
+        }
+        if (host.contains(':')) {
+            return host == "::1" || host.startsWith("fc") || host.startsWith("fd") ||
+                host.startsWith("fe8") || host.startsWith("fe9") || host.startsWith("fea") || host.startsWith("feb")
+        }
+        return false
     }
 
     suspend fun getCached(
@@ -70,7 +114,7 @@ object SttClient {
         eventId: String? = null,
     ): Result<String> = withContext(Dispatchers.IO) {
         if (baseUrl.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("URL STT non configurato"))
+            return@withContext Result.failure(IllegalStateException("URL STT non valido: usa il server Matrix (https) o un indirizzo della rete locale"))
         }
         if (audioBytes.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Audio vuoto"))

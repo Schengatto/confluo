@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -225,24 +226,52 @@ func TestEndToEndRelayTunnelAndBilling(t *testing.T) {
 	// 7. Verified billing webhook reactivates the account.
 	paidUntil := now.Add(365 * 24 * time.Hour)
 	whBody, _ := json.Marshal(map[string]any{
+		"event_id":   "evt_1",
 		"slug":       trial.Slug,
 		"event":      "subscription.active",
 		"paid_until": paidUntil.Format(time.RFC3339),
 	})
-	mac := hmac.New(sha256.New, []byte(webhookSecret))
-	mac.Write(whBody)
-	sig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
-
-	whReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/webhooks/billing", bytes.NewReader(whBody))
-	whReq.Header.Set("Content-Type", "application/json")
-	whReq.Header.Set("X-Confluo-Signature", sig)
-	wResp, err := http.DefaultClient.Do(whReq)
-	if err != nil {
-		t.Fatal(err)
+	sendWebhook := func(body []byte, sentAt time.Time, secret string) (int, map[string]any) {
+		t.Helper()
+		tsHeader := strconv.FormatInt(sentAt.Unix(), 10)
+		mac := hmac.New(sha256.New, []byte(secret))
+		mac.Write([]byte(tsHeader + "."))
+		mac.Write(body)
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/webhooks/billing", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Confluo-Timestamp", tsHeader)
+		req.Header.Set("X-Confluo-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
 	}
-	_ = wResp.Body.Close()
-	if wResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 OK from billing webhook, got %d", wResp.StatusCode)
+
+	// Wrong secret, stale and future timestamps are rejected before anything is applied.
+	if code, _ := sendWebhook(whBody, now, "wrong-secret"); code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for bad signature, got %d", code)
+	}
+	if code, _ := sendWebhook(whBody, now.Add(-10*time.Minute), webhookSecret); code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for stale webhook, got %d", code)
+	}
+	if code, _ := sendWebhook(whBody, now.Add(10*time.Minute), webhookSecret); code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for future webhook, got %d", code)
+	}
+	noID, _ := json.Marshal(map[string]any{"slug": trial.Slug, "event": "subscription.active"})
+	if code, _ := sendWebhook(noID, now, webhookSecret); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for webhook without event_id, got %d", code)
+	}
+
+	if code, out := sendWebhook(whBody, now, webhookSecret); code != http.StatusOK || out["duplicate"] == true {
+		t.Fatalf("expected 200 OK from billing webhook, got %d %v", code, out)
+	}
+	// Replaying the same signed event is acknowledged but not applied again.
+	if code, out := sendWebhook(whBody, now, webhookSecret); code != http.StatusOK || out["duplicate"] != true {
+		t.Fatalf("expected duplicate ack for replayed webhook, got %d %v", code, out)
 	}
 
 	// 8. Access is restored immediately.
@@ -332,6 +361,52 @@ func TestEndToEndRelayTunnelAndBilling(t *testing.T) {
 	_ = uiResp.Body.Close()
 	if uiResp.StatusCode != http.StatusOK || !strings.Contains(string(uiBody), "Confluo Relay Ops") {
 		t.Fatalf("unexpected /admin/ui response: status=%d", uiResp.StatusCode)
+	}
+
+	summaryWithCookie := func() int {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, adminTS.URL+"/admin/summary", nil)
+		for _, c := range loginResp.Cookies() {
+			req.AddCookie(c)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := summaryWithCookie(); code != http.StatusOK {
+		t.Fatalf("expected session cookie to authorize /admin/summary, got %d", code)
+	}
+
+	// Cross-site form posts are rejected even with a valid session cookie.
+	csrfReq, _ := http.NewRequest(http.MethodPost, adminTS.URL+"/admin/accounts/"+trial.Slug+"/pause", nil)
+	csrfReq.Header.Set("Origin", "https://evil.example")
+	for _, c := range loginResp.Cookies() {
+		csrfReq.AddCookie(c)
+	}
+	csrfResp, err := http.DefaultClient.Do(csrfReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = csrfResp.Body.Close()
+	if csrfResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin admin action, got %d", csrfResp.StatusCode)
+	}
+
+	// Logout revokes the session server-side: the old cookie stops working.
+	logoutReq, _ := http.NewRequest(http.MethodPost, adminTS.URL+"/admin/logout", nil)
+	for _, c := range loginResp.Cookies() {
+		logoutReq.AddCookie(c)
+	}
+	logoutResp, err := noRedirectClient.Do(logoutReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = logoutResp.Body.Close()
+	if code := summaryWithCookie(); code != http.StatusUnauthorized {
+		t.Fatalf("expected revoked session cookie to be rejected, got %d", code)
 	}
 
 	// Disconnect client and confirm connected count drops to 0.

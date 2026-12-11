@@ -54,6 +54,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import it.farnararo.confluo.R
+import it.farnararo.confluo.model.PairingPayload
 import it.farnararo.confluo.model.PairingUri
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoError
@@ -78,6 +79,9 @@ fun LoginScreen(
     var pairingInput by remember { mutableStateOf("") }
     var pairingFeedback by remember { mutableStateOf<String?>(null) }
     var pairingDialogError by remember { mutableStateOf<String?>(null) }
+    // A confluo://pair link opened from outside the app (browser, other apps) must not log in
+    // silently: anyone can craft one pointing at their own homeserver.
+    var externalPairingToConfirm by remember { mutableStateOf<PairingPayload?>(null) }
     val context = LocalContext.current
 
     fun launchQrScanner() {
@@ -122,8 +126,8 @@ fun LoginScreen(
             username = payload.username
             val token = payload.loginToken
             if (!token.isNullOrBlank()) {
-                pairingFeedback = "Link di pairing ricevuto, accesso automatico in corso..."
-                onLoginWithToken(payload.homeserver, token)
+                pairingFeedback = "Link di pairing ricevuto: conferma l'accesso."
+                externalPairingToConfirm = payload
             } else {
                 pairingFeedback = "Server precompilato dal link di pairing. Inserisci la password per accedere."
             }
@@ -346,6 +350,68 @@ fun LoginScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showPairDialog = false }) {
+                    Text("Annulla", color = ConfluoTextSecondary)
+                }
+            },
+        )
+    }
+
+    externalPairingToConfirm?.let { payload ->
+        AlertDialog(
+            onDismissRequest = {
+                externalPairingToConfirm = null
+                pairingFeedback = "Accesso annullato. Server precompilato: inserisci la password."
+            },
+            containerColor = ConfluoSurface,
+            title = {
+                Text(
+                    text = "Confermi l'accesso?",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Un link sta per collegare Confluo a questo account:",
+                        color = ConfluoTextSecondary,
+                        fontSize = 14.sp,
+                    )
+                    Text(
+                        text = "${payload.username}\n${payload.homeserver}",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                    )
+                    Text(
+                        text = "Conferma solo se hai generato tu il link dal tuo Confluo Desktop. " +
+                            "Se non lo riconosci, annulla: chi controlla quel server vedrebbe le chat che colleghi.",
+                        color = ConfluoTextSecondary,
+                        fontSize = 13.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        externalPairingToConfirm = null
+                        val token = payload.loginToken
+                        if (!token.isNullOrBlank()) {
+                            pairingFeedback = "Accesso in corso..."
+                            onLoginWithToken(payload.homeserver, token)
+                        }
+                    },
+                ) {
+                    Text("Accedi", color = ConfluoPrimary, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        externalPairingToConfirm = null
+                        pairingFeedback = "Accesso annullato. Server precompilato: inserisci la password."
+                    },
+                ) {
                     Text("Annulla", color = ConfluoTextSecondary)
                 }
             },

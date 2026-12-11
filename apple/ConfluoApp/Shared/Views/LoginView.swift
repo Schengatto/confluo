@@ -19,6 +19,9 @@ public struct LoginView: View {
     @State private var showSetupInfoSheet: Bool = false
     @State private var pairingInput: String = ""
     @State private var pairingMessage: String?
+    /// A confluo://pair link opened from outside the app must not log in silently:
+    /// anyone can craft one pointing at their own homeserver.
+    @State private var externalPairingToConfirm: PairingPayload?
 
     public init(store: ConfluoStore) {
         self.store = store
@@ -218,7 +221,26 @@ public struct LoginView: View {
         .preferredColorScheme(.dark)
         .animation(.spring(response: 0.32, dampingFraction: 0.85), value: store.errorMessage)
         .onOpenURL { url in
-            applyPairingUri(url.absoluteString)
+            applyPairingUri(url.absoluteString, requireConfirmation: true)
+        }
+        .alert(
+            "Confermi l'accesso?",
+            isPresented: Binding(
+                get: { externalPairingToConfirm != nil },
+                set: { if !$0 { externalPairingToConfirm = nil } }
+            ),
+            presenting: externalPairingToConfirm
+        ) { payload in
+            Button("Accedi") {
+                externalPairingToConfirm = nil
+                loginWithPairingToken(payload)
+            }
+            Button("Annulla", role: .cancel) {
+                externalPairingToConfirm = nil
+                pairingMessage = "Accesso annullato. Server precompilato: inserisci la password."
+            }
+        } message: { payload in
+            Text("Un link sta per collegare Confluo all'account \(payload.username) su \(payload.homeserver). Conferma solo se hai generato tu il link dal tuo Confluo Desktop: chi controlla quel server vedrebbe le chat che colleghi.")
         }
         .sheet(isPresented: $showPairingSheet, onDismiss: {
             if pendingOpenQRScanner {
@@ -296,24 +318,34 @@ public struct LoginView: View {
         }
     }
 
-    private func applyPairingUri(_ raw: String) {
+    private func applyPairingUri(_ raw: String, requireConfirmation: Bool = false) {
         do {
             let payload = try PairingUri.parse(raw)
             homeserver = payload.homeserver
             username = payload.username
             if let token = payload.loginToken, !token.isEmpty {
-                pairingMessage = "QR riconosciuto, accesso automatico in corso..."
-                Task {
-                    await store.loginWithToken(homeserver: payload.homeserver, loginToken: token)
-                    if store.errorMessage != nil {
-                        pairingMessage = "Token QR scaduto o non valido: inserisci la password oppure genera un nuovo QR."
-                    }
+                if requireConfirmation {
+                    pairingMessage = "Link di pairing ricevuto: conferma l'accesso."
+                    externalPairingToConfirm = payload
+                } else {
+                    loginWithPairingToken(payload)
                 }
             } else {
                 pairingMessage = "Server precompilato dal link di pairing. Inserisci la password per accedere."
             }
         } catch {
             pairingMessage = error.localizedDescription
+        }
+    }
+
+    private func loginWithPairingToken(_ payload: PairingPayload) {
+        guard let token = payload.loginToken, !token.isEmpty else { return }
+        pairingMessage = "QR riconosciuto, accesso automatico in corso..."
+        Task {
+            await store.loginWithToken(homeserver: payload.homeserver, loginToken: token)
+            if store.errorMessage != nil {
+                pairingMessage = "Token QR scaduto o non valido: inserisci la password oppure genera un nuovo QR."
+            }
         }
     }
 

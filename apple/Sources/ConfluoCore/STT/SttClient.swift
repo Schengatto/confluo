@@ -12,7 +12,7 @@ public enum SttError: LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .missingURL:
-            return "URL STT non configurato"
+            return "URL STT non valido: usa il server Matrix (https) o un indirizzo della rete locale"
         case .emptyAudio:
             return "Audio vuoto"
         case .unauthorized(let code):
@@ -44,12 +44,62 @@ public struct SttClient: Sendable {
         let custom = overrideURL.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if !custom.isEmpty {
-            return custom
+            // Every STT request carries the Matrix access token: an untrusted override yields "".
+            return isTrustedOverride(homeserverURL: homeserverURL, overrideURL: custom) ? custom : ""
         }
         let hs = homeserverURL.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !hs.isEmpty else { return "" }
         return "\(hs)/_confluo/stt"
+    }
+
+    /// A custom STT URL may receive the access token only if it is on the homeserver's host over
+    /// https, or on a loopback/private/LAN address (where plain http is also accepted).
+    public static func isTrustedOverride(homeserverURL: String, overrideURL: String) -> Bool {
+        guard let target = URLComponents(string: overrideURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = target.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              target.user == nil, target.password == nil,
+              let rawHost = target.host else {
+            return false
+        }
+        let host = normalizeHost(rawHost)
+        guard !host.isEmpty else { return false }
+        if isPrivateHost(host) { return true }
+        guard scheme == "https" else { return false }
+        guard let hsHost = URLComponents(
+            string: homeserverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        )?.host else {
+            return false
+        }
+        return normalizeHost(hsHost) == host
+    }
+
+    static func isPrivateHost(_ host: String) -> Bool {
+        if host == "localhost" || host.hasSuffix(".localhost") { return true }
+        let privateSuffixes = [".local", ".lan", ".internal", ".home.arpa"]
+        if privateSuffixes.contains(where: { host.hasSuffix($0) }) { return true }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        if parts.count == 4, parts.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.allSatisfy(\.isNumber) }) {
+            let o = parts.compactMap { Int($0) }
+            guard o.count == 4, o.allSatisfy({ $0 <= 255 }) else { return false }
+            return o[0] == 10 || o[0] == 127
+                || (o[0] == 172 && (16...31).contains(o[1]))
+                || (o[0] == 192 && o[1] == 168)
+                || (o[0] == 169 && o[1] == 254)
+                || (o[0] == 100 && (64...127).contains(o[1]))
+        }
+        if host.contains(":") {
+            return host == "::1" || host.hasPrefix("fc") || host.hasPrefix("fd")
+                || host.hasPrefix("fe8") || host.hasPrefix("fe9") || host.hasPrefix("fea") || host.hasPrefix("feb")
+        }
+        return false
+    }
+
+    private static func normalizeHost(_ host: String) -> String {
+        var h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        while h.hasSuffix(".") { h.removeLast() }
+        return h
     }
 
     public func getCached(

@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -150,7 +151,13 @@ type Server struct {
 	subnetHits     map[string][]time.Time
 	globalHits     []time.Time
 	usedChallenges map[string]time.Time
+	webhookMu      sync.Mutex
+	webhookSeen    map[string]time.Time
 }
+
+// billingWebhookMaxSkew bounds how old (or how far in the future) a signed webhook may be;
+// together with the event_id memory it prevents replaying captured billing events.
+const billingWebhookMaxSkew = 5 * time.Minute
 
 func New(cfg Config, st *store.Store) *Server {
 	if cfg.BaseDomain == "" {
@@ -199,6 +206,7 @@ func New(cfg Config, st *store.Store) *Server {
 		startedAt:      st.Now(),
 		powSecret:      powSecret,
 		sessions:       make(map[string]*tunnelSession),
+		webhookSeen:    make(map[string]time.Time),
 		stats:          make(map[string]*slugStats),
 		trialHits:      make(map[string][]time.Time),
 		challengeHits:  make(map[string][]time.Time),
@@ -317,6 +325,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 type billingWebhookPayload struct {
+	EventID   string    `json:"event_id"`
 	Slug      string    `json:"slug"`
 	Event     string    `json:"event"`
 	PaidUntil time.Time `json:"paid_until,omitempty"`
@@ -332,22 +341,38 @@ func (s *Server) handleBillingWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
 		return
 	}
+	// Signature covers "<unix timestamp>.<body>" so captured requests cannot be replayed later.
+	tsHeader := strings.TrimSpace(r.Header.Get("X-Confluo-Timestamp"))
+	sentAt, tsErr := strconv.ParseInt(tsHeader, 10, 64)
 	sig := strings.TrimPrefix(r.Header.Get("X-Confluo-Signature"), "sha256=")
 	mac := hmac.New(sha256.New, []byte(s.cfg.WebhookSecret))
+	mac.Write([]byte(tsHeader))
+	mac.Write([]byte("."))
 	mac.Write(body)
 	expected := hex.EncodeToString(mac.Sum(nil))
-	if !hmac.Equal([]byte(sig), []byte(expected)) {
+	if tsErr != nil || !hmac.Equal([]byte(sig), []byte(expected)) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid signature"})
+		return
+	}
+	now := s.store.Now()
+	if skew := now.Sub(time.Unix(sentAt, 0)); skew > billingWebhookMaxSkew || skew < -billingWebhookMaxSkew {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "stale webhook timestamp"})
 		return
 	}
 
 	var payload billingWebhookPayload
-	if err := json.Unmarshal(body, &payload); err != nil || payload.Slug == "" || payload.Event == "" {
+	if err := json.Unmarshal(body, &payload); err != nil || payload.EventID == "" || payload.Slug == "" || payload.Event == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid webhook payload"})
+		return
+	}
+	if !s.rememberWebhookEvent(payload.EventID, now) {
+		// Already applied: acknowledge so the sender stops retrying, but change nothing.
+		writeJSON(w, http.StatusOK, map[string]any{"slug": payload.Slug, "duplicate": true})
 		return
 	}
 	acc, err := s.store.ApplyBillingEvent(payload.Slug, payload.Event, payload.PaidUntil)
 	if err != nil {
+		s.forgetWebhookEvent(payload.EventID)
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
@@ -358,6 +383,29 @@ func (s *Server) handleBillingWebhook(w http.ResponseWriter, r *http.Request) {
 		"slug":   acc.Slug,
 		"status": acc.EffectiveStatus(s.store.Now()),
 	})
+}
+
+// rememberWebhookEvent records an event ID and reports whether it was new. IDs are kept for
+// twice the allowed clock skew, which covers every timestamp the handler still accepts.
+func (s *Server) rememberWebhookEvent(id string, now time.Time) bool {
+	s.webhookMu.Lock()
+	defer s.webhookMu.Unlock()
+	for k, exp := range s.webhookSeen {
+		if !now.Before(exp) {
+			delete(s.webhookSeen, k)
+		}
+	}
+	if _, seen := s.webhookSeen[id]; seen {
+		return false
+	}
+	s.webhookSeen[id] = now.Add(2 * billingWebhookMaxSkew)
+	return true
+}
+
+func (s *Server) forgetWebhookEvent(id string) {
+	s.webhookMu.Lock()
+	delete(s.webhookSeen, id)
+	s.webhookMu.Unlock()
 }
 
 func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {

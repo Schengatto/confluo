@@ -6,7 +6,7 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum SttError {
-    #[error("URL STT non configurato")]
+    #[error("URL STT non valido: usa il server Matrix (https) o un indirizzo della rete locale")]
     MissingUrl,
     #[error("Audio vuoto")]
     EmptyAudio,
@@ -32,13 +32,74 @@ struct SttResponse {
 pub fn resolve_stt_base_url(homeserver_url: &str, override_url: &str) -> String {
     let custom = override_url.trim().trim_end_matches('/');
     if !custom.is_empty() {
-        return custom.to_string();
+        // Every STT request carries the Matrix access token: an untrusted override yields "".
+        return if is_trusted_stt_override(homeserver_url, custom) {
+            custom.to_string()
+        } else {
+            String::new()
+        };
     }
     let hs = homeserver_url.trim().trim_end_matches('/');
     if hs.is_empty() {
         return String::new();
     }
     format!("{hs}/_confluo/stt")
+}
+
+/// A custom STT URL may receive the access token only if it is on the homeserver's host over
+/// https, or on a loopback/private/LAN address (where plain http is also accepted).
+pub fn is_trusted_stt_override(homeserver_url: &str, override_url: &str) -> bool {
+    let Ok(target) = url::Url::parse(override_url.trim()) else {
+        return false;
+    };
+    let scheme = target.scheme();
+    if scheme != "https" && scheme != "http" {
+        return false;
+    }
+    if !target.username().is_empty() || target.password().is_some() {
+        return false;
+    }
+    let Some(host) = target.host() else {
+        return false;
+    };
+    if is_private_host(&host) {
+        return true;
+    }
+    if scheme != "https" {
+        return false;
+    }
+    let Ok(hs) = url::Url::parse(homeserver_url.trim()) else {
+        return false;
+    };
+    match (hs.host_str(), target.host_str()) {
+        (Some(a), Some(b)) => a
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(b.trim_end_matches('.')),
+        _ => false,
+    }
+}
+
+fn is_private_host(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(name) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name == "localhost"
+                || [".localhost", ".local", ".lan", ".internal", ".home.arpa"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+        }
+        url::Host::Ipv4(ip) => {
+            let o = ip.octets();
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || (o[0] == 100 && (64..=127).contains(&o[1]))
+        }
+        url::Host::Ipv6(ip) => {
+            let first = ip.segments()[0];
+            ip.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -180,9 +241,43 @@ mod tests {
             "https://matrix.example.com/_confluo/stt"
         );
         assert_eq!(
-            resolve_stt_base_url("https://matrix.example.com", "http://192.0.2.10:8092/"),
-            "http://192.0.2.10:8092"
+            resolve_stt_base_url("https://matrix.example.com", "http://192.168.1.10:8092/"),
+            "http://192.168.1.10:8092"
         );
+    }
+
+    #[test]
+    fn rejects_overrides_that_would_leak_the_access_token() {
+        let hs = "https://matrix.example.com";
+        for bad in [
+            "https://stt.thirdparty.com",
+            "http://matrix.example.com/_confluo/stt",
+            "https://user@matrix.example.com",
+            "ftp://192.168.1.10",
+            "http://8.8.8.8:8092",
+            "https://matrix.example.com.evil.com",
+            "https://box.tail1234.ts.net",
+        ] {
+            assert_eq!(resolve_stt_base_url(hs, bad), "", "{bad} must be rejected");
+        }
+    }
+
+    #[test]
+    fn accepts_homeserver_host_and_local_network() {
+        let hs = "https://matrix.example.com";
+        for good in [
+            "https://matrix.example.com:8443/stt",
+            "http://10.0.0.5:8092",
+            "http://100.100.1.2:8092",
+            "http://localhost:8092",
+            "http://[fd00::1]:8092",
+        ] {
+            assert_eq!(
+                resolve_stt_base_url(hs, good),
+                good,
+                "{good} must be accepted"
+            );
+        }
     }
 
     #[test]

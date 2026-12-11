@@ -17,6 +17,17 @@ RELAY_WEBHOOK_SECRET=your-hmac-secret \
 confluo-relay server --listen :8443
 ```
 
+### Billing webhook
+
+`POST /api/v1/webhooks/billing` with a JSON body
+`{"event_id": "...", "slug": "...", "event": "subscription.active|subscription.renewed|subscription.canceled|account.suspended", "paid_until": "RFC3339, optional"}`
+and two headers:
+
+- `X-Confluo-Timestamp`: Unix time in seconds when the request was signed (accepted within ±5 minutes).
+- `X-Confluo-Signature`: `sha256=` + hex HMAC-SHA256 of `"<timestamp>.<raw body>"` with `RELAY_WEBHOOK_SECRET`.
+
+`event_id` must be unique per event: a repeated ID is acknowledged with `{"duplicate": true}` and not applied again.
+
 ## Running the Relay Client (User's Home Stack)
 
 Enabled automatically via `--access-mode relay` in `backend/confluo_setup.py` (Docker Compose profile `relay`).

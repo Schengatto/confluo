@@ -25,6 +25,29 @@ class SttClientTest {
     }
 
     @Test
+    fun resolveBaseUrl_rejectsOverridesThatWouldLeakTheAccessToken() {
+        val hs = "https://matrix.example.com"
+        assertEquals("", SttClient.resolveBaseUrl(hs, "https://stt.thirdparty.com"))
+        assertEquals("", SttClient.resolveBaseUrl(hs, "http://matrix.example.com/_confluo/stt"))
+        assertEquals("", SttClient.resolveBaseUrl(hs, "https://user@evil.com@matrix.example.com"))
+        assertEquals("", SttClient.resolveBaseUrl(hs, "ftp://192.168.1.10"))
+        assertEquals("", SttClient.resolveBaseUrl(hs, "http://8.8.8.8:8092"))
+        assertEquals("", SttClient.resolveBaseUrl(hs, "https://matrix.example.com.evil.com"))
+        assertEquals("", SttClient.resolveBaseUrl(hs, "https://box.tail1234.ts.net"))
+    }
+
+    @Test
+    fun resolveBaseUrl_acceptsHomeserverHostAndLocalNetwork() {
+        val hs = "https://matrix.example.com"
+        assertEquals("https://matrix.example.com:8443/stt", SttClient.resolveBaseUrl(hs, "https://matrix.example.com:8443/stt/"))
+        assertEquals("http://192.168.1.10:8092", SttClient.resolveBaseUrl(hs, "http://192.168.1.10:8092"))
+        assertEquals("http://10.0.0.5:8092", SttClient.resolveBaseUrl(hs, "http://10.0.0.5:8092"))
+        assertEquals("http://100.100.1.2:8092", SttClient.resolveBaseUrl(hs, "http://100.100.1.2:8092"))
+        assertEquals("http://localhost:8092", SttClient.resolveBaseUrl(hs, "http://localhost:8092"))
+        assertEquals("http://[fd00::1]:8092", SttClient.resolveBaseUrl(hs, "http://[fd00::1]:8092"))
+    }
+
+    @Test
     fun buildMultipartBody_includesEventIdAndBytes() {
         val body = SttClient.buildMultipartBody(
             boundary = "TESTB",
