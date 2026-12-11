@@ -407,6 +407,12 @@ func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
 
 	now := s.store.Now()
 	s.mu.Lock()
+	fresh, exists := s.store.GetBySlug(acc.Slug)
+	if !exists || fresh.Suspended || fresh.TokenHash == "" || fresh.TokenHash != acc.TokenHash || fresh.EffectiveStatus(now) == "expired" {
+		s.mu.Unlock()
+		_ = rawConn.Close()
+		return
+	}
 	if prev, exists := s.sessions[acc.Slug]; exists {
 		_ = prev.conn.Close()
 	}
@@ -452,6 +458,10 @@ func (s *Server) handleSubdomainProxy(w http.ResponseWriter, r *http.Request, sl
 	}
 	if status == "suspended" {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "relay endpoint suspended"})
+		return
+	}
+	if acc.TokenHash == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "relay endpoint deauthenticated"})
 		return
 	}
 

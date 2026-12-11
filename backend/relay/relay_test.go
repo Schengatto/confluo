@@ -830,6 +830,18 @@ func TestAdminPauseResumeAndDeauth(t *testing.T) {
 		t.Fatalf("expected 401 for revoked token on /api/v1/status, got %d", stResp.StatusCode)
 	}
 
+	// Subdomain proxy for deauthenticated account returns 403.
+	deauthProxyReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/_matrix/client/versions", nil)
+	deauthProxyReq.Host = domain
+	deauthProxyResp, err := http.DefaultClient.Do(deauthProxyReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = deauthProxyResp.Body.Close()
+	if deauthProxyResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on deauthenticated subdomain, got %d", deauthProxyResp.StatusCode)
+	}
+
 	// Summary shows has_token=false.
 	sum := relaySrv.BuildAdminSummary()
 	if len(sum.Accounts) != 1 || sum.Accounts[0].HasToken {
