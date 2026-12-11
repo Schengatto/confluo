@@ -115,6 +115,9 @@ class InboxSync:
                 continue
             if self._filter_bulk and mail.is_bulk:
                 continue
+            if not mail.text:
+                logger.info("Skipping email %s without any text to bridge", mail.message_id)
+                continue
             thread_id = resolve_thread(mail, self._emitted_thread_by_message)
             self._emitted_thread_by_message[mail.message_id] = thread_id
             is_self = mail.from_address == account.address

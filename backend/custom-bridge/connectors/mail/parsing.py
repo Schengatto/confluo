@@ -147,6 +147,11 @@ def _attachment_note(message: EmailMessage) -> str:
     return f"[{count} allegati non mostrati]" if count else ""
 
 
+def _displayed_text(body: str, attachment_note: str) -> str:
+    reply_text = extract_reply_text(body) or EXCESS_NEWLINES.sub("\n\n", body.replace("\r\n", "\n")).strip()
+    return "\n\n".join(part for part in (reply_text, attachment_note) if part)
+
+
 def parse_mail(raw: bytes, fallback_id: str) -> ParsedMail:
     """Parse raw message bytes; fallback_id replaces a missing Message-ID."""
     message = email.message_from_bytes(raw, policy=email.policy.default)
@@ -156,8 +161,6 @@ def parse_mail(raw: bytes, fallback_id: str) -> ParsedMail:
     references = _message_ids(message.get("References")) or in_reply_to
     root_id = (references or in_reply_to or (message_id,))[0]
     from_address, from_name = _first_address(message, "From")
-    body = extract_reply_text(_body_text(message))
-    text = "\n\n".join(part for part in (body, _attachment_note(message)) if part)
     return ParsedMail(
         message_id=message_id,
         root_id=root_id,
@@ -167,6 +170,6 @@ def parse_mail(raw: bytes, fallback_id: str) -> ParsedMail:
         from_name=from_name,
         reply_to_addresses=_all_addresses(message, "Reply-To"),
         timestamp_ms=_timestamp_ms(message),
-        text=text,
+        text=_displayed_text(_body_text(message), _attachment_note(message)),
         is_bulk=is_bulk(message),
     )
