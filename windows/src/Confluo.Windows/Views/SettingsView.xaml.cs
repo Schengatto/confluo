@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using Confluo.Core.Models;
+using Confluo.Core.Security;
 using Confluo.Core.ViewModels;
+using Confluo.Windows.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -9,6 +11,7 @@ namespace Confluo.Windows.Views;
 
 public sealed partial class SettingsView : UserControl
 {
+    private readonly WindowsSettingsStore _settingsStore = new();
     private ConfluoViewModel? _viewModel;
     private bool _isUpdatingToggles;
 
@@ -26,6 +29,11 @@ public sealed partial class SettingsView : UserControl
 
         _viewModel = viewModel;
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
+
+        var saved = _settingsStore.Load();
+        _viewModel.NotificationsEnabled = saved.NotificationsEnabled;
+        _viewModel.StartWithWindows = saved.StartWithWindows || WindowsStartupService.IsEnabled();
+
         RefreshState();
     }
 
@@ -77,6 +85,7 @@ public sealed partial class SettingsView : UserControl
         }
 
         _viewModel.NotificationsEnabled = NotificationsToggle.IsOn;
+        _settingsStore.Save(new WindowsUserSettings(_viewModel.NotificationsEnabled, _viewModel.StartWithWindows));
     }
 
     private void StartupToggle_Toggled(object sender, RoutedEventArgs e)
@@ -86,7 +95,10 @@ public sealed partial class SettingsView : UserControl
             return;
         }
 
-        _viewModel.StartWithWindows = StartupToggle.IsOn;
+        var desired = StartupToggle.IsOn;
+        var ok = WindowsStartupService.SetEnabled(desired);
+        _viewModel.StartWithWindows = ok ? desired : WindowsStartupService.IsEnabled();
+        _settingsStore.Save(new WindowsUserSettings(_viewModel.NotificationsEnabled, _viewModel.StartWithWindows));
     }
 
     private void SaveRecoveryKey_Click(object sender, RoutedEventArgs e)
@@ -96,22 +108,33 @@ public sealed partial class SettingsView : UserControl
             return;
         }
 
-        var key = RecoveryKeyBox.Password.Trim();
-        if (string.IsNullOrWhiteSpace(key))
+        var normalized = RecoveryKeyValidator.NormalizeAndValidate(RecoveryKeyBox.Password);
+        if (normalized is null)
         {
             RecoveryInfoBar.Severity = InfoBarSeverity.Warning;
-            RecoveryInfoBar.Title = "Chiave vuota";
-            RecoveryInfoBar.Message = "Inserisci una Security Key valida.";
+            RecoveryInfoBar.Title = "Formato non valido";
+            RecoveryInfoBar.Message = "Inserisci una Matrix Recovery Key valida (Base58, inizia con Es...).";
             RecoveryInfoBar.IsOpen = true;
             return;
         }
 
-        _viewModel.RecoveryKeyInput = key;
-        RecoveryKeyBox.Password = string.Empty;
-        RecoveryInfoBar.Severity = InfoBarSeverity.Success;
-        RecoveryInfoBar.Title = "Chiave registrata";
-        RecoveryInfoBar.Message = "La Recovery Key è stata memorizzata in memoria per questa sessione.";
-        RecoveryInfoBar.IsOpen = true;
+        try
+        {
+            _settingsStore.SaveRecoveryKey(normalized);
+            _viewModel.RecoveryKeyInput = string.Empty;
+            RecoveryKeyBox.Password = string.Empty;
+            RecoveryInfoBar.Severity = InfoBarSeverity.Success;
+            RecoveryInfoBar.Title = "Chiave salvata";
+            RecoveryInfoBar.Message = "La Recovery Key è stata validata e cifrata con Windows DPAPI.";
+            RecoveryInfoBar.IsOpen = true;
+        }
+        catch (Exception ex)
+        {
+            RecoveryInfoBar.Severity = InfoBarSeverity.Error;
+            RecoveryInfoBar.Title = "Errore salvataggio";
+            RecoveryInfoBar.Message = ex.Message;
+            RecoveryInfoBar.IsOpen = true;
+        }
     }
 
     private async void LogoutButton_Click(object sender, RoutedEventArgs e)
@@ -135,6 +158,7 @@ public sealed partial class SettingsView : UserControl
         var result = await dialog.ShowAsync();
         if (result == ContentDialogResult.Primary)
         {
+            _settingsStore.ClearRecoveryKey();
             await _viewModel.LogoutAsync();
         }
     }

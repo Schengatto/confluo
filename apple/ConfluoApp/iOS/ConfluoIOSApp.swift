@@ -3,9 +3,22 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
+final class ConfluoAppDelegate: NSObject, UIApplicationDelegate {
+    var onDeviceToken: ((Data) -> Void)?
+
+    func application(
+        _ application: UIApplication,
+        didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+    ) {
+        onDeviceToken?(deviceToken)
+    }
+}
+
 @main
 struct ConfluoIOSApp: App {
+    @UIApplicationDelegateAdaptor(ConfluoAppDelegate.self) private var appDelegate
     @State private var store = ConfluoStore()
+    private let pushRegistrar = APNsPushRegistrar()
 
     var body: some Scene {
         WindowGroup {
@@ -21,7 +34,25 @@ struct ConfluoIOSApp: App {
 
     private func configureNotifications() {
         let center = UNUserNotificationCenter.current()
-        center.requestAuthorization(options: [.alert, .badge, .sound]) { _, _ in }
+        center.requestAuthorization(options: [.alert, .badge, .sound]) { granted, _ in
+            if granted {
+                DispatchQueue.main.async {
+                    UIApplication.shared.registerForRemoteNotifications()
+                }
+            }
+        }
+        appDelegate.onDeviceToken = { [pushRegistrar] token in
+            Task { @MainActor in
+                guard let credentials = store.credentials else { return }
+                let gatewayURL = UserDefaults.standard.string(forKey: "confluo.pushGatewayURL") ?? ""
+                guard !gatewayURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                try? await pushRegistrar.register(
+                    deviceToken: token,
+                    credentials: credentials,
+                    gatewayURL: gatewayURL
+                )
+            }
+        }
         store.onNewIncomingMessage = { room, message in
             let content = UNMutableNotificationContent()
             content.title = "\(room.displayName) · \(room.network.displayName)"

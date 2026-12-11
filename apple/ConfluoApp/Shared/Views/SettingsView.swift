@@ -7,7 +7,10 @@ public struct SettingsView: View {
 
     @State private var showLogoutConfirmation: Bool = false
     @State private var recoveryKeyInput: String = ""
-    @State private var showRecoverySavedToast: Bool = false
+    @State private var recoveryStatusMessage: String?
+    @State private var recoveryStatusIsError: Bool = false
+    @AppStorage("confluo.pushGatewayURL") private var pushGatewayURL: String = ""
+    private let recoveryKeyStore = KeychainRecoveryKeyStore()
 
     public init(store: ConfluoStore) {
         self.store = store
@@ -32,6 +35,7 @@ public struct SettingsView: View {
             titleVisibility: .visible
         ) {
             Button("Disconnetti", role: .destructive) {
+                try? recoveryKeyStore.clear()
                 Task { await store.logout() }
             }
             Button("Annulla", role: .cancel) {}
@@ -113,10 +117,27 @@ public struct SettingsView: View {
                             )
                     )
 
-                Button("Verifica") {
-                    guard !recoveryKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                    recoveryKeyInput = ""
-                    withAnimation { showRecoverySavedToast = true }
+                Button("Salva") {
+                    guard let normalized = RecoveryKeyValidator.normalizeAndValidate(recoveryKeyInput) else {
+                        withAnimation {
+                            recoveryStatusIsError = true
+                            recoveryStatusMessage = "Formato Recovery Key non valido (attesa chiave Matrix Base58 che inizia con Es...)."
+                        }
+                        return
+                    }
+                    do {
+                        try recoveryKeyStore.save(normalized)
+                        recoveryKeyInput = ""
+                        withAnimation {
+                            recoveryStatusIsError = false
+                            recoveryStatusMessage = "Recovery Key validata e salvata nel Portachiavi di sistema."
+                        }
+                    } catch {
+                        withAnimation {
+                            recoveryStatusIsError = true
+                            recoveryStatusMessage = "Errore salvataggio Portachiavi: \(error.localizedDescription)"
+                        }
+                    }
                 }
                 .buttonStyle(.plain)
                 .font(.subheadline.weight(.semibold))
@@ -126,10 +147,13 @@ public struct SettingsView: View {
                 .background(ConfluoColors.primary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
-            if showRecoverySavedToast {
-                Label("Chiave di ripristino acquisita per questo dispositivo.", systemImage: "checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(ConfluoColors.success)
+            if let recoveryStatusMessage {
+                Label(
+                    recoveryStatusMessage,
+                    systemImage: recoveryStatusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(recoveryStatusIsError ? ConfluoColors.error : ConfluoColors.success)
             }
         }
         .padding(16)
@@ -153,6 +177,31 @@ public struct SettingsView: View {
                 }
             }
             .tint(ConfluoColors.primary)
+
+            Divider().overlay(ConfluoColors.divider)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Push Gateway APNs (Sygnal)")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(ConfluoColors.textPrimary)
+                TextField("https://sygnal.tuodominio.it", text: $pushGatewayURL)
+                    .textFieldStyle(.plain)
+                    .font(.subheadline.monospaced())
+                    .foregroundStyle(ConfluoColors.textPrimary)
+                    .padding(.horizontal, 12)
+                    .frame(height: 38)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(ConfluoColors.surfaceElevated)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(ConfluoColors.divider, lineWidth: 1)
+                            )
+                    )
+                Text("Opzionale: URL HTTPS del tuo push gateway Matrix per ricevere notifiche push APNs.")
+                    .font(.caption2)
+                    .foregroundStyle(ConfluoColors.textSecondary)
+            }
         }
         .padding(16)
         .background(cardBackground)
