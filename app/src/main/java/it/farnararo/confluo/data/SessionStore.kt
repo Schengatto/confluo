@@ -38,6 +38,12 @@ data class PushSettings(
     val alwaysConnected: Boolean = false,
 )
 
+enum class ThemeMode(val label: String) {
+    SYSTEM("Sistema"),
+    LIGHT("Chiaro"),
+    DARK("Scuro"),
+}
+
 enum class AppLockTimeout(val label: String, val millis: Long) {
     IMMEDIATE("Immediato", 0L),
     ONE_MINUTE("1 minuto", 60_000L),
@@ -87,6 +93,7 @@ class SessionStore(private val context: Context) {
         private val KEY_ROOM_DRAFTS_JSON = stringPreferencesKey("room_drafts_json")
         private val KEY_BOOKMARKS_JSON = stringPreferencesKey("bookmarks_json")
         private val KEY_AUTO_ARCHIVE_RULE = stringPreferencesKey("auto_archive_rule")
+        private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_SCHEDULED_MESSAGES_JSON = stringPreferencesKey("scheduled_messages_json")
         private val KEY_REMINDERS_JSON = stringPreferencesKey("reminders_json")
         private val KEY_WIDGET_SNAPSHOT_JSON = stringPreferencesKey("widget_snapshot_json")
@@ -128,6 +135,12 @@ class SessionStore(private val context: Context) {
         prefs[KEY_AUTO_ARCHIVE_RULE]?.let { raw ->
             runCatching { AutoArchiveRule.valueOf(raw) }.getOrNull()
         } ?: AutoArchiveRule.OFF
+    }
+
+    val themeModeFlow: Flow<ThemeMode> = context.dataStore.data.map { prefs ->
+        prefs[KEY_THEME_MODE]?.let { raw ->
+            runCatching { ThemeMode.valueOf(raw) }.getOrNull()
+        } ?: ThemeMode.SYSTEM
     }
 
     val appLockSettingsFlow: Flow<AppLockSettings> = context.dataStore.data.map { prefs ->
@@ -296,6 +309,12 @@ class SessionStore(private val context: Context) {
     suspend fun setAppLockEnabled(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[KEY_APP_LOCK_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_THEME_MODE] = mode.name
         }
     }
 

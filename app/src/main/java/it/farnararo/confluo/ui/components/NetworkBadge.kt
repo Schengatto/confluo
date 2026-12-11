@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import it.farnararo.confluo.model.BridgeNetwork
 import it.farnararo.confluo.ui.theme.ConfluoBackground
+import it.farnararo.confluo.ui.theme.ConfluoTextPrimary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -95,7 +96,7 @@ fun UserAvatar(
     ) {
         Text(
             text = initial,
-            color = Color.White,
+            color = ConfluoTextPrimary,
             fontWeight = FontWeight.SemiBold,
             fontSize = (size.value * 0.4f).sp,
         )
