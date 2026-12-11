@@ -10,7 +10,7 @@
         <MicaBackdrop Kind="BaseAlt" />
     </Window.SystemBackdrop>
 
-    <Grid Background="{StaticResource ConfluoBackgroundBrush}">
+    <Grid Background="{ThemeResource ConfluoBackgroundBrush}">
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator
                 Key="K"
@@ -27,8 +27,8 @@
         <Grid
             x:Name="AppTitleBar"
             Grid.Row="0"
-            Background="{StaticResource ConfluoSurfaceBrush}"
-            BorderBrush="{StaticResource ConfluoBorderBrush}"
+            Background="{ThemeResource ConfluoSurfaceBrush}"
+            BorderBrush="{ThemeResource ConfluoBorderBrush}"
             BorderThickness="0,0,0,1"
             Padding="14,0">
             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
@@ -41,13 +41,13 @@
                     Text="Confluo"
                     FontSize="13"
                     FontWeight="SemiBold"
-                    Foreground="{StaticResource ConfluoTextPrimaryBrush}"
+                    Foreground="{ThemeResource ConfluoTextPrimaryBrush}"
                     VerticalAlignment="Center" />
                 <Border
                     x:Name="TitleSyncPill"
                     Visibility="Collapsed"
-                    Background="{StaticResource ConfluoSurfaceElevatedBrush}"
-                    BorderBrush="{StaticResource ConfluoBorderBrush}"
+                    Background="{ThemeResource ConfluoSurfaceElevatedBrush}"
+                    BorderBrush="{ThemeResource ConfluoBorderBrush}"
                     BorderThickness="1"
                     CornerRadius="8"
                     Padding="8,2"
@@ -57,7 +57,7 @@
                         <TextBlock
                             x:Name="TitleSyncText"
                             FontSize="11"
-                            Foreground="{StaticResource ConfluoTextSecondaryBrush}" />
+                            Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
                     </StackPanel>
                 </Border>
             </StackPanel>
@@ -83,8 +83,8 @@
             <!-- Left Navigation Rail -->
             <Grid
                 Grid.Column="0"
-                Background="{StaticResource ConfluoSurfaceBrush}"
-                BorderBrush="{StaticResource ConfluoBorderBrush}"
+                Background="{ThemeResource ConfluoSurfaceBrush}"
+                BorderBrush="{ThemeResource ConfluoBorderBrush}"
                 BorderThickness="0,0,1,0"
                 Padding="0,14">
                 <Grid.RowDefinitions>
@@ -106,7 +106,7 @@
                         <Border
                             x:Name="RailUnreadBadge"
                             Visibility="Collapsed"
-                            Background="{StaticResource ConfluoPrimaryBrush}"
+                            Background="{ThemeResource ConfluoPrimaryBrush}"
                             CornerRadius="8"
                             MinWidth="18"
                             Height="18"
@@ -143,7 +143,7 @@
                     <Border
                         Width="28"
                         Height="1"
-                        Background="{StaticResource ConfluoBorderBrush}"
+                        Background="{ThemeResource ConfluoBorderBrush}"
                         Margin="0,4" />
                 </StackPanel>
 
@@ -162,8 +162,8 @@
                     Width="36"
                     Height="36"
                     CornerRadius="18"
-                    Background="{StaticResource ConfluoSurfaceElevatedBrush}"
-                    BorderBrush="{StaticResource ConfluoBorderBrush}"
+                    Background="{ThemeResource ConfluoSurfaceElevatedBrush}"
+                    BorderBrush="{ThemeResource ConfluoBorderBrush}"
                     BorderThickness="1"
                     HorizontalAlignment="Center"
                     ToolTipService.ToolTip="Stato sincronizzazione">
@@ -180,8 +180,8 @@
             <Grid
                 x:Name="InboxPane"
                 Grid.Column="1"
-                Background="{StaticResource ConfluoSurfaceBrush}"
-                BorderBrush="{StaticResource ConfluoBorderBrush}"
+                Background="{ThemeResource ConfluoSurfaceBrush}"
+                BorderBrush="{ThemeResource ConfluoBorderBrush}"
                 BorderThickness="0,0,1,0">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -201,7 +201,7 @@
                         Text="Conversazioni"
                         FontSize="18"
                         FontWeight="Bold"
-                        Foreground="{StaticResource ConfluoTextPrimaryBrush}"
+                        Foreground="{ThemeResource ConfluoTextPrimaryBrush}"
                         VerticalAlignment="Center" />
                     <Button
                         Grid.Column="1"
@@ -306,14 +306,14 @@
                                         Width="42"
                                         Height="42"
                                         CornerRadius="21"
-                                        Background="{StaticResource ConfluoPrimaryContainerBrush}"
+                                        Background="{ThemeResource ConfluoPrimaryContainerBrush}"
                                         HorizontalAlignment="Left"
                                         VerticalAlignment="Top">
                                         <TextBlock
                                             Text="{x:Bind Initials}"
                                             FontSize="14"
                                             FontWeight="Bold"
-                                            Foreground="{StaticResource ConfluoTextPrimaryBrush}"
+                                            Foreground="{ThemeResource ConfluoTextPrimaryBrush}"
                                             HorizontalAlignment="Center"
                                             VerticalAlignment="Center" />
                                     </Border>
@@ -323,7 +323,7 @@
                                         Height="20"
                                         CornerRadius="10"
                                         Background="{Binding NetworkColorHex, Converter={StaticResource HexToBrushConverter}}"
-                                        BorderBrush="{StaticResource ConfluoSurfaceBrush}"
+                                        BorderBrush="{ThemeResource ConfluoSurfaceBrush}"
                                         BorderThickness="2"
                                         HorizontalAlignment="Right"
                                         VerticalAlignment="Bottom">
@@ -356,14 +356,14 @@
                                             Text="{x:Bind DisplayName}"
                                             FontSize="13.5"
                                             FontWeight="SemiBold"
-                                            Foreground="{StaticResource ConfluoTextPrimaryBrush}"
+                                            Foreground="{ThemeResource ConfluoTextPrimaryBrush}"
                                             TextTrimming="CharacterEllipsis" />
 
                                         <FontIcon
                                             Grid.Column="1"
                                             Glyph="&#xE718;"
                                             FontSize="11"
-                                            Foreground="{StaticResource ConfluoPrimaryBrush}"
+                                            Foreground="{ThemeResource ConfluoPrimaryBrush}"
                                             Visibility="{Binding IsPinned, Converter={StaticResource BoolToVisibilityConverter}}"
                                             VerticalAlignment="Center" />
 
@@ -371,7 +371,7 @@
                                             Grid.Column="2"
                                             Text="{x:Bind FormattedTimestamp}"
                                             FontSize="11"
-                                            Foreground="{StaticResource ConfluoTextSecondaryBrush}"
+                                            Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
                                             VerticalAlignment="Center" />
                                     </Grid>
 
@@ -385,13 +385,13 @@
                                             Grid.Column="0"
                                             Text="{x:Bind LastMessage}"
                                             FontSize="12"
-                                            Foreground="{StaticResource ConfluoTextSecondaryBrush}"
+                                            Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
                                             TextTrimming="CharacterEllipsis"
                                             MaxLines="1" />
 
                                         <Border
                                             Grid.Column="1"
-                                            Background="{StaticResource ConfluoPrimaryBrush}"
+                                            Background="{ThemeResource ConfluoPrimaryBrush}"
                                             CornerRadius="9"
                                             MinWidth="18"
                                             Height="18"
@@ -414,7 +414,7 @@
             </Grid>
 
             <!-- Right Content Area -->
-            <Grid Grid.Column="2" Background="{StaticResource ConfluoBackgroundBrush}">
+            <Grid Grid.Column="2" Background="{ThemeResource ConfluoBackgroundBrush}">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
@@ -442,7 +442,7 @@
                             Width="72"
                             Height="72"
                             CornerRadius="20"
-                            Background="{StaticResource ConfluoPrimaryContainerBrush}"
+                            Background="{ThemeResource ConfluoPrimaryContainerBrush}"
                             Padding="12"
                             HorizontalAlignment="Center">
                             <Image Source="ms-appx:///Assets/confluo_logo.png" Stretch="Uniform" />
@@ -451,12 +451,12 @@
                             Text="Seleziona una conversazione"
                             FontSize="18"
                             FontWeight="SemiBold"
-                            Foreground="{StaticResource ConfluoTextPrimaryBrush}"
+                            Foreground="{ThemeResource ConfluoTextPrimaryBrush}"
                             HorizontalAlignment="Center" />
                         <TextBlock
                             Text="Scegli una chat a sinistra oppure premi Ctrl+K per cercare."
                             FontSize="13"
-                            Foreground="{StaticResource ConfluoTextSecondaryBrush}"
+                            Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
                             HorizontalAlignment="Center" />
                     </StackPanel>
 
@@ -478,8 +478,8 @@
                         <!-- Chat Header -->
                         <Grid
                             Grid.Row="0"
-                            Background="{StaticResource ConfluoSurfaceBrush}"
-                            BorderBrush="{StaticResource ConfluoBorderBrush}"
+                            Background="{ThemeResource ConfluoSurfaceBrush}"
+                            BorderBrush="{ThemeResource ConfluoBorderBrush}"
                             BorderThickness="0,0,0,1"
                             Padding="20,12"
                             ColumnSpacing="12">
@@ -494,12 +494,12 @@
                                 Width="40"
                                 Height="40"
                                 CornerRadius="20"
-                                Background="{StaticResource ConfluoPrimaryContainerBrush}">
+                                Background="{ThemeResource ConfluoPrimaryContainerBrush}">
                                 <TextBlock
                                     x:Name="ChatHeaderInitials"
                                     FontSize="14"
                                     FontWeight="Bold"
-                                    Foreground="{StaticResource ConfluoTextPrimaryBrush}"
+                                    Foreground="{ThemeResource ConfluoTextPrimaryBrush}"
                                     HorizontalAlignment="Center"
                                     VerticalAlignment="Center" />
                             </Border>
@@ -510,7 +510,7 @@
                                         x:Name="ChatHeaderName"
                                         FontSize="15"
                                         FontWeight="SemiBold"
-                                        Foreground="{StaticResource ConfluoTextPrimaryBrush}"
+                                        Foreground="{ThemeResource ConfluoTextPrimaryBrush}"
                                         VerticalAlignment="Center" />
                                     <Border
                                         x:Name="ChatHeaderNetworkPill"
@@ -530,12 +530,12 @@
                                         x:Name="ChatHeaderE2eeText"
                                         Text="🔒 Cifrata E2EE"
                                         FontSize="11"
-                                        Foreground="{StaticResource ConfluoTextSecondaryBrush}"
+                                        Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
                                         Visibility="Collapsed" />
                                     <TextBlock
                                         x:Name="ChatHeaderMembersText"
                                         FontSize="11"
-                                        Foreground="{StaticResource ConfluoTextSecondaryBrush}" />
+                                        Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
                                 </StackPanel>
                             </StackPanel>
 
@@ -572,7 +572,7 @@
                                             Text="{x:Bind SenderName}"
                                             FontSize="11"
                                             FontWeight="SemiBold"
-                                            Foreground="{StaticResource ConfluoTextSecondaryBrush}"
+                                            Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
                                             Margin="4,0,0,0"
                                             Visibility="{Binding IsOwn, Converter={StaticResource BoolToVisibilityConverter}, ConverterParameter=Invert}" />
 
@@ -599,7 +599,7 @@
                                                 <Border
                                                     Visibility="{Binding HasReply, Converter={StaticResource BoolToVisibilityConverter}}"
                                                     Background="#26000000"
-                                                    BorderBrush="{StaticResource ConfluoPrimaryHoverBrush}"
+                                                    BorderBrush="{ThemeResource ConfluoPrimaryHoverBrush}"
                                                     BorderThickness="3,0,0,0"
                                                     CornerRadius="6"
                                                     Padding="8,4">
@@ -608,11 +608,11 @@
                                                             Text="{x:Bind ReplyToSender}"
                                                             FontSize="11"
                                                             FontWeight="SemiBold"
-                                                            Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
+                                                            Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
                                                         <TextBlock
                                                             Text="{x:Bind ReplyToBody}"
                                                             FontSize="11"
-                                                            Foreground="{StaticResource ConfluoTextSecondaryBrush}"
+                                                            Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
                                                             MaxLines="2"
                                                             TextTrimming="CharacterEllipsis" />
                                                     </StackPanel>
@@ -622,7 +622,7 @@
                                                 <TextBlock
                                                     Text="{x:Bind Body}"
                                                     FontSize="13.5"
-                                                    Foreground="{StaticResource ConfluoTextPrimaryBrush}"
+                                                    Foreground="{ThemeResource ConfluoTextPrimaryBrush}"
                                                     TextWrapping="Wrap"
                                                     IsTextSelectionEnabled="True" />
 
@@ -632,13 +632,13 @@
                                                         Text="modificato"
                                                         FontSize="10"
                                                         Opacity="0.75"
-                                                        Foreground="{StaticResource ConfluoTextPrimaryBrush}"
+                                                        Foreground="{ThemeResource ConfluoTextPrimaryBrush}"
                                                         Visibility="{Binding IsEdited, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                     <TextBlock
                                                         Text="{x:Bind FormattedTime}"
                                                         FontSize="10"
                                                         Opacity="0.75"
-                                                        Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
+                                                        Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
                                                 </StackPanel>
                                             </StackPanel>
                                         </Border>
@@ -653,15 +653,15 @@
                                             <ItemsRepeater.ItemTemplate>
                                                 <DataTemplate x:DataType="models:ReactionCount">
                                                     <Border
-                                                        Background="{StaticResource ConfluoSurfaceElevatedBrush}"
-                                                        BorderBrush="{StaticResource ConfluoBorderBrush}"
+                                                        Background="{ThemeResource ConfluoSurfaceElevatedBrush}"
+                                                        BorderBrush="{ThemeResource ConfluoBorderBrush}"
                                                         BorderThickness="1"
                                                         CornerRadius="10"
                                                         Padding="7,2">
                                                         <TextBlock
                                                             Text="{x:Bind DisplayLabel}"
                                                             FontSize="11"
-                                                            Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
+                                                            Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
                                                     </Border>
                                                 </DataTemplate>
                                             </ItemsRepeater.ItemTemplate>
@@ -678,7 +678,7 @@
                             Margin="22,0,22,4"
                             FontSize="11.5"
                             FontStyle="Italic"
-                            Foreground="{StaticResource ConfluoTextSecondaryBrush}"
+                            Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
                             Visibility="Collapsed" />
 
                         <!-- Reply / Edit Draft Banner -->
@@ -687,8 +687,8 @@
                             Grid.Row="3"
                             Visibility="Collapsed"
                             Margin="18,0,18,6"
-                            Background="{StaticResource ConfluoSurfaceElevatedBrush}"
-                            BorderBrush="{StaticResource ConfluoPrimaryBrush}"
+                            Background="{ThemeResource ConfluoSurfaceElevatedBrush}"
+                            BorderBrush="{ThemeResource ConfluoPrimaryBrush}"
                             BorderThickness="3,1,1,1"
                             CornerRadius="10"
                             Padding="12,8">
@@ -702,11 +702,11 @@
                                         x:Name="DraftContextTitle"
                                         FontSize="11.5"
                                         FontWeight="SemiBold"
-                                        Foreground="{StaticResource ConfluoPrimaryBrush}" />
+                                        Foreground="{ThemeResource ConfluoPrimaryBrush}" />
                                     <TextBlock
                                         x:Name="DraftContextBody"
                                         FontSize="12"
-                                        Foreground="{StaticResource ConfluoTextSecondaryBrush}"
+                                        Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
                                         TextTrimming="CharacterEllipsis"
                                         MaxLines="1" />
                                 </StackPanel>
@@ -725,8 +725,8 @@
                         <Border
                             Grid.Row="4"
                             Margin="18,4,18,16"
-                            Background="{StaticResource ConfluoSurfaceBrush}"
-                            BorderBrush="{StaticResource ConfluoBorderBrush}"
+                            Background="{ThemeResource ConfluoSurfaceBrush}"
+                            BorderBrush="{ThemeResource ConfluoBorderBrush}"
                             BorderThickness="1"
                             CornerRadius="16"
                             Padding="8,6">
@@ -746,7 +746,7 @@
                                     Height="38"
                                     ToolTipService.ToolTip="Allega file"
                                     Click="AttachButton_Click">
-                                    <FontIcon Glyph="&#xE723;" FontSize="16" Foreground="{StaticResource ConfluoTextSecondaryBrush}" />
+                                    <FontIcon Glyph="&#xE723;" FontSize="16" Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
                                 </Button>
 
                                 <TextBox

@@ -6,11 +6,50 @@ use serde::{Deserialize, Serialize};
 
 const AUTOSTART_DESKTOP_FILENAME: &str = "it.farnararo.confluo.desktop";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub const ALL: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeMode::System => "Sistema",
+            ThemeMode::Light => "Chiaro",
+            ThemeMode::Dark => "Scuro",
+        }
+    }
+
+    pub fn from_index(index: u32) -> Self {
+        match index {
+            1 => ThemeMode::Light,
+            2 => ThemeMode::Dark,
+            _ => ThemeMode::System,
+        }
+    }
+
+    pub fn to_index(self) -> u32 {
+        match self {
+            ThemeMode::System => 0,
+            ThemeMode::Light => 1,
+            ThemeMode::Dark => 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserSettings {
     pub notifications_enabled: bool,
     pub start_on_login: bool,
     pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub theme_mode: ThemeMode,
 }
 
 impl Default for UserSettings {
@@ -19,6 +58,7 @@ impl Default for UserSettings {
             notifications_enabled: true,
             start_on_login: false,
             minimize_to_tray: true,
+            theme_mode: ThemeMode::System,
         }
     }
 }
@@ -106,9 +146,18 @@ mod tests {
             notifications_enabled: false,
             start_on_login: true,
             minimize_to_tray: false,
+            theme_mode: ThemeMode::Light,
         };
         settings.save_to(&settings_path).unwrap();
         assert_eq!(UserSettings::load_from(&settings_path), settings);
+
+        // Legacy settings.json without theme_mode must default to System
+        fs::write(
+            &settings_path,
+            r#"{"notifications_enabled":true,"start_on_login":false,"minimize_to_tray":true}"#,
+        )
+        .unwrap();
+        assert_eq!(UserSettings::load_from(&settings_path).theme_mode, ThemeMode::System);
 
         settings.sync_autostart_entry_at(&autostart_path, "confluo").unwrap();
         assert!(autostart_path.exists());

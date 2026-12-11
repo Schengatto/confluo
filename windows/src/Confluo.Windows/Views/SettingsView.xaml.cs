@@ -33,6 +33,7 @@ public sealed partial class SettingsView : UserControl
         var saved = _settingsStore.Load();
         _viewModel.NotificationsEnabled = saved.NotificationsEnabled;
         _viewModel.StartWithWindows = saved.StartWithWindows || WindowsStartupService.IsEnabled();
+        _viewModel.ThemeMode = saved.ThemeMode;
 
         RefreshState();
     }
@@ -45,7 +46,8 @@ public sealed partial class SettingsView : UserControl
             or nameof(ConfluoViewModel.SyncStatus)
             or nameof(ConfluoViewModel.SyncStatusLabel)
             or nameof(ConfluoViewModel.NotificationsEnabled)
-            or nameof(ConfluoViewModel.StartWithWindows))
+            or nameof(ConfluoViewModel.StartWithWindows)
+            or nameof(ConfluoViewModel.ThemeMode))
         {
             RefreshState();
         }
@@ -74,6 +76,12 @@ public sealed partial class SettingsView : UserControl
         _isUpdatingToggles = true;
         NotificationsToggle.IsOn = _viewModel.NotificationsEnabled;
         StartupToggle.IsOn = _viewModel.StartWithWindows;
+        ThemeModeCombo.SelectedIndex = _viewModel.ThemeMode switch
+        {
+            ThemeMode.Light => 1,
+            ThemeMode.Dark => 2,
+            _ => 0,
+        };
         _isUpdatingToggles = false;
     }
 
@@ -85,7 +93,7 @@ public sealed partial class SettingsView : UserControl
         }
 
         _viewModel.NotificationsEnabled = NotificationsToggle.IsOn;
-        _settingsStore.Save(new WindowsUserSettings(_viewModel.NotificationsEnabled, _viewModel.StartWithWindows));
+        _settingsStore.Save(new WindowsUserSettings(_viewModel.NotificationsEnabled, _viewModel.StartWithWindows, _viewModel.ThemeMode));
     }
 
     private void StartupToggle_Toggled(object sender, RoutedEventArgs e)
@@ -98,7 +106,27 @@ public sealed partial class SettingsView : UserControl
         var desired = StartupToggle.IsOn;
         var ok = WindowsStartupService.SetEnabled(desired);
         _viewModel.StartWithWindows = ok ? desired : WindowsStartupService.IsEnabled();
-        _settingsStore.Save(new WindowsUserSettings(_viewModel.NotificationsEnabled, _viewModel.StartWithWindows));
+        _settingsStore.Save(new WindowsUserSettings(_viewModel.NotificationsEnabled, _viewModel.StartWithWindows, _viewModel.ThemeMode));
+    }
+
+    private void ThemeModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isUpdatingToggles || _viewModel is null)
+        {
+            return;
+        }
+
+        var selected = ThemeModeCombo.SelectedIndex switch
+        {
+            1 => ThemeMode.Light,
+            2 => ThemeMode.Dark,
+            _ => ThemeMode.System,
+        };
+        if (_viewModel.ThemeMode != selected)
+        {
+            _viewModel.ThemeMode = selected;
+            _settingsStore.Save(new WindowsUserSettings(_viewModel.NotificationsEnabled, _viewModel.StartWithWindows, _viewModel.ThemeMode));
+        }
     }
 
     private void SaveRecoveryKey_Click(object sender, RoutedEventArgs e)
@@ -151,7 +179,7 @@ public sealed partial class SettingsView : UserControl
             PrimaryButtonText = "Disconnetti",
             CloseButtonText = "Annulla",
             DefaultButton = ContentDialogButton.Close,
-            RequestedTheme = ElementTheme.Dark,
+            RequestedTheme = ActualTheme,
             XamlRoot = XamlRoot,
         };
 
