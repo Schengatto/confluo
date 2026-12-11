@@ -2,6 +2,7 @@ package it.farnararo.confluo.ui.components
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -89,5 +90,19 @@ class EmailLoginCommandTest {
             """login {"email":"a@b.it","password":"  pw  "}""",
             buildEmailLoginCommand("a@b.it", "  pw  ", null, null, null),
         )
+    }
+
+    @Test
+    fun loginHelpIsNotAnError() {
+        val loginHelp = "Invia le credenziali della casella email (usa una password per app, non quella " +
+            "dell'account; Outlook/Microsoft 365 non e' supportato):\n- `login <email> <password per app>`"
+        assertNull(emailLoginErrorMessage(loginHelp))
+        assertNull(emailLoginErrorMessage(null))
+    }
+
+    @Test
+    fun loginFailureReplyIsAnError() {
+        val failure = "Login Email fallito: Accesso IMAP rifiutato: AUTHENTICATIONFAILED"
+        assertEquals(failure, emailLoginErrorMessage(failure))
     }
 }

@@ -85,6 +85,7 @@ import it.farnararo.confluo.ui.components.AirbnbWebViewDialog
 import it.farnararo.confluo.ui.components.EbayWebViewDialog
 import it.farnararo.confluo.ui.components.EmailLoginDialog
 import it.farnararo.confluo.ui.components.EmailLoginFormState
+import it.farnararo.confluo.ui.components.emailLoginErrorMessage
 import it.farnararo.confluo.ui.components.SubitoWebViewDialog
 import it.farnararo.confluo.ui.components.VintedWebViewDialog
 import it.farnararo.confluo.ui.components.WallapopWebViewDialog
@@ -639,7 +640,7 @@ private fun BridgeWizardDialog(
     ) {
         EmailLoginDialog(
             form = emailLoginForm,
-            errorMessage = state.botMessage.takeIf { state.step == WizardStep.BOT_PROMPT },
+            errorMessage = emailLoginErrorMessage(state.botMessage).takeIf { state.step == WizardStep.BOT_PROMPT },
             onSubmit = onSendCommand,
             onDismiss = onDismiss,
         )

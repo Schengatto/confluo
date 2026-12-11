@@ -2,6 +2,11 @@ package it.farnararo.confluo.ui.components
 
 internal val EMAIL_SMTP_PORTS = listOf(465, 587)
 
+private val EMAIL_LOGIN_FAILURE_REPLY = Regex("""^\s*login\s+email\s+fallito\b""", RegexOption.IGNORE_CASE)
+
+internal fun emailLoginErrorMessage(botMessage: String?): String? =
+    botMessage?.takeIf { EMAIL_LOGIN_FAILURE_REPLY.containsMatchIn(it) }
+
 internal fun isEmailLoginInputValid(email: String, password: String): Boolean =
     isPlausibleEmailAddress(email.trim()) && password.isNotBlank()
 
