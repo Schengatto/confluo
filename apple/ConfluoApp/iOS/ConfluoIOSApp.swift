@@ -29,6 +29,9 @@ struct ConfluoIOSApp: App {
                     configureNotifications()
                     await store.restoreSession()
                 }
+                .onChange(of: store.totalUnreadCount) { _, count in
+                    UNUserNotificationCenter.current().setBadgeCount(count) { _ in }
+                }
         }
     }
 
@@ -58,12 +61,23 @@ struct ConfluoIOSApp: App {
             content.title = "\(room.displayName) · \(room.network.displayName)"
             content.body = message.body
             content.sound = .default
+            content.threadIdentifier = room.id
             let request = UNNotificationRequest(
                 identifier: "confluo-\(message.id)",
                 content: content,
                 trigger: nil
             )
             UNUserNotificationCenter.current().add(request)
+        }
+        store.onRoomRead = { roomId in
+            UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
+                let ids = delivered
+                    .filter { $0.request.content.threadIdentifier == roomId }
+                    .map { $0.request.identifier }
+                if !ids.isEmpty {
+                    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+                }
+            }
         }
     }
 }

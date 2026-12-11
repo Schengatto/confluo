@@ -49,10 +49,15 @@ public final class ConfluoStore {
     /// Optional callback invoked when a new incoming message arrives during live sync.
     public var onNewIncomingMessage: (@MainActor (ChatRoomSummary, ChatMessage) -> Void)?
 
+    /// Optional callback invoked immediately when a room is opened or marked as read so the
+    /// host app can dismiss delivered system notifications for that room without waiting for sync.
+    public var onRoomRead: (@MainActor (String) -> Void)?
+
     // MARK: - Internal State
 
     private let client: any MatrixSessionProtocol
     private let credentialStore: any CredentialStoreProtocol
+    private let optimisticReadTracker = OptimisticReadTracker()
     private var syncTask: Task<Void, Never>?
     private var nextBatchToken: String?
     private var directRoomIds: Set<String> = []
@@ -226,6 +231,7 @@ public final class ConfluoStore {
         roomAliases = [:]
         memberNamesByRoom = [:]
         reactionEventIndex = [:]
+        optimisticReadTracker.clearAll()
         directRoomIds = []
         nextBatchToken = nil
         replyingTo = nil
@@ -417,13 +423,24 @@ public final class ConfluoStore {
                 ?? existing?.avatarUrl
                 ?? otherMembers.first.flatMap { update.memberAvatarUrls[$0] }
 
+            let rawUnread = update.unreadCount ?? existing?.unreadCount ?? 0
+            let rawMarkedUnread = existing?.isMarkedUnread ?? false
+            // Only query the tracker when /sync actually reports an unread count or local flag;
+            // ephemeral-only updates with unreadCount == nil must not evict suppression prematurely.
+            let suppressUnread = (update.unreadCount != nil || rawMarkedUnread) &&
+                optimisticReadTracker.shouldSuppressUnread(
+                    roomId: update.roomId,
+                    rawUnreadCount: rawUnread,
+                    rawIsMarkedUnread: rawMarkedUnread,
+                    lastTimestampMs: lastTs
+                )
             let summary = ChatRoomSummary(
                 id: update.roomId,
                 displayName: computedName,
                 lastMessage: lastBody,
                 lastTimestampMs: lastTs,
-                unreadCount: update.unreadCount ?? existing?.unreadCount ?? 0,
-                isMarkedUnread: existing?.isMarkedUnread ?? false,
+                unreadCount: suppressUnread ? 0 : rawUnread,
+                isMarkedUnread: suppressUnread ? false : rawMarkedUnread,
                 isEncrypted: update.isEncrypted || (existing?.isEncrypted ?? false),
                 isDirect: isDirect,
                 isPinned: update.isPinned ?? existing?.isPinned ?? false,
@@ -459,9 +476,15 @@ public final class ConfluoStore {
         guard let roomId else { return }
 
         if let idx = rooms.firstIndex(where: { $0.id == roomId }) {
+            optimisticReadTracker.markRead(
+                roomId: roomId,
+                lastTimestampMs: rooms[idx].lastTimestampMs,
+                unreadCount: rooms[idx].unreadCount
+            )
             rooms[idx].unreadCount = 0
             rooms[idx].isMarkedUnread = false
         }
+        onRoomRead?(roomId)
 
         if let latestEventId = messagesByRoom[roomId]?.last?.eventId {
             Task {
@@ -701,9 +724,21 @@ public final class ConfluoStore {
     public func toggleMarkUnread(roomId: String) {
         guard let idx = rooms.firstIndex(where: { $0.id == roomId }) else { return }
         if rooms[idx].hasUnread {
+            optimisticReadTracker.markRead(
+                roomId: roomId,
+                lastTimestampMs: rooms[idx].lastTimestampMs,
+                unreadCount: rooms[idx].unreadCount
+            )
             rooms[idx].unreadCount = 0
             rooms[idx].isMarkedUnread = false
+            onRoomRead?(roomId)
+            if let latestEventId = messagesByRoom[roomId]?.last?.eventId {
+                Task {
+                    try? await client.markRead(roomId: roomId, eventId: latestEventId)
+                }
+            }
         } else {
+            optimisticReadTracker.clear(roomId: roomId)
             rooms[idx].isMarkedUnread = true
         }
     }

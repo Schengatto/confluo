@@ -663,6 +663,7 @@ impl MainWindow {
                     data.timelines.clear();
                     data.prev_batches.clear();
                     data.typing_users.clear();
+                    data.optimistic_reads.clear_all();
                     data.selected_room_id = None;
                     data.composer_mode = ComposerMode::Normal;
                     data.sync_status = SyncStatus::Disconnected;
@@ -908,11 +909,13 @@ impl MainWindow {
             });
         }
 
-        let unread_btn = gtk4::Button::with_label(if room.is_marked_unread {
-            "Segna come letta"
-        } else {
-            "Segna come non letta"
-        });
+        let unread_btn = gtk4::Button::with_label(
+            if room.unread_count > 0 || room.is_marked_unread {
+                "Segna come letta"
+            } else {
+                "Segna come non letta"
+            },
+        );
         unread_btn.add_css_class("flat");
         {
             let mw = self.clone();
@@ -920,8 +923,40 @@ impl MainWindow {
             let pop = popover.clone();
             unread_btn.connect_clicked(move |_| {
                 pop.popdown();
-                if let Some(r) = mw.ctx.data.lock().unwrap().rooms.get_mut(&rid) {
-                    r.is_marked_unread = !r.is_marked_unread;
+                let (marked_read, last_ev, creds) = {
+                    let mut data = mw.ctx.data.lock().unwrap();
+                    let was_unread = data
+                        .rooms
+                        .get(&rid)
+                        .map(|r| r.unread_count > 0 || r.is_marked_unread)
+                        .unwrap_or(false);
+                    if was_unread {
+                        data.mark_room_read_optimistically(&rid);
+                        let last_ev = data
+                            .timelines
+                            .get(&rid)
+                            .and_then(|msgs| msgs.last())
+                            .and_then(|m| m.event_id.clone());
+                        (true, last_ev, data.credentials.clone())
+                    } else {
+                        data.optimistic_reads.clear(&rid);
+                        if let Some(r) = data.rooms.get_mut(&rid) {
+                            r.is_marked_unread = true;
+                        }
+                        (false, None, None)
+                    }
+                };
+                if marked_read {
+                    if let Some(app) = mw.window.application() {
+                        app.withdraw_notification(&rid);
+                    }
+                    if let (Some(creds), Some(ev_id)) = (creds, last_ev) {
+                        let ctx = mw.ctx.clone();
+                        let rid_bg = rid.clone();
+                        ctx.runtime.spawn(async move {
+                            let _ = ctx.matrix.send_read_receipt(&creds, &rid_bg, &ev_id).await;
+                        });
+                    }
                 }
                 mw.render_room_list();
             });
@@ -965,10 +1000,7 @@ impl MainWindow {
             let mut data = self.ctx.data.lock().unwrap();
             data.selected_room_id = Some(room_id.to_string());
             data.composer_mode = ComposerMode::Normal;
-            if let Some(r) = data.rooms.get_mut(room_id) {
-                r.unread_count = 0;
-                r.is_marked_unread = false;
-            }
+            data.mark_room_read_optimistically(room_id);
             let last_ev = data
                 .timelines
                 .get(room_id)
@@ -977,6 +1009,9 @@ impl MainWindow {
             (last_ev, data.credentials.clone())
         };
 
+        if let Some(app) = self.window.application() {
+            app.withdraw_notification(room_id);
+        }
         self.context_banner.set_visible(false);
         self.render_room_list();
         self.render_active_chat();

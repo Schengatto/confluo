@@ -22,6 +22,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     private readonly Dictionary<string, string?> _prevBatchByRoom = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IReadOnlyList<string>> _typingByRoom = new(StringComparer.Ordinal);
     private readonly HashSet<string> _localMarkedUnread = new(StringComparer.Ordinal);
+    private readonly OptimisticReadTracker _optimisticReadTracker = new();
 
     private CancellationTokenSource? _syncCts;
     private Task? _syncTask;
@@ -64,6 +65,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     /// Raised when a new incoming message arrives after initial sync (used for desktop notifications).
     /// </summary>
     public event Action<ChatRoomSummary, ChatMessage>? NewIncomingMessage;
+    public event Action<string>? RoomRead;
 
     public ObservableCollection<ChatRoomSummary> FilteredRooms { get; } = new();
 
@@ -373,6 +375,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
         _prevBatchByRoom.Clear();
         _typingByRoom.Clear();
         _localMarkedUnread.Clear();
+        _optimisticReadTracker.ClearAll();
         _nextBatchToken = null;
         _hasCompletedInitialSync = false;
 
@@ -530,6 +533,15 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
                 incoming = incoming with { IsMarkedUnread = true };
             }
 
+            if (_optimisticReadTracker.ShouldSuppressUnread(
+                    incoming.Id,
+                    incoming.UnreadCount,
+                    incoming.IsMarkedUnread,
+                    incoming.LastTimestampMs))
+            {
+                incoming = incoming with { UnreadCount = 0, IsMarkedUnread = false };
+            }
+
             _roomsById[incoming.Id] = incoming;
 
             if (!string.IsNullOrEmpty(update.PrevBatchToken) && !_prevBatchByRoom.ContainsKey(incoming.Id))
@@ -622,6 +634,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
         _localMarkedUnread.Remove(room.Id);
         if (_roomsById.TryGetValue(room.Id, out var current))
         {
+            _optimisticReadTracker.MarkRead(room.Id, current.LastTimestampMs, current.UnreadCount);
             _roomsById[room.Id] = current with { UnreadCount = 0, IsMarkedUnread = false };
             RunOnUi(() =>
             {
@@ -630,6 +643,12 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(TotalUnreadCount));
             });
         }
+        else
+        {
+            _optimisticReadTracker.MarkRead(room.Id, room.LastTimestampMs, room.UnreadCount);
+        }
+
+        RoomRead?.Invoke(room.Id);
 
         RunOnUi(() =>
         {
@@ -945,22 +964,47 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
 
     public void ToggleMarkUnread(ChatRoomSummary room)
     {
-        var next = !room.IsMarkedUnread;
+        var currentlyUnread = room.UnreadCount > 0 || room.IsMarkedUnread;
+        var next = !currentlyUnread;
         if (next)
         {
+            _optimisticReadTracker.Clear(room.Id);
             _localMarkedUnread.Add(room.Id);
+            _roomsById[room.Id] = room with { IsMarkedUnread = true };
         }
         else
         {
             _localMarkedUnread.Remove(room.Id);
+            _optimisticReadTracker.MarkRead(room.Id, room.LastTimestampMs, room.UnreadCount);
+            _roomsById[room.Id] = room with { UnreadCount = 0, IsMarkedUnread = false };
+            RoomRead?.Invoke(room.Id);
+
+            var latestEventId = _messagesByRoom.TryGetValue(room.Id, out var msgs)
+                ? msgs.LastOrDefault(m => !string.IsNullOrEmpty(m.EventId))?.EventId
+                : null;
+            if (!string.IsNullOrEmpty(latestEventId))
+            {
+                _ = MarkRoomReadSilentlyAsync(room.Id, latestEventId);
+            }
         }
 
-        _roomsById[room.Id] = room with { IsMarkedUnread = next };
         RunOnUi(() =>
         {
             RebuildFilteredRooms();
             OnPropertyChanged(nameof(TotalUnreadCount));
         });
+    }
+
+    private async Task MarkRoomReadSilentlyAsync(string roomId, string eventId)
+    {
+        try
+        {
+            await _matrixClient.MarkRoomReadAsync(roomId, eventId);
+        }
+        catch
+        {
+            // Ignore read-receipt transient errors.
+        }
     }
 
     public Task<IReadOnlyList<UserSearchHit>> SearchUsersAsync(string query, CancellationToken cancellationToken = default) =>
