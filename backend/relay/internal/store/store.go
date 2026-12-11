@@ -15,11 +15,16 @@ import (
 )
 
 const (
-	DefaultTrialDays  = 30
-	MonthlyPriceEUR   = 2.99
-	YearlyPriceEUR    = 29.00
-	DefaultCurrency   = "EUR"
+	DefaultTrialDays          = 30
+	DefaultMaxAccounts        = 5000
+	DefaultNeverConnectedTTL  = 24 * time.Hour
+	DefaultExpiredAccountTTL  = 30 * 24 * time.Hour
+	MonthlyPriceEUR           = 2.99
+	YearlyPriceEUR            = 29.00
+	DefaultCurrency           = "EUR"
 )
+
+var ErrStoreFull = errors.New("relay account capacity reached")
 
 type Pricing struct {
 	TrialDays  int     `json:"trial_days"`
@@ -38,12 +43,13 @@ func DefaultPricing() Pricing {
 }
 
 type Account struct {
-	Slug           string    `json:"slug"`
-	TokenHash      string    `json:"token_hash"`
-	CreatedAt      time.Time `json:"created_at"`
-	TrialExpiresAt time.Time `json:"trial_expires_at"`
-	PaidUntil      time.Time `json:"paid_until,omitempty"`
-	Suspended      bool      `json:"suspended,omitempty"`
+	Slug            string    `json:"slug"`
+	TokenHash       string    `json:"token_hash"`
+	CreatedAt       time.Time `json:"created_at"`
+	LastConnectedAt time.Time `json:"last_connected_at,omitempty"`
+	TrialExpiresAt  time.Time `json:"trial_expires_at"`
+	PaidUntil       time.Time `json:"paid_until,omitempty"`
+	Suspended       bool      `json:"suspended,omitempty"`
 }
 
 // EffectiveStatus returns "suspended", "active", "trial", or "expired".
@@ -79,17 +85,23 @@ func (a Account) DaysRemaining(now time.Time) int {
 }
 
 type Store struct {
-	mu       sync.RWMutex
-	path     string
-	accounts map[string]Account // keyed by slug
-	nowFunc  func() time.Time
+	mu                sync.RWMutex
+	path              string
+	accounts          map[string]Account // keyed by slug
+	nowFunc           func() time.Time
+	maxAccounts       int
+	neverConnectedTTL time.Duration
+	expiredAccountTTL time.Duration
 }
 
 func New(path string) (*Store, error) {
 	s := &Store{
-		path:     path,
-		accounts: make(map[string]Account),
-		nowFunc:  time.Now,
+		path:              path,
+		accounts:          make(map[string]Account),
+		nowFunc:           time.Now,
+		maxAccounts:       DefaultMaxAccounts,
+		neverConnectedTTL: DefaultNeverConnectedTTL,
+		expiredAccountTTL: DefaultExpiredAccountTTL,
 	}
 	if path != "" {
 		if err := s.load(); err != nil && !os.IsNotExist(err) {
@@ -97,6 +109,25 @@ func New(path string) (*Store, error) {
 		}
 	}
 	return s, nil
+}
+
+func (s *Store) SetMaxAccounts(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n > 0 {
+		s.maxAccounts = n
+	}
+}
+
+func (s *Store) SetPruneTTLs(neverConnectedTTL, expiredAccountTTL time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if neverConnectedTTL > 0 {
+		s.neverConnectedTTL = neverConnectedTTL
+	}
+	if expiredAccountTTL > 0 {
+		s.expiredAccountTTL = expiredAccountTTL
+	}
 }
 
 func (s *Store) SetClock(fn func() time.Time) {
@@ -167,6 +198,14 @@ func (s *Store) CreateTrial() (Account, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	now := s.nowFunc().UTC()
+	if s.maxAccounts > 0 && len(s.accounts) >= s.maxAccounts {
+		s.pruneStaleLocked(now, s.neverConnectedTTL, s.expiredAccountTTL)
+		if len(s.accounts) >= s.maxAccounts {
+			return Account{}, "", ErrStoreFull
+		}
+	}
+
 	var slug string
 	for range 10 {
 		suffix, err := randomHex(5)
@@ -188,7 +227,6 @@ func (s *Store) CreateTrial() (Account, string, error) {
 		return Account{}, "", err
 	}
 	token := "cfr_" + rawToken
-	now := s.nowFunc().UTC()
 	acc := Account{
 		Slug:           slug,
 		TokenHash:      hashToken(token),
@@ -201,6 +239,56 @@ func (s *Store) CreateTrial() (Account, string, error) {
 		return Account{}, "", err
 	}
 	return acc, token, nil
+}
+
+// MarkConnected records the latest tunnel connection timestamp for an account.
+func (s *Store) MarkConnected(slug string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acc, ok := s.accounts[slug]
+	if !ok {
+		return os.ErrNotExist
+	}
+	acc.LastConnectedAt = s.nowFunc().UTC()
+	s.accounts[slug] = acc
+	return s.saveLocked()
+}
+
+// PruneStale removes trial accounts that never connected within neverConnectedTTL
+// and expired accounts older than expiredTTL. Returns the removed slugs.
+func (s *Store) PruneStale(neverConnectedTTL, expiredTTL time.Duration) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	removed := s.pruneStaleLocked(s.nowFunc().UTC(), neverConnectedTTL, expiredTTL)
+	if len(removed) > 0 {
+		_ = s.saveLocked()
+	}
+	return removed
+}
+
+func (s *Store) pruneStaleLocked(now time.Time, neverConnectedTTL, expiredTTL time.Duration) []string {
+	var removed []string
+	for slug, acc := range s.accounts {
+		if acc.Suspended {
+			continue
+		}
+		if acc.LastConnectedAt.IsZero() && acc.PaidUntil.IsZero() && neverConnectedTTL > 0 && now.Sub(acc.CreatedAt) > neverConnectedTTL {
+			delete(s.accounts, slug)
+			removed = append(removed, slug)
+			continue
+		}
+		if acc.EffectiveStatus(now) == "expired" && expiredTTL > 0 {
+			expiredAt := acc.TrialExpiresAt
+			if !acc.PaidUntil.IsZero() && acc.PaidUntil.After(expiredAt) {
+				expiredAt = acc.PaidUntil
+			}
+			if now.Sub(expiredAt) > expiredTTL {
+				delete(s.accounts, slug)
+				removed = append(removed, slug)
+			}
+		}
+	}
+	return removed
 }
 
 func (s *Store) GetBySlug(slug string) (Account, bool) {

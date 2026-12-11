@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -180,12 +181,60 @@ def parse_pairing_uri(uri: str, *, now_ts: int | None = None) -> dict[str, str]:
     }
 
 
+def solve_relay_pow(challenge: str, difficulty: int) -> str:
+    """Risolve la challenge Proof-of-Work SHA-256 richiesta dal server Confluo Relay."""
+    if difficulty <= 0:
+        return "0"
+    if difficulty > 26:
+        raise ValueError(f"Difficoltà PoW non supportata: {difficulty}")
+    prefix = f"{challenge}:".encode("utf-8")
+    full_bytes, rem_bits = divmod(difficulty, 8)
+    zero_prefix = b"\x00" * full_bytes
+    mask = (0xFF << (8 - rem_bits)) & 0xFF if rem_bits else 0
+    nonce = 0
+    while True:
+        digest = hashlib.sha256(prefix + str(nonce).encode("ascii")).digest()
+        if digest.startswith(zero_prefix) and (rem_bits == 0 or (digest[full_bytes] & mask) == 0):
+            return str(nonce)
+        nonce += 1
+
+
 def provision_relay_trial(relay_api_url: str = DEFAULT_RELAY_URL, timeout_sec: int = 15) -> dict[str, str]:
     """Richiede una prova gratuita di 30 giorni (senza carta) al servizio Confluo Relay."""
-    endpoint = relay_api_url.strip().rstrip("/") + "/api/v1/trials"
+    base = relay_api_url.strip().rstrip("/")
+    challenge_url = base + "/api/v1/trials/challenge"
+    endpoint = base + "/api/v1/trials"
+
+    try:
+        ch_req = urllib.request.Request(
+            challenge_url,
+            headers={"Accept": "application/json"},
+            method="GET",
+        )
+        with urllib.request.urlopen(ch_req, timeout=timeout_sec) as ch_resp:
+            ch_payload = json.loads(ch_resp.read().decode("utf-8"))
+        challenge = str(ch_payload.get("challenge", "")).strip()
+        signature = str(ch_payload.get("signature", "")).strip()
+        difficulty = int(ch_payload.get("difficulty", 0))
+        expires_at = int(ch_payload.get("expires_at", 0))
+        if not challenge or not signature:
+            raise ValueError("challenge o signature mancanti")
+        nonce = solve_relay_pow(challenge, difficulty)
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError, TypeError) as err:
+        raise SystemExit(f"Impossibile ottenere la challenge Confluo Relay su {challenge_url}: {err}") from err
+
+    body = json.dumps(
+        {
+            "challenge": challenge,
+            "difficulty": difficulty,
+            "expires_at": expires_at,
+            "signature": signature,
+            "nonce": nonce,
+        }
+    ).encode("utf-8")
     req = urllib.request.Request(
         endpoint,
-        data=b"{}",
+        data=body,
         headers={"Content-Type": "application/json", "Accept": "application/json"},
         method="POST",
     )

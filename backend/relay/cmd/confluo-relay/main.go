@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -45,17 +46,28 @@ func runServer(ctx context.Context, args []string) {
 	dataFile := fs.String("data", envOr("RELAY_DATA_FILE", "/data/accounts.json"), "accounts store path")
 	checkoutBase := fs.String("checkout-base", envOr("RELAY_CHECKOUT_BASE", "https://confluo.app/relay/checkout?slug="), "billing checkout base URL")
 	webhookSecret := fs.String("webhook-secret", os.Getenv("RELAY_WEBHOOK_SECRET"), "HMAC secret for billing webhooks")
+	powDifficulty := fs.Int("pow-difficulty", envIntOr("RELAY_POW_DIFFICULTY", server.DefaultPoWDifficulty), "PoW leading zero bits required to create a trial")
+	maxAccounts := fs.Int("max-accounts", envIntOr("RELAY_MAX_ACCOUNTS", store.DefaultMaxAccounts), "maximum total accounts stored before rejecting new trials")
+	maxPerIPHour := fs.Int("max-trials-per-ip-hour", envIntOr("RELAY_MAX_TRIALS_PER_IP_HOUR", server.DefaultMaxTrialsPerIPPerHour), "max new trials per client IP per hour")
+	maxGlobalHour := fs.Int("max-trials-global-hour", envIntOr("RELAY_MAX_TRIALS_GLOBAL_HOUR", server.DefaultMaxTrialsGlobalPerHour), "global max new trials per hour")
+	maxGlobalDay := fs.Int("max-trials-global-day", envIntOr("RELAY_MAX_TRIALS_GLOBAL_DAY", server.DefaultMaxTrialsGlobalPerDay), "global max new trials per 24h")
 	_ = fs.Parse(args)
 
 	st, err := store.New(*dataFile)
 	if err != nil {
 		log.Fatalf("store init failed: %v", err)
 	}
+	st.SetMaxAccounts(*maxAccounts)
 	srv := server.New(server.Config{
-		BaseDomain:    *baseDomain,
-		CheckoutBase:  *checkoutBase,
-		WebhookSecret: *webhookSecret,
+		BaseDomain:             *baseDomain,
+		CheckoutBase:           *checkoutBase,
+		WebhookSecret:          *webhookSecret,
+		PoWDifficulty:          *powDifficulty,
+		MaxTrialsPerIPPerHour:  *maxPerIPHour,
+		MaxTrialsGlobalPerHour: *maxGlobalHour,
+		MaxTrialsGlobalPerDay:  *maxGlobalDay,
 	}, st)
+	srv.StartGC(ctx, time.Hour)
 
 	httpSrv := &http.Server{
 		Addr:              *listen,
@@ -123,6 +135,15 @@ func runClient(ctx context.Context, args []string) {
 func envOr(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return fallback
+}
+
+func envIntOr(key string, fallback int) int {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
 	}
 	return fallback
 }

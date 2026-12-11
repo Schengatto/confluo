@@ -573,6 +573,70 @@ class TestConfluoSetup(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     setup.reset_matrix_password("ghost", "StrongPass123")
 
+    def test_solve_relay_pow_and_provision_trial(self) -> None:
+        import hashlib
+        import io
+        import json
+
+        nonce = setup.solve_relay_pow("testchallenge", 10)
+        digest = hashlib.sha256(f"testchallenge:{nonce}".encode("utf-8")).digest()
+        self.assertEqual(digest[0], 0)
+        self.assertEqual(digest[1] & 0xC0, 0)
+
+        with self.assertRaises(ValueError):
+            setup.solve_relay_pow("testchallenge", 30)
+
+        posted: list[dict[str, object]] = []
+
+        class FakeResp:
+            def __init__(self, body: dict[str, object]) -> None:
+                self._buf = io.BytesIO(json.dumps(body).encode("utf-8"))
+
+            def read(self) -> bytes:
+                return self._buf.read()
+
+            def __enter__(self) -> "FakeResp":
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                return None
+
+        def fake_urlopen(req: object, timeout: int = 15) -> FakeResp:
+            url = req.full_url  # type: ignore[attr-defined]
+            if url.endswith("/api/v1/trials/challenge"):
+                return FakeResp(
+                    {
+                        "challenge": "abc123",
+                        "difficulty": 8,
+                        "expires_at": 2000000000,
+                        "signature": "sig-hex",
+                    }
+                )
+            if url.endswith("/api/v1/trials"):
+                body = json.loads(req.data.decode("utf-8"))  # type: ignore[attr-defined]
+                posted.append(body)
+                d = hashlib.sha256(f"{body['challenge']}:{body['nonce']}".encode("utf-8")).digest()
+                self.assertEqual(d[0], 0)
+                return FakeResp(
+                    {
+                        "slug": "u-deadbeef01",
+                        "domain": "u-deadbeef01.relay.getconfluo.it",
+                        "homeserver_url": "https://u-deadbeef01.relay.getconfluo.it",
+                        "token": "cfr_testtoken",
+                        "trial_expires_at": "2027-01-10T00:00:00Z",
+                        "checkout_url": "https://getconfluo.it/relay/checkout?slug=u-deadbeef01",
+                    }
+                )
+            raise AssertionError(f"unexpected URL {url}")
+
+        with mock.patch.object(setup.urllib.request, "urlopen", side_effect=fake_urlopen):
+            res = setup.provision_relay_trial("https://relay.getconfluo.it")
+
+        self.assertEqual(res["slug"], "u-deadbeef01")
+        self.assertEqual(res["token"], "cfr_testtoken")
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0]["signature"], "sig-hex")
+
 
 if __name__ == "__main__":
     unittest.main()
