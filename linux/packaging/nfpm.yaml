@@ -1,0 +1,55 @@
+name: confluo
+arch: amd64
+platform: linux
+version: ${VERSION}
+section: net
+priority: optional
+maintainer: Confluo <release@getconfluo.it>
+description: |
+  Unified self-hosted Matrix inbox for Linux
+  Native GTK4/Libadwaita client unifying 29 messaging, social,
+  marketplace, and AI networks on your own Matrix homeserver.
+homepage: https://getconfluo.it
+license: MIT
+
+contents:
+  - src: linux/target/release/confluo
+    dst: /usr/bin/confluo
+    file_info:
+      mode: 0755
+  - src: linux/assets/it.farnararo.confluo.desktop
+    dst: /usr/share/applications/it.farnararo.confluo.desktop
+    file_info:
+      mode: 0644
+  - src: linux/assets/confluo_logo.png
+    dst: /usr/share/icons/hicolor/512x512/apps/it.farnararo.confluo.png
+    file_info:
+      mode: 0644
+  - src: linux/packaging/it.farnararo.confluo.metainfo.xml
+    dst: /usr/share/metainfo/it.farnararo.confluo.metainfo.xml
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/confluo/LICENSE
+    file_info:
+      mode: 0644
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.39)
+      - libgtk-4-1 (>= 4.14)
+      - libadwaita-1-0 (>= 1.5)
+      - libwebkitgtk-6.0-4
+  rpm:
+    depends:
+      - libgtk-4.so.1()(64bit)
+      - libadwaita-1.so.0()(64bit)
+      - libwebkitgtk-6.0.so.4()(64bit)
+  archlinux:
+    depends:
+      - gtk4
+      - libadwaita
+      - webkitgtk-6.0
+    recommends:
+      - org.freedesktop.secrets

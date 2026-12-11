@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -149,21 +150,25 @@ internal fun findOwnBridgeGhostIds(
 ): Set<String> {
     val result = mutableSetOf<String>()
     for ((_, roomGhostSets) in dmGhostsByNetwork) {
-        // Deduplica le coppie di membri: stanze duplicate o più chat con lo stesso acquirente
-        // (es. su Vinted/Subito per annunci diversi) non devono far scambiare il peer per noi.
-        val distinctSets = roomGhostSets.distinct()
-        if (distinctSets.size < 2) continue
+        // Deduplica le coppie di membri e scarta i sottoinsiemi stretti (es. una stanza
+        // duplicata dove ha parlato solo il peer) così stanze duplicate su Vinted/Subito
+        // non fanno scambiare il peer per noi, ma supportiamo più ghost propri sulla stessa
+        // rete (es. WhatsApp numero di telefono + LID).
+        val distinctSets = roomGhostSets.filter { it.isNotEmpty() }.distinct()
+        val maximalSets = distinctSets.filter { candidate ->
+            distinctSets.none { other -> other.size > candidate.size && other.containsAll(candidate) }
+        }
+        if (maximalSets.size < 2) continue
         val counts = mutableMapOf<String, Int>()
-        for (ghosts in distinctSets) {
+        for (ghosts in maximalSets) {
             for (uid in ghosts) {
                 counts[uid] = (counts[uid] ?: 0) + 1
             }
         }
-        val maxCount = counts.values.maxOrNull() ?: continue
-        if (maxCount < 2) continue
-        val leaders = counts.filterValues { it == maxCount }.keys
-        if (leaders.size == 1) {
-            result.add(leaders.first())
+        for ((uid, count) in counts) {
+            if (count >= 2) {
+                result.add(uid)
+            }
         }
     }
     return result
@@ -233,6 +238,24 @@ class MatrixClientManager(
 ) {
     /** Scope di processo: solo per lavori non legati alla sessione (es. lettura rubrica). */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var currentIncognitoSettings: IncognitoSettings = IncognitoSettings()
+
+    init {
+        scope.launch {
+            sessionStore.incognitoSettingsFlow.collect { settings ->
+                currentIncognitoSettings = settings
+            }
+        }
+    }
+
+    fun updateIncognitoSettings(settings: IncognitoSettings) {
+        currentIncognitoSettings = settings
+    }
+
+    fun isRoomIncognito(roomId: String): Boolean =
+        IncognitoPolicy.isIncognito(currentIncognitoSettings, roomId)
 
     /**
      * Scope della sessione Matrix corrente: viene cancellato in [releaseSession] (logout, clear cache,
@@ -363,6 +386,7 @@ class MatrixClientManager(
 
     private val rawRooms = mutableListOf<Room>()
     private val hiddenLeavingRoomIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val optimisticReadTracker = OptimisticReadTracker()
     private val refreshLock = Any()
     private var refreshJob: Job? = null
     private var refreshDirty = false
@@ -578,6 +602,7 @@ class MatrixClientManager(
     /** Azzera lo stato derivato dalla sessione. Con [clearAccount] anche lo stato dell'account (logout). */
     private fun resetSessionState(clearAccount: Boolean) {
         hiddenLeavingRoomIds.clear()
+        optimisticReadTracker.clearAll()
         initialSyncAutoReadDeadlines.clear()
         postLinkSyncDeadlines.clear()
         postLinkSyncStartedAt.clear()
@@ -824,8 +849,8 @@ class MatrixClientManager(
     } ?: false
 
     /**
-     * Registra sul homeserver un pusher HTTP che invia le notifiche al gateway Matrix
-     * (es. ntfy: https://ntfy.example.com/_matrix/push/v1/notify) con pushkey = endpoint UnifiedPush.
+     * Registra sul homeserver un pusher HTTP che invia le notifiche (`event_id_only`) al gateway
+     * push Matrix Sygnal (es. https://push.getconfluo.it/_matrix/push/v1/notify) con pushkey = token FCM.
      */
     suspend fun registerPusher(endpoint: String, gatewayUrl: String): Result<Unit> = withContext(Dispatchers.IO) {
         val c = client ?: return@withContext Result.failure(IllegalStateException("Non connesso"))
@@ -998,19 +1023,33 @@ class MatrixClientManager(
             )
             // Un teardown (logout/clear cache) nel frattempo: non scrivere dati della sessione vecchia.
             if (gen != sessionGeneration.get()) return
-            val isFirstRefresh = !hasCompletedInitialRoomRefresh
-            _rooms.value = sorted
-            hasCompletedInitialRoomRefresh = true
-            roomsRefreshCount.value = roomsRefreshCount.value + 1
-            if (sorted != lastPersistedRooms) {
-                lastPersistedRooms = sorted
-                roomCacheStore.saveRooms(sorted)
-                sessionScope.launch {
-                    if (gen == sessionGeneration.get()) InboxWidgetUpdater.update(context, sorted)
+            val finalSorted = sorted.map { room ->
+                if ((room.unreadCount > 0 || room.isMarkedUnread) &&
+                    optimisticReadTracker.shouldSuppressUnread(
+                        roomId = room.id,
+                        rawUnreadCount = room.unreadCount,
+                        rawIsMarkedUnread = room.isMarkedUnread,
+                        lastTimestampMs = room.lastTimestampMs,
+                    )
+                ) {
+                    room.copy(unreadCount = 0, isMarkedUnread = false)
+                } else {
+                    room
                 }
             }
-            updateBridgeStatuses(sorted)
-            runAutoMergeIfEnabled(sorted)
+            val isFirstRefresh = !hasCompletedInitialRoomRefresh
+            _rooms.value = finalSorted
+            hasCompletedInitialRoomRefresh = true
+            roomsRefreshCount.value = roomsRefreshCount.value + 1
+            if (finalSorted != lastPersistedRooms) {
+                lastPersistedRooms = finalSorted
+                roomCacheStore.saveRooms(finalSorted)
+                sessionScope.launch {
+                    if (gen == sessionGeneration.get()) InboxWidgetUpdater.update(context, finalSorted)
+                }
+            }
+            updateBridgeStatuses(finalSorted)
+            runAutoMergeIfEnabled(finalSorted)
             if (pendingBridgeInvites.isNotEmpty()) {
                 // Al primo refresh gli inviti pendenti non indicano un bridge appena collegato.
                 if (!isFirstRefresh) {
@@ -1237,7 +1276,18 @@ class MatrixClientManager(
         val suppressUnreadForInitialSync = network != BridgeNetwork.MATRIX &&
             !isBotRoom &&
             isInitialSyncAutoReadActive(network)
-        val unreadCount = effectiveUnreadCount(rawUnreadCount, isLatestFromMe || suppressUnreadForInitialSync)
+        val suppressOptimistically = optimisticReadTracker.shouldSuppressUnread(
+            roomId = info.id,
+            rawUnreadCount = rawUnreadCount,
+            rawIsMarkedUnread = info.isMarkedUnread,
+            lastTimestampMs = lastTs,
+        )
+        val unreadCount = if (suppressOptimistically) {
+            0
+        } else {
+            effectiveUnreadCount(rawUnreadCount, isLatestFromMe || suppressUnreadForInitialSync)
+        }
+        val isMarkedUnread = if (suppressOptimistically) false else info.isMarkedUnread
         if ((isLatestFromMe || suppressUnreadForInitialSync) && rawUnreadCount > 0 && lastTs > 0L) {
             markOwnLatestRoomAsRead(room, info.id, lastTs)
         }
@@ -1261,7 +1311,7 @@ class MatrixClientManager(
             lastMessage = lastText,
             lastTimestampMs = lastTs,
             unreadCount = unreadCount,
-            isMarkedUnread = info.isMarkedUnread,
+            isMarkedUnread = isMarkedUnread,
             isEncrypted = info.encryptionState.name == "ENCRYPTED",
             isDirect = isDirectRoom,
             isPinned = info.isFavourite,
@@ -1438,19 +1488,22 @@ class MatrixClientManager(
         var remoteMemberFetches = 0
         for (room in joinedRooms) {
             val joinedCount = runCatching { room.joinedMembersCount().toInt() }.getOrNull() ?: continue
-            if (joinedCount !in 2..4) continue
+            if (joinedCount !in 2..5) continue
+            val roomInfo = runCatching { room.roomInfo() }.getOrNull()
+            val isDirect = roomInfo?.let { it.isDirect || it.isDm } ?: false
+            val maxJoined = if (isDirect) 5 else 4
+            val maxNonBot = if (isDirect) 3 else 2
+            if (joinedCount > maxJoined) continue
             val roomId = room.id()
             val cached = dmRoomNonBotMembersCache[roomId]
             val nonBotMembers = if (cached != null && cached.first == joinedCount) {
                 cached.second
             } else {
                 val collected = mutableSetOf<String>()
-                runCatching {
-                    room.roomInfo().heroes.forEach { hero ->
-                        collected.add(hero.userId)
-                        if (isOwnCustomBridgeGhost(hero.userId, hero.displayName, domain)) {
-                            confirmedOwnCustomGhosts.add(hero.userId)
-                        }
+                roomInfo?.heroes?.forEach { hero ->
+                    collected.add(hero.userId)
+                    if (isOwnCustomBridgeGhost(hero.userId, hero.displayName, domain)) {
+                        confirmedOwnCustomGhosts.add(hero.userId)
                     }
                 }
                 runCatching {
@@ -1500,7 +1553,7 @@ class MatrixClientManager(
                 }
                 filtered
             }
-            if (nonBotMembers.size !in 1..2) continue
+            if (nonBotMembers.size !in 1..maxNonBot) continue
             val ghostsByNet = mutableMapOf<BridgeNetwork, MutableSet<String>>()
             for (uid in nonBotMembers) {
                 val net = BridgeNetworkDetector.detectBridgeGhostNetwork(uid, domain) ?: continue
@@ -1527,6 +1580,7 @@ class MatrixClientManager(
     }
 
     private fun markOwnLatestRoomAsRead(room: Room, roomId: String, timestampMs: Long) {
+        if (!IncognitoPolicy.shouldSendAutoReadReceipt(currentIncognitoSettings, roomId)) return
         val previous = autoMarkedOwnReadTimestamps[roomId]
         if (previous != null && previous >= timestampMs) return
         autoMarkedOwnReadTimestamps[roomId] = timestampMs
@@ -2019,18 +2073,95 @@ class MatrixClientManager(
         }
     }
 
-    suspend fun setRoomUnread(roomId: String, unread: Boolean) = withContext(Dispatchers.IO) {
-        val room = getRoom(roomId) ?: return@withContext
-        runCatching {
-            room.setUnreadFlag(unread)
-            if (!unread) {
-                room.markAsRead(ReceiptType.READ)
+    /**
+     * Azzera subito il contatore non letti in memoria e sopprime eventuali refresh intermedi
+     * dello sync finché il homeserver non conferma il read receipt.
+     */
+    fun markRoomsReadOptimistically(roomIds: Collection<String>) {
+        if (roomIds.isEmpty()) return
+        val targetSet = roomIds.toSet()
+        var updatedSnapshot: List<ChatRoomSummary>? = null
+        _rooms.update { current ->
+            val byId = current.associateBy { it.id }
+            for (roomId in targetSet) {
+                val summary = byId[roomId]
+                optimisticReadTracker.markRead(
+                    roomId = roomId,
+                    lastTimestampMs = summary?.lastTimestampMs ?: 0L,
+                    unreadCount = summary?.unreadCount ?: 0,
+                )
+            }
+            var changed = false
+            val updated = current.map { room ->
+                if (room.id in targetSet && (room.unreadCount > 0 || room.isMarkedUnread)) {
+                    changed = true
+                    room.copy(unreadCount = 0, isMarkedUnread = false)
+                } else {
+                    room
+                }
+            }
+            if (changed) {
+                updatedSnapshot = updated
+                updated
+            } else {
+                current
+            }
+        }
+        updatedSnapshot?.let { updated ->
+            val gen = sessionGeneration.get()
+            sessionScope.launch {
+                if (gen == sessionGeneration.get()) {
+                    InboxWidgetUpdater.update(context, updated)
+                }
+            }
+        }
+    }
+
+    /** Invia in background i read receipt per le stanze indicate (es. chat già aperta che torna in primo piano). */
+    fun markRoomsReadOnServer(roomIds: Collection<String>, force: Boolean = false) {
+        if (roomIds.isEmpty()) return
+        val targetIds = roomIds.distinct().filter { id ->
+            force || IncognitoPolicy.shouldSendAutoReadReceipt(currentIncognitoSettings, id)
+        }
+        if (targetIds.isEmpty()) return
+        sessionScope.launch {
+            for (roomId in targetIds) {
+                val room = getRoom(roomId) ?: continue
+                runCatching { room.markAsRead(ReceiptType.READ) }
+                runCatching { room.setUnreadFlag(false) }
             }
             scheduleRoomRefresh()
         }
     }
 
+    suspend fun setRoomUnread(roomId: String, unread: Boolean) = withContext(Dispatchers.IO) {
+        if (!unread) {
+            markRoomsReadOptimistically(listOf(roomId))
+        } else {
+            optimisticReadTracker.clear(roomId)
+            _rooms.update { current ->
+                var changed = false
+                val updated = current.map { summary ->
+                    if (summary.id == roomId && !summary.isMarkedUnread) {
+                        changed = true
+                        summary.copy(isMarkedUnread = true)
+                    } else {
+                        summary
+                    }
+                }
+                if (changed) updated else current
+            }
+        }
+        val room = getRoom(roomId) ?: return@withContext
+        runCatching { room.setUnreadFlag(unread) }
+        if (!unread) {
+            runCatching { room.markAsRead(ReceiptType.READ) }
+        }
+        scheduleRoomRefresh()
+    }
+
     suspend fun sendTyping(roomId: String, typing: Boolean) = withContext(Dispatchers.IO) {
+        if (!IncognitoPolicy.shouldSendTyping(currentIncognitoSettings, roomId)) return@withContext
         val room = getRoom(roomId) ?: return@withContext
         runCatching { room.typingNotice(typing) }
     }
@@ -2147,7 +2278,14 @@ class MatrixClientManager(
         }
     }
 
-    private val avatarMemoryCache = android.util.LruCache<String, ByteArray>(200)
+    private val avatarMemoryCache = object : android.util.LruCache<String, ByteArray>(4 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int =
+            ((value.size + 1023) / 1024).coerceAtLeast(1)
+    }
+
+    fun clearMemoryCaches() {
+        avatarMemoryCache.evictAll()
+    }
 
     suspend fun loadMediaBytes(source: MediaSource): ByteArray? = withContext(Dispatchers.IO) {
         runCatching { client?.getMediaContent(source) }.getOrNull()
@@ -2172,7 +2310,7 @@ class MatrixClientManager(
                 ?: runCatching {
                     c.getMediaContent(source)
                 }.getOrNull()
-            if (bytes != null && bytes.isNotEmpty()) {
+            if (bytes != null && bytes.isNotEmpty() && bytes.size <= 512 * 1024) {
                 avatarMemoryCache.put(url, bytes)
             }
             bytes
@@ -2214,9 +2352,13 @@ class MatrixClientManager(
                 }
             }
         })
-        runCatching {
-            timeline.markAsRead(ReceiptType.READ)
-            room.setUnreadFlag(false)
+        if (IncognitoPolicy.shouldSendAutoReadReceipt(currentIncognitoSettings, roomId)) {
+            markRoomsReadOptimistically(listOf(roomId))
+            sessionScope.launch {
+                runCatching { room.markAsRead(ReceiptType.READ) }
+                runCatching { room.setUnreadFlag(false) }
+                scheduleRoomRefresh()
+            }
         }
         TimelineSession(room = room, timeline = timeline, handle = handle)
     }
@@ -2633,16 +2775,15 @@ internal fun buildBridgeStatuses(
                 isWorkInProgress = isWip,
                 isSyncing = isBridgeSyncing,
                 summary = when {
-                    isExplicitlyDisconnected && matchingBot != null -> "Scollegato • tocca Collega"
-                    isExplicitlyDisconnected -> "Scollegato • pronto per il pairing"
+                    isExplicitlyDisconnected -> "Scollegato • tocca per collegare"
                     isAutoJoining -> "Sincronizzazione chat in corso..."
                     hasBridgedChats -> "Attivo • chat sincronizzate"
                     isInitialSyncPending -> "Collegato • sincronizzazione iniziale..."
                     hasBotConfirmedLogin -> "Collegato • nessuna chat ancora"
                     matchingBot != null && net.category == BridgeCategory.AI -> "Assistente pronto"
-                    matchingBot != null -> "Non collegato • tocca Collega"
-                    isWip -> "Work in progress"
-                    else -> "Non collegato • pronto per il pairing"
+                    matchingBot != null -> "Non collegato • tocca per collegare"
+                    isWip -> "In arrivo"
+                    else -> "Non collegato • tocca per collegare"
                 },
             )
         }

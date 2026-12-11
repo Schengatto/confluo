@@ -27,7 +27,7 @@
 - **Inbox Power Actions**: Long-press any chat to **Pin/Unpin**, **Archive/Restore**, or **Mark as Unread/Read**, plus a **New Chat** dialog with user search for DMs and group rooms.
 - **Add Account & Bridge Hub**: Categorized directory (`AI Assistants`, `Messaging`, `Social`) to open or start a direct management chat with any bridge bot, complete with quick-command chips (`help`, `login`, `login-qr`, `list-logins`, `ping`).
 - **End-to-End Encryption & Recovery**: Cross-signing and key backup status in Settings with one-step **Recovery Key** unlock.
-- **Push Notifications without Google**: Instant notifications via **UnifiedPush** (e.g. the ntfy app), with ntfy doubling as the Matrix push gateway; a 15-minute `WorkManager` check (`PushSyncWorker`) stays on as a fallback.
+- **Instant Push Notifications**: Zero-config push via FCM/APNs through a stateless Sygnal Matrix push gateway (`event_id_only`, never message content); a 15-minute `WorkManager` check (`PushSyncWorker`) stays on as a fallback.
 
 ## Supported Networks & Channels
 
@@ -41,7 +41,7 @@
 
 - **UI**: Jetpack Compose (Material 3), Navigation Compose, Coil
 - **Matrix Core**: `org.matrix.rustcomponents:sdk-android` (`26.12.02`) with `SyncService`, `RoomListService`, and `Timeline`
-- **Persistence & Background**: AndroidX DataStore Preferences (`SessionStore`), WorkManager (`PushSyncWorker`), UnifiedPush connector (`ConfluoPushService`)
+- **Persistence & Background**: AndroidX DataStore Preferences (`SessionStore`), WorkManager (`PushSyncWorker`), Firebase Cloud Messaging (`ConfluoFcmService`)
 - **Language & Build**: Kotlin `2.2.21`, AGP `8.13.2`, Java `17`, `minSdk 26`, `targetSdk 36`
 
 ## Project Structure
@@ -56,8 +56,8 @@ confluo/
 │   ├── model/
 │   │   └── ConfluoModels.kt          # BridgeNetwork, BridgeNetworkDetector, UI models
 │   ├── push/
-│   │   ├── ConfluoPushService.kt    # UnifiedPush events (endpoint, push messages)
-│   │   ├── PushRegistrar.kt         # UnifiedPush registration & Matrix pusher
+│   │   ├── ConfluoFcmService.kt     # FCM token & silent event_id_only wake-ups
+│   │   ├── PushRegistrar.kt         # FCM registration & Matrix Sygnal pusher
 │   │   ├── NotificationHelper.kt    # Android notification channel & builder
 │   │   └── PushSyncWorker.kt        # Unread check (periodic and on push)
 │   └── ui/
@@ -91,7 +91,7 @@ Confluo connects to **your own** Matrix homeserver (Synapse with native Sliding 
 
 - Quick-start Docker stack: [`backend/README.md`](backend/README.md) & [`backend/docker-compose.yml`](backend/docker-compose.yml)
 - Automated deployment runbook for AI agents: [`backend/AGENT_INSTALL.md`](backend/AGENT_INSTALL.md)
-- Full architecture, push (UnifiedPush + `ntfy` as Matrix push gateway), and AI bot setup: [`SERVER_SETUP.md`](SERVER_SETUP.md)
+- Full architecture, push (Sygnal + FCM/APNs), and AI bot setup: [`SERVER_SETUP.md`](SERVER_SETUP.md)
 
 ## Privacy
 

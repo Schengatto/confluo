@@ -10,7 +10,11 @@ import it.farnararo.confluo.BuildConfig
 import it.farnararo.confluo.ConfluoApp
 import it.farnararo.confluo.data.AppLockSettings
 import it.farnararo.confluo.data.AppLockTimeout
+import it.farnararo.confluo.data.IncognitoPolicy
+import it.farnararo.confluo.data.IncognitoSettings
 import it.farnararo.confluo.data.PushSettings
+import it.farnararo.confluo.data.SttClient
+import it.farnararo.confluo.data.SttSettings
 import it.farnararo.confluo.data.ThemeMode
 import it.farnararo.confluo.data.TimelineSession
 import it.farnararo.confluo.model.AutoArchivePolicy
@@ -40,7 +44,7 @@ import it.farnararo.confluo.model.isMergedRoomId
 import it.farnararo.confluo.model.mergeTimelines
 import it.farnararo.confluo.model.mergedRoomIdFor
 import it.farnararo.confluo.model.resolveOutgoingRoomId
-import it.farnararo.confluo.push.ConfluoSyncService
+import it.farnararo.confluo.push.NotificationHelper
 import it.farnararo.confluo.push.PushRegistrar
 import it.farnararo.confluo.push.PushSyncWorker
 import kotlinx.coroutines.Dispatchers
@@ -166,6 +170,8 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PushSettings())
     val appLockSettings: StateFlow<AppLockSettings> = sessionStore.appLockSettingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppLockSettings())
+    val incognitoSettings: StateFlow<IncognitoSettings> = sessionStore.incognitoSettingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), IncognitoSettings())
     val roomDrafts: StateFlow<Map<String, RoomDraft>> = sessionStore.roomDraftsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     val bookmarks: StateFlow<List<BookmarkedMessage>> = sessionStore.bookmarksFlow
@@ -178,6 +184,17 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val reminders: StateFlow<List<ChatReminder>> = sessionStore.remindersFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val sttSettings: StateFlow<SttSettings> = sessionStore.sttSettingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SttSettings())
+
+    private val _transcriptions = MutableStateFlow<Map<String, String>>(emptyMap())
+    val transcriptions: StateFlow<Map<String, String>> = _transcriptions.asStateFlow()
+
+    private val _transcribingEventIds = MutableStateFlow<Set<String>>(emptySet())
+    val transcribingEventIds: StateFlow<Set<String>> = _transcribingEventIds.asStateFlow()
+
+    private val _transcriptionErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val transcriptionErrors: StateFlow<Map<String, String>> = _transcriptionErrors.asStateFlow()
 
     private val uiPrefs = application.getSharedPreferences(UI_PREFS_NAME, android.content.Context.MODE_PRIVATE)
     private val autoArchiveTracker = AutoArchiveTracker(loadRestoredFromArchive())
@@ -325,10 +342,16 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val restored = manager.tryRestoreSession()
             _isRestoring.value = false
-            // Notifiche attive ma senza endpoint (es. dopo l'aggiornamento dall'app senza UnifiedPush).
+            // Notifiche attive: registra FCM (anche in migrazione da UnifiedPush) o ritenta syncPusher.
             val push = sessionStore.pushSettings()
-            if (restored && push.enabled && push.endpoint.isBlank()) PushRegistrar.register(app)
-            if (restored && push.alwaysConnected) ConfluoSyncService.start(app)
+            if (restored && push.enabled) {
+                when {
+                    push.endpoint.isBlank() || PushRegistrar.isLegacyUnifiedPushEndpoint(push.endpoint) ->
+                        PushRegistrar.register(app)
+                    push.registeredGateway.isBlank() ->
+                        PushRegistrar.syncPusher(app)
+                }
+            }
             sessionStore.loadScheduledMessages().forEach { item ->
                 ScheduledMessageWorker.enqueue(app, item.id, item.scheduledAtMs)
             }
@@ -386,6 +409,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                 val push = sessionStore.pushSettings()
                 if (push.enabled) {
                     PushRegistrar.register(app)
+                    PushSyncWorker.schedule(app)
                 } else if (PushRegistrar.hasInstantPushProvider(app)) {
                     sessionStore.updatePushSettings(enabled = true, gatewayUrl = push.gatewayUrl)
                     PushRegistrar.register(app)
@@ -402,7 +426,6 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             closeRoom()
             PushSyncWorker.cancel(app)
             PushRegistrar.unregister(app)
-            ConfluoSyncService.stop(app)
             _showOnboarding.value = false
             manager.logout()
         }
@@ -480,8 +503,15 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleUnreadRoom(roomId: String, currentlyUnread: Boolean) {
+        val targetIds = resolveTargetRoomIds(roomId)
+        if (currentlyUnread) {
+            manager.markRoomsReadOptimistically(targetIds)
+            viewModelScope.launch(Dispatchers.IO) {
+                NotificationHelper.syncNotificationAfterRead(app)
+            }
+        }
         viewModelScope.launch {
-            resolveTargetRoomIds(roomId).forEach { id ->
+            targetIds.forEach { id ->
                 manager.setRoomUnread(id, !currentlyUnread)
             }
         }
@@ -544,6 +574,16 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         if (_activeRoomId.value == roomId &&
             (activeTimelineSessions.isNotEmpty() || timelineJobs.any { it.isActive })
         ) {
+            val unreadMembers = openMemberSummaries()
+                .filter { (it.unreadCount > 0 || it.isMarkedUnread) && !manager.isRoomIncognito(it.id) }
+                .map { it.id }
+            if (unreadMembers.isNotEmpty()) {
+                manager.markRoomsReadOptimistically(unreadMembers)
+                manager.markRoomsReadOnServer(unreadMembers)
+                viewModelScope.launch(Dispatchers.IO) {
+                    NotificationHelper.syncNotificationAfterRead(app)
+                }
+            }
             return
         }
         closeRoom()
@@ -557,6 +597,13 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         val groupId = extractMergedGroupId(roomId)
         val group = groupId?.let { gid -> manager.mergedPayload.value.groups.firstOrNull { it.id == gid } }
         val targetRoomIds = group?.roomIds?.distinct()?.takeIf { it.isNotEmpty() } ?: listOf(roomId)
+        val nonIncognitoTargets = targetRoomIds.filterNot { manager.isRoomIncognito(it) }
+        if (nonIncognitoTargets.isNotEmpty()) {
+            manager.markRoomsReadOptimistically(nonIncognitoTargets)
+            viewModelScope.launch(Dispatchers.IO) {
+                NotificationHelper.syncNotificationAfterRead(app)
+            }
+        }
         openGroupDefaultRoomId = group?.defaultRoomId
         openMemberIds = targetRoomIds.toSet()
         outgoingSelector = if (groupId != null) MergedOutgoingSelector(openedAtMs = System.currentTimeMillis()) else null
@@ -687,6 +734,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             ) ?: newIds.firstOrNull()
         }
         if (added.isNotEmpty()) {
+            manager.markRoomsReadOptimistically(added)
+            viewModelScope.launch(Dispatchers.IO) {
+                NotificationHelper.syncNotificationAfterRead(app)
+            }
             timelineJobs += viewModelScope.launch {
                 openMemberSessions(generation, added)
             }
@@ -747,6 +798,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
 
     fun onTypingChanged(isTyping: Boolean) {
         val roomId = _activeOutgoingRoomId.value ?: return
+        if (manager.isRoomIncognito(roomId)) return
         viewModelScope.launch {
             manager.sendTyping(roomId, isTyping)
         }
@@ -883,6 +935,65 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch {
             sessionStore.setThemeMode(mode)
+        }
+    }
+
+    fun saveSttSettings(autoTranscribe: Boolean, baseUrl: String) {
+        viewModelScope.launch {
+            sessionStore.saveSttSettings(autoTranscribe, baseUrl)
+        }
+    }
+
+    fun transcribeAudio(
+        eventId: String,
+        source: MediaSource,
+        filename: String?,
+        mimeType: String?,
+    ) {
+        if (eventId.isBlank()) return
+        if (_transcriptions.value.containsKey(eventId)) return
+        if (!_transcribingEventIds.value.contains(eventId)) {
+            _transcribingEventIds.value = _transcribingEventIds.value + eventId
+            _transcriptionErrors.value = _transcriptionErrors.value - eventId
+        } else {
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val session = sessionStore.loadSession()
+                if (session == null) {
+                    _transcriptionErrors.value = _transcriptionErrors.value + (eventId to "Sessione non attiva")
+                    return@launch
+                }
+                val baseUrl = SttClient.resolveBaseUrl(session.homeserverUrl, sttSettings.value.baseUrl)
+                val cached = SttClient.getCached(baseUrl, session.accessToken, eventId)
+                if (cached != null) {
+                    _transcriptions.value = _transcriptions.value + (eventId to cached)
+                    return@launch
+                }
+                val bytes = loadMedia(source)
+                if (bytes == null || bytes.isEmpty()) {
+                    _transcriptionErrors.value = _transcriptionErrors.value + (eventId to "Audio non disponibile")
+                    return@launch
+                }
+                val result = SttClient.transcribe(
+                    baseUrl = baseUrl,
+                    accessToken = session.accessToken,
+                    audioBytes = bytes,
+                    filename = filename ?: "voice.m4a",
+                    mimeType = mimeType,
+                    eventId = eventId,
+                )
+                result.onSuccess { text ->
+                    _transcriptions.value = _transcriptions.value + (eventId to text)
+                }.onFailure { err ->
+                    _transcriptionErrors.value = _transcriptionErrors.value + (
+                        eventId to (err.message ?: "Trascrizione non riuscita")
+                    )
+                }
+            } finally {
+                _transcribingEventIds.value = _transcribingEventIds.value - eventId
+            }
         }
     }
 
@@ -1133,27 +1244,16 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             val before = sessionStore.pushSettings()
             sessionStore.updatePushSettings(enabled, gatewayUrl)
             if (enabled) {
-                // Il polling resta come riserva anche con UnifiedPush attivo.
+                // Il polling periodico resta come riserva anche con FCM attivo.
                 PushSyncWorker.schedule(app)
-                if (before.endpoint.isBlank() || !before.enabled) {
+                if (before.endpoint.isBlank() || PushRegistrar.isLegacyUnifiedPushEndpoint(before.endpoint) || !before.enabled) {
                     PushRegistrar.register(app)
-                } else if (before.gatewayUrl != gatewayUrl.trim()) {
+                } else if (before.gatewayUrl != gatewayUrl.trim() || before.registeredGateway.isBlank()) {
                     PushRegistrar.syncPusher(app)
                 }
             } else {
                 PushSyncWorker.cancel(app)
                 PushRegistrar.unregister(app)
-            }
-        }
-    }
-
-    fun setAlwaysConnected(enabled: Boolean) {
-        viewModelScope.launch {
-            sessionStore.setAlwaysConnected(enabled)
-            if (enabled) {
-                ConfluoSyncService.start(app)
-            } else {
-                ConfluoSyncService.stop(app)
             }
         }
     }
@@ -1170,14 +1270,78 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setGlobalIncognito(enabled: Boolean) {
+        val updated = incognitoSettings.value.copy(globalEnabled = enabled)
+        manager.updateIncognitoSettings(updated)
+        viewModelScope.launch {
+            sessionStore.setGlobalIncognito(enabled)
+        }
+    }
+
+    fun toggleRoomIncognito(roomId: String) {
+        val targetIds = resolveTargetRoomIds(roomId)
+        val current = incognitoSettings.value
+        val currentlyPerRoom = roomId in current.incognitoRoomIds ||
+            targetIds.any { it in current.incognitoRoomIds }
+        val enable = !currentlyPerRoom
+        val idsToStore = (targetIds + roomId).distinct()
+        val updatedRooms = if (enable) {
+            current.incognitoRoomIds + idsToStore
+        } else {
+            current.incognitoRoomIds - idsToStore.toSet()
+        }
+        manager.updateIncognitoSettings(current.copy(incognitoRoomIds = updatedRooms))
+        viewModelScope.launch {
+            sessionStore.setRoomsIncognito(idsToStore, enable)
+        }
+    }
+
+    fun markRoomExplicitlyRead(roomId: String) {
+        val targetIds = resolveTargetRoomIds(roomId)
+        manager.markRoomsReadOptimistically(targetIds)
+        viewModelScope.launch(Dispatchers.IO) {
+            NotificationHelper.syncNotificationAfterRead(app)
+        }
+        viewModelScope.launch {
+            targetIds.forEach { id ->
+                manager.setRoomUnread(id, false)
+            }
+        }
+    }
+
     fun startBridgeWizard(bridge: BridgeStatus) {
         closeBridgeWizard()
         wizardStartMs = System.currentTimeMillis()
+        if (bridge.isConnected) {
+            _wizardState.value = BridgeWizardState(
+                bridge = bridge,
+                roomId = bridge.roomId,
+                step = WizardStep.MANAGE_CONNECTED,
+            )
+            return
+        }
+        val immediateCmd = BridgePromptParser.immediateStartCommand(bridge.network)
         _wizardState.value = BridgeWizardState(
             bridge = bridge,
             roomId = bridge.roomId,
-            step = if (bridge.isConnected) WizardStep.MANAGE_CONNECTED else WizardStep.CHOOSING_METHOD,
+            step = if (immediateCmd != null) WizardStep.CONNECTING_ROOM else WizardStep.CHOOSING_METHOD,
         )
+        if (immediateCmd != null) {
+            runWizardCommand(immediateCmd)
+        }
+    }
+
+    fun retryWizard() {
+        val current = _wizardState.value ?: return
+        val cmd = lastWizardCommand ?: BridgePromptParser.immediateStartCommand(current.bridge.network)
+        if (cmd != null) {
+            runWizardCommand(cmd)
+        } else {
+            _wizardState.value = current.copy(
+                step = WizardStep.CHOOSING_METHOD,
+                errorMessage = null,
+            )
+        }
     }
 
     fun switchWizardToLink() {
@@ -1202,20 +1366,32 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         val current = _wizardState.value ?: return
         val trimmed = command.trim()
         if (trimmed.isEmpty()) return
+        if (trimmed.equals("sync", ignoreCase = true) && current.step == WizardStep.MANAGE_CONNECTED && current.roomId != null) {
+            viewModelScope.launch {
+                val session = wizardTimelineSession?.takeIf { it.room.id() == current.roomId }
+                    ?: manager.openTimeline(current.roomId) {}
+                val tl = session?.timeline ?: return@launch
+                runCatching { manager.sendText(tl, "sync", null) }
+                if (session !== wizardTimelineSession) {
+                    session.close()
+                }
+            }
+            return
+        }
         viewModelScope.launch {
             val isNewRoom = current.roomId == null
             val roomId = current.roomId ?: run {
                 _wizardState.value = current.copy(step = WizardStep.CONNECTING_ROOM, errorMessage = null)
                 val res = manager.openOrCreateDirectRoom(
                     current.bridge.botUserId,
-                    "${current.bridge.network.displayName} bridge bot",
+                    current.bridge.network.displayName,
                     encrypted = false,
                 )
                 val created = res.getOrNull()
                 if (created == null) {
                     _wizardState.value = current.copy(
                         step = WizardStep.ERROR,
-                        errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Impossibile contattare il bot",
+                        errorMessage = "Impossibile avviare il collegamento con ${current.bridge.network.displayName}. Controlla la connessione e riprova.",
                     )
                     return@launch
                 }
@@ -1241,7 +1417,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                 _wizardState.value = _wizardState.value?.copy(
                     roomId = roomId,
                     step = WizardStep.ERROR,
-                    errorMessage = "Timeline non disponibile",
+                    errorMessage = "Collegamento non disponibile al momento. Riprova.",
                 )
                 return@launch
             }
@@ -1261,9 +1437,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             wizardDebugLog("Sending ${describeWizardCommand(trimmed)} to ${current.bridge.network} roomId=$roomId (isNewRoom=$isNewRoom)")
             runCatching { manager.sendText(timeline, trimmed, null) }.onFailure { err ->
                 Log.w("ConfluoWizard", "sendText failed", err)
+                val netName = _wizardState.value?.bridge?.network?.displayName ?: "il bridge"
                 _wizardState.value = _wizardState.value?.copy(
                     step = WizardStep.ERROR,
-                    errorMessage = err.localizedMessage ?: "Errore invio comando",
+                    errorMessage = "Errore durante il collegamento con $netName. Riprova.",
                 )
                 return@launch
             }
@@ -1290,7 +1467,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                 Log.w("ConfluoWizard", "Timeout waiting bot reply for ${latest.bridge.botUserId} in ${latest.roomId}")
                 _wizardState.value = latest.copy(
                     step = WizardStep.ERROR,
-                    errorMessage = "Nessuna risposta da ${latest.bridge.botUserId}. Verifica che il bridge ${latest.bridge.network.displayName} sia attivo sul server o apri la chat diretta.",
+                    errorMessage = "${latest.bridge.network.displayName} non risponde al momento. Controlla che il servizio sia attivo e riprova.",
                 )
             }
         }
@@ -1325,9 +1502,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             runCatching { manager.sendText(timeline, "$prefix set-management-room", null) }.onFailure { err ->
                 Log.w("ConfluoWizard", "set-management-room failed", err)
                 pendingRetryAfterSetManagement = null
+                val netName = _wizardState.value?.bridge?.network?.displayName ?: "il bridge"
                 _wizardState.value = _wizardState.value?.copy(
                     step = WizardStep.ERROR,
-                    errorMessage = err.localizedMessage ?: "Errore invio comando",
+                    errorMessage = "Errore durante il collegamento con $netName. Riprova.",
                 )
                 return@launch
             }
@@ -1343,9 +1521,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             wizardStartMs = System.currentTimeMillis()
             wizardDebugLog("Retrying ${describeWizardCommand(pendingCmd)} after set-management-room")
             runCatching { manager.sendText(timeline, pendingCmd, null) }.onFailure { err ->
+                val netName = _wizardState.value?.bridge?.network?.displayName ?: "il bridge"
                 _wizardState.value = _wizardState.value?.copy(
                     step = WizardStep.ERROR,
-                    errorMessage = err.localizedMessage ?: "Errore invio comando",
+                    errorMessage = "Errore durante il collegamento con $netName. Riprova.",
                 )
                 return@launch
             }
@@ -1363,9 +1542,10 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
             wizardStartMs = System.currentTimeMillis()
             wizardDebugLog("Retrying ${describeWizardCommand(pendingCmd)} after cancel")
             runCatching { manager.sendText(timeline, pendingCmd, null) }.onFailure { err ->
+                val netName = _wizardState.value?.bridge?.network?.displayName ?: "il bridge"
                 _wizardState.value = _wizardState.value?.copy(
                     step = WizardStep.ERROR,
-                    errorMessage = err.localizedMessage ?: "Errore invio comando",
+                    errorMessage = "Errore durante il collegamento con $netName. Riprova.",
                 )
                 return@launch
             }

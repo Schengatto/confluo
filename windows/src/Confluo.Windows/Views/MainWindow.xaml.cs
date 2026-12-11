@@ -247,6 +247,7 @@ public sealed partial class MainWindow : Window
         ChatHeaderNetworkPill.Background = new SolidColorBrush(
             ColorParser.ParseHex(room.NetworkColorHex, Color.FromArgb(255, 0x7B, 0x61, 0xFF)));
         ChatHeaderE2eeText.Visibility = room.IsEncrypted ? Visibility.Visible : Visibility.Collapsed;
+        ChatHeaderIncognitoText.Visibility = _viewModel.IsRoomIncognito(room.Id) ? Visibility.Visible : Visibility.Collapsed;
         ChatHeaderMembersText.Text = room.JoinedMembersCount > 2
             ? $"{room.JoinedMembersCount} partecipanti"
             : "Chat diretta";
@@ -463,6 +464,20 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void RoomIncognito_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ChatRoomSummary room })
+        {
+            _viewModel.ToggleRoomIncognito(room.Id);
+            if (_viewModel.ActiveRoom?.Id == room.Id)
+            {
+                ChatHeaderIncognitoText.Visibility = _viewModel.IsRoomIncognito(room.Id)
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
+            }
+        }
+    }
+
     private void MessageReply_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: ChatMessage msg })
@@ -506,6 +521,14 @@ public sealed partial class MainWindow : Window
             var dataPackage = new DataPackage();
             dataPackage.SetText(msg.Body);
             Clipboard.SetContent(dataPackage);
+        }
+    }
+
+    private async void MessageTranscribe_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: ChatMessage msg })
+        {
+            await _viewModel.TranscribeAudioAsync(msg);
         }
     }
 

@@ -79,24 +79,33 @@ import java.nio.charset.StandardCharsets
 
 class MainActivity : FragmentActivity() {
     private var pendingDeepLinkRoomId by mutableStateOf<String?>(null)
+    private var pendingPairingUri by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingDeepLinkRoomId = intent?.getStringExtra(NotificationHelper.EXTRA_ROOM_ID)
+        pendingPairingUri = intent?.dataString?.takeIf { it.startsWith("confluo://pair") }
         enableEdgeToEdge()
         setContent {
             ConfluoRoot(
                 deepLinkRoomId = pendingDeepLinkRoomId,
                 onConsumeDeepLink = { pendingDeepLinkRoomId = null },
+                pairingUri = pendingPairingUri,
+                onConsumePairingUri = { pendingPairingUri = null },
             )
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         val roomId = intent.getStringExtra(NotificationHelper.EXTRA_ROOM_ID)
         if (!roomId.isNullOrBlank()) {
             pendingDeepLinkRoomId = roomId
+        }
+        val pair = intent.dataString?.takeIf { it.startsWith("confluo://pair") }
+        if (!pair.isNullOrBlank()) {
+            pendingPairingUri = pair
         }
     }
 }
@@ -105,6 +114,8 @@ class MainActivity : FragmentActivity() {
 private fun ConfluoRoot(
     deepLinkRoomId: String? = null,
     onConsumeDeepLink: () -> Unit = {},
+    pairingUri: String? = null,
+    onConsumePairingUri: () -> Unit = {},
     vm: ConfluoViewModel = viewModel(),
 ) {
     val isRestoring by vm.isRestoring.collectAsState()
@@ -119,6 +130,8 @@ private fun ConfluoRoot(
         ConfluoRootContent(
             deepLinkRoomId = deepLinkRoomId,
             onConsumeDeepLink = onConsumeDeepLink,
+            pairingUri = pairingUri,
+            onConsumePairingUri = onConsumePairingUri,
             vm = vm,
             isRestoring = isRestoring,
             isLoggedIn = isLoggedIn,
@@ -135,6 +148,8 @@ private fun ConfluoRoot(
 private fun ConfluoRootContent(
     deepLinkRoomId: String?,
     onConsumeDeepLink: () -> Unit,
+    pairingUri: String? = null,
+    onConsumePairingUri: () -> Unit = {},
     vm: ConfluoViewModel,
     isRestoring: Boolean,
     isLoggedIn: Boolean,
@@ -362,7 +377,11 @@ private fun ConfluoRootContent(
             isLoggingIn = isLoggingIn,
             error = loginError,
             onLogin = { hs, user, pass -> vm.login(hs, user, pass) },
+            initialPairingUri = pairingUri,
         )
+        LaunchedEffect(pairingUri) {
+            if (pairingUri != null) onConsumePairingUri()
+        }
         return
     }
 
@@ -429,6 +448,11 @@ private fun ConfluoRootContent(
     val recoveryState by vm.recoveryState.collectAsState()
     val verificationState by vm.verificationState.collectAsState()
     val pushSettings by vm.pushSettings.collectAsState()
+    val incognitoSettings by vm.incognitoSettings.collectAsState()
+    val sttSettings by vm.sttSettings.collectAsState()
+    val transcriptions by vm.transcriptions.collectAsState()
+    val transcribingEventIds by vm.transcribingEventIds.collectAsState()
+    val transcriptionErrors by vm.transcriptionErrors.collectAsState()
     val showBridgeBots by vm.showBridgeBots.collectAsState()
     val autoMergeEnabled by vm.autoMergeEnabled.collectAsState()
     val roomDrafts by vm.roomDrafts.collectAsState()
@@ -493,6 +517,8 @@ private fun ConfluoRootContent(
                 onTogglePin = vm::togglePinRoom,
                 onToggleArchive = vm::toggleArchiveRoom,
                 onToggleUnread = vm::toggleUnreadRoom,
+                incognitoSettings = incognitoSettings,
+                onToggleIncognito = vm::toggleRoomIncognito,
                 onSearchUsers = vm::searchUsers,
                 onClearUserSearch = vm::clearUserSearch,
                 onStartDirectChat = { userId, title ->
@@ -599,6 +625,14 @@ private fun ConfluoRootContent(
                 onRedactMessage = vm::redactMessage,
                 onToggleReaction = vm::toggleReaction,
                 onTypingChanged = vm::onTypingChanged,
+                isIncognito = it.farnararo.confluo.data.IncognitoPolicy.isIncognito(
+                    settings = incognitoSettings,
+                    roomId = roomId,
+                    memberRoomIds = editingGroup?.roomIds.orEmpty(),
+                ),
+                isGlobalIncognito = incognitoSettings.globalEnabled,
+                onToggleIncognito = { vm.toggleRoomIncognito(roomId) },
+                onMarkAsRead = { vm.markRoomExplicitlyRead(roomId) },
                 onSelectOutgoingRoom = vm::setActiveOutgoingRoom,
                 onToggleNetworkFilter = vm::setActiveTimelineNetworkFilter,
                 onUpdateMergedGroup = vm::updateMergedGroup,
@@ -610,6 +644,11 @@ private fun ConfluoRootContent(
                 },
                 onLoadMedia = vm::loadMedia,
                 onLoadAvatar = vm::loadAvatar,
+                transcriptions = transcriptions,
+                transcribingEventIds = transcribingEventIds,
+                transcriptionErrors = transcriptionErrors,
+                autoTranscribeAudio = sttSettings.autoTranscribe,
+                onTranscribeAudio = vm::transcribeAudio,
             )
         }
 
@@ -674,6 +713,7 @@ private fun ConfluoRootContent(
                 onStartWizard = vm::startBridgeWizard,
                 onSwitchWizardToLink = vm::switchWizardToLink,
                 onSendWizardCommand = vm::runWizardCommand,
+                onRetryWizard = vm::retryWizard,
                 onCloseWizard = vm::closeBridgeWizard,
             )
         }
@@ -688,6 +728,8 @@ private fun ConfluoRootContent(
                 appLockSettings = appLockSettings,
                 onToggleAppLock = vm::setAppLockEnabled,
                 onSelectAppLockTimeout = vm::setAppLockTimeout,
+                incognitoSettings = incognitoSettings,
+                onToggleGlobalIncognito = vm::setGlobalIncognito,
                 hasPushDistributor = remember { vm.hasPushDistributor() },
                 hasContactsPermission = hasContactsPermission,
                 onRequestContactsPermission = requestContactsPermission,
@@ -700,9 +742,10 @@ private fun ConfluoRootContent(
                 onSelectAutoArchiveRule = vm::setAutoArchiveRule,
                 themeMode = themeMode,
                 onSelectThemeMode = vm::setThemeMode,
+                sttSettings = sttSettings,
+                onSaveSttSettings = vm::saveSttSettings,
                 onRecoverEncryption = vm::recoverEncryption,
                 onSavePushSettings = vm::savePushSettings,
-                onToggleAlwaysConnected = vm::setAlwaysConnected,
                 onClearCacheAndResync = vm::clearCacheAndResync,
                 onOpenOnboarding = vm::openOnboarding,
                 onLogout = vm::logout,
@@ -718,10 +761,8 @@ private fun ConfluoRootContent(
             connectedBridgesCount = bridgeStatuses.count { it.isConnected },
             hasNotificationsPermission = hasNotificationsPermission,
             hasPushDistributor = remember { vm.hasPushDistributor() },
-            alwaysConnected = pushSettings.alwaysConnected,
             hasContactsPermission = hasContactsPermission,
             onRequestNotificationsPermission = requestNotificationsPermission,
-            onEnableAlwaysConnected = { vm.setAlwaysConnected(true) },
             onRequestContactsPermission = requestContactsPermission,
             onOpenBridges = {
                 vm.completeOnboarding()

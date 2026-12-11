@@ -1,10 +1,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use confluo_core::models::filter_and_sort_rooms;
+use confluo_core::models::{active_networks, filter_and_sort_rooms};
 use confluo_core::{
-    BridgeNetwork, ChatMessage, ChatRoomSummary, InboxTab, MatrixSession, MessageKind,
-    SessionCredentials, SyncStatus, UserSearchHit,
+    resolve_stt_base_url, BridgeNetwork, ChatMessage, ChatRoomSummary, InboxTab, MatrixSession,
+    MessageKind, SessionCredentials, SyncStatus, UserSearchHit,
 };
 use gtk4::gdk;
 use gtk4::gio;
@@ -35,11 +35,16 @@ pub struct MainWindow {
     rail_bridges_btn: gtk4::Button,
     rail_settings_btn: gtk4::Button,
     inbox_pane: gtk4::Box,
+    chips_scroll: gtk4::ScrolledWindow,
+    chips_box: gtk4::Box,
+    rendered_chips_state: Rc<RefCell<(Vec<BridgeNetwork>, Option<BridgeNetwork>)>>,
     sync_dot: gtk4::Box,
     room_list: gtk4::ListBox,
     chat_room_title: gtk4::Label,
     chat_room_subtitle: gtk4::Label,
     chat_e2ee_badge: gtk4::Label,
+    chat_incognito_badge: gtk4::Label,
+    chat_mark_read_btn: gtk4::Button,
     chat_net_pill_box: gtk4::Box,
     chat_avatar_box: gtk4::Box,
     messages_box: gtk4::Box,
@@ -105,7 +110,7 @@ impl MainWindow {
         rail.append(&rail_logo);
 
         let rail_inbox_btn = make_rail_button("mail-unread-symbolic", "Inbox", true);
-        let rail_bridges_btn = make_rail_button("network-workgroup-symbolic", "Bridge e Reti", false);
+        let rail_bridges_btn = make_rail_button("network-workgroup-symbolic", "Sorgenti", false);
         let rail_settings_btn = make_rail_button("emblem-system-symbolic", "Impostazioni", false);
 
         rail.append(&rail_inbox_btn);
@@ -218,36 +223,8 @@ impl MainWindow {
         let chips_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         chips_box.set_margin_top(2);
         chips_box.set_margin_bottom(2);
-        let mut chip_buttons: Vec<(Option<BridgeNetwork>, gtk4::Button)> = Vec::new();
-
-        let all_chip = make_filter_chip(None, true);
-        chips_box.append(&all_chip);
-        chip_buttons.push((None, all_chip));
-
-        let featured_networks = [
-            BridgeNetwork::WhatsApp,
-            BridgeNetwork::Telegram,
-            BridgeNetwork::Signal,
-            BridgeNetwork::Instagram,
-            BridgeNetwork::Messenger,
-            BridgeNetwork::Discord,
-            BridgeNetwork::Slack,
-            BridgeNetwork::LinkedIn,
-            BridgeNetwork::Subito,
-            BridgeNetwork::Vinted,
-            BridgeNetwork::Ebay,
-            BridgeNetwork::Airbnb,
-            BridgeNetwork::Wallapop,
-            BridgeNetwork::Claude,
-            BridgeNetwork::ChatGpt,
-            BridgeNetwork::Matrix,
-        ];
-        for net in featured_networks {
-            let btn = make_filter_chip(Some(net), false);
-            chips_box.append(&btn);
-            chip_buttons.push((Some(net), btn));
-        }
         chips_scroll.set_child(Some(&chips_box));
+        chips_scroll.set_visible(false);
         inbox_pane.append(&chips_scroll);
 
         // Conversation List
@@ -322,6 +299,16 @@ impl MainWindow {
         chat_e2ee_badge.add_css_class("confluo-e2ee-badge");
         chat_e2ee_badge.set_visible(false);
         chat_header.pack_end(&chat_e2ee_badge);
+
+        let chat_incognito_badge = gtk4::Label::new(Some("🕶 Incognito"));
+        chat_incognito_badge.add_css_class("confluo-e2ee-badge");
+        chat_incognito_badge.set_visible(false);
+        chat_header.pack_end(&chat_incognito_badge);
+
+        let chat_mark_read_btn = gtk4::Button::with_label("Segna letta");
+        chat_mark_read_btn.add_css_class("flat");
+        chat_mark_read_btn.set_visible(false);
+        chat_header.pack_end(&chat_mark_read_btn);
 
         let load_more_btn = gtk4::Button::from_icon_name("go-up-symbolic");
         load_more_btn.set_tooltip_text(Some("Carica messaggi precedenti"));
@@ -466,11 +453,16 @@ impl MainWindow {
             rail_bridges_btn: rail_bridges_btn.clone(),
             rail_settings_btn: rail_settings_btn.clone(),
             inbox_pane: inbox_pane.clone(),
+            chips_scroll,
+            chips_box,
+            rendered_chips_state: Rc::new(RefCell::new((Vec::new(), None))),
             sync_dot,
             room_list: room_list.clone(),
             chat_room_title,
             chat_room_subtitle,
             chat_e2ee_badge,
+            chat_incognito_badge,
+            chat_mark_read_btn,
             chat_net_pill_box,
             chat_avatar_box,
             messages_box,
@@ -502,6 +494,12 @@ impl MainWindow {
         }
 
         // Rail navigation signals
+        {
+            let mw_ref = mw.clone();
+            mw.chat_mark_read_btn.connect_clicked(move |_| {
+                mw_ref.mark_active_room_read_explicitly();
+            });
+        }
         {
             let mw_ref = mw.clone();
             rail_inbox_btn.connect_clicked(move |_| {
@@ -584,24 +582,6 @@ impl MainWindow {
                     }
                 }
                 mw_ref.ctx.data.lock().unwrap().active_tab = tab;
-                mw_ref.render_room_list();
-            });
-        }
-
-        // Network filter chips
-        for (net_opt, btn) in &chip_buttons {
-            let net_opt = *net_opt;
-            let all_chips = chip_buttons.clone();
-            let mw_ref = mw.clone();
-            btn.connect_clicked(move |_| {
-                for (n, b) in &all_chips {
-                    if *n == net_opt {
-                        b.add_css_class("active");
-                    } else {
-                        b.remove_css_class("active");
-                    }
-                }
-                mw_ref.ctx.data.lock().unwrap().active_network_filter = net_opt;
                 mw_ref.render_room_list();
             });
         }
@@ -757,6 +737,7 @@ impl MainWindow {
                 };
                 self.render_room_list();
                 self.render_active_chat();
+                self.bridges_view.on_sync_updated();
                 if notify_enabled {
                     for (room_id, title, body) in notifications {
                         let notif = gio::Notification::new(&title);
@@ -775,16 +756,19 @@ impl MainWindow {
                     if let Some(pb) = prev_batch {
                         data.prev_batches.insert(room_id.clone(), pb);
                     }
-                    let entry = data.timelines.entry(room_id.clone()).or_default();
-                    for msg in messages.drain(..) {
-                        if !entry
-                            .iter()
-                            .any(|e| e.event_id.is_some() && e.event_id == msg.event_id)
-                        {
-                            entry.push(msg);
+                    {
+                        let entry = data.timelines.entry(room_id.clone()).or_default();
+                        for msg in messages.drain(..) {
+                            if !entry
+                                .iter()
+                                .any(|e| e.event_id.is_some() && e.event_id == msg.event_id)
+                            {
+                                entry.push(msg);
+                            }
                         }
+                        entry.sort_by_key(|m| m.timestamp_ms);
                     }
-                    entry.sort_by_key(|m| m.timestamp_ms);
+                    data.refresh_own_bridge_ghosts();
                 }
                 self.render_active_chat_with_scroll(false);
             }
@@ -804,6 +788,32 @@ impl MainWindow {
             UiEvent::StageAttachment(att) => {
                 self.stage_pending_attachment(att);
             }
+            UiEvent::TranscriptionReady { event_id, text } => {
+                {
+                    let mut data = self.ctx.data.lock().unwrap();
+                    data.transcribing_events.remove(&event_id);
+                    data.transcription_errors.remove(&event_id);
+                    data.transcriptions.insert(event_id, text);
+                }
+                self.render_active_chat_with_scroll(false);
+            }
+            UiEvent::TranscriptionFailed { event_id, error } => {
+                {
+                    let mut data = self.ctx.data.lock().unwrap();
+                    data.transcribing_events.remove(&event_id);
+                    data.transcription_errors.insert(event_id, error);
+                }
+                self.render_active_chat_with_scroll(false);
+            }
+            UiEvent::SourceWizardRoomReady { network, room_id } => {
+                self.bridges_view.on_wizard_room_ready(network, room_id);
+            }
+            UiEvent::SourceWizardQrReady { network, bytes } => {
+                self.bridges_view.on_wizard_qr_ready(network, bytes);
+            }
+            UiEvent::SourceWizardError { network, message } => {
+                self.bridges_view.on_wizard_error(network, message);
+            }
             UiEvent::LoggedOut => {
                 {
                     let mut data = self.ctx.data.lock().unwrap();
@@ -812,6 +822,12 @@ impl MainWindow {
                     data.timelines.clear();
                     data.prev_batches.clear();
                     data.typing_users.clear();
+                    data.optimistic_reads.clear_all();
+                    data.transcriptions.clear();
+                    data.transcribing_events.clear();
+                    data.transcription_errors.clear();
+                    data.own_bridge_ghost_ids.clear();
+                    data.confirmed_own_custom_ghosts.clear();
                     data.selected_room_id = None;
                     data.composer_mode = ComposerMode::Normal;
                     data.sync_status = SyncStatus::Disconnected;
@@ -901,23 +917,78 @@ impl MainWindow {
         });
     }
 
+    fn update_network_chips(
+        self: &Rc<Self>,
+        networks: &[BridgeNetwork],
+        active_filter: Option<BridgeNetwork>,
+    ) {
+        {
+            let prev = self.rendered_chips_state.borrow();
+            if prev.0 == networks && prev.1 == active_filter {
+                return;
+            }
+        }
+
+        while let Some(child) = self.chips_box.first_child() {
+            self.chips_box.remove(&child);
+        }
+
+        if networks.is_empty() {
+            self.chips_scroll.set_visible(false);
+            *self.rendered_chips_state.borrow_mut() = (Vec::new(), None);
+            return;
+        }
+
+        let all_chip = make_filter_chip(None, active_filter.is_none());
+        {
+            let mw_ref = self.clone();
+            all_chip.connect_clicked(move |_| {
+                mw_ref.ctx.data.lock().unwrap().active_network_filter = None;
+                mw_ref.render_room_list();
+            });
+        }
+        self.chips_box.append(&all_chip);
+
+        for &net in networks {
+            let btn = make_filter_chip(Some(net), active_filter == Some(net));
+            let mw_ref = self.clone();
+            btn.connect_clicked(move |_| {
+                mw_ref.ctx.data.lock().unwrap().active_network_filter = Some(net);
+                mw_ref.render_room_list();
+            });
+            self.chips_box.append(&btn);
+        }
+
+        self.chips_scroll.set_visible(true);
+        *self.rendered_chips_state.borrow_mut() = (networks.to_vec(), active_filter);
+    }
+
     fn render_room_list(self: &Rc<Self>) {
         while let Some(child) = self.room_list.first_child() {
             self.room_list.remove(&child);
         }
 
-        let (rooms, selected_id) = {
-            let data = self.ctx.data.lock().unwrap();
+        let (rooms, selected_id, networks, active_filter) = {
+            let mut data = self.ctx.data.lock().unwrap();
             let all: Vec<ChatRoomSummary> = data.rooms.values().cloned().collect();
+            let networks = active_networks(&all);
+            if let Some(selected_net) = data.active_network_filter {
+                if !networks.contains(&selected_net) {
+                    data.active_network_filter = None;
+                }
+            }
+            let active_filter = data.active_network_filter;
             let filtered = filter_and_sort_rooms(
                 &all,
                 data.active_tab,
-                data.active_network_filter,
+                active_filter,
                 &data.search_query,
                 true,
             );
-            (filtered, data.selected_room_id.clone())
+            (filtered, data.selected_room_id.clone(), networks, active_filter)
         };
+
+        self.update_network_chips(&networks, active_filter);
 
         for room in rooms {
             let row = self.build_room_row(&room);
@@ -1063,11 +1134,13 @@ impl MainWindow {
             });
         }
 
-        let unread_btn = gtk4::Button::with_label(if room.is_marked_unread {
-            "Segna come letta"
-        } else {
-            "Segna come non letta"
-        });
+        let unread_btn = gtk4::Button::with_label(
+            if room.unread_count > 0 || room.is_marked_unread {
+                "Segna come letta"
+            } else {
+                "Segna come non letta"
+            },
+        );
         unread_btn.add_css_class("flat");
         {
             let mw = self.clone();
@@ -1075,16 +1148,82 @@ impl MainWindow {
             let pop = popover.clone();
             unread_btn.connect_clicked(move |_| {
                 pop.popdown();
-                if let Some(r) = mw.ctx.data.lock().unwrap().rooms.get_mut(&rid) {
-                    r.is_marked_unread = !r.is_marked_unread;
+                let (marked_read, last_ev, creds) = {
+                    let mut data = mw.ctx.data.lock().unwrap();
+                    let was_unread = data
+                        .rooms
+                        .get(&rid)
+                        .map(|r| r.unread_count > 0 || r.is_marked_unread)
+                        .unwrap_or(false);
+                    if was_unread {
+                        data.mark_room_read_optimistically(&rid);
+                        let last_ev = data
+                            .timelines
+                            .get(&rid)
+                            .and_then(|msgs| msgs.last())
+                            .and_then(|m| m.event_id.clone());
+                        (true, last_ev, data.credentials.clone())
+                    } else {
+                        data.optimistic_reads.clear(&rid);
+                        if let Some(r) = data.rooms.get_mut(&rid) {
+                            r.is_marked_unread = true;
+                        }
+                        (false, None, None)
+                    }
+                };
+                if marked_read {
+                    if let Some(app) = mw.window.application() {
+                        app.withdraw_notification(&rid);
+                    }
+                    if let (Some(creds), Some(ev_id)) = (creds, last_ev) {
+                        let ctx = mw.ctx.clone();
+                        let rid_bg = rid.clone();
+                        ctx.runtime.spawn(async move {
+                            let _ = ctx.matrix.send_read_receipt(&creds, &rid_bg, &ev_id).await;
+                        });
+                    }
                 }
                 mw.render_room_list();
+            });
+        }
+
+        let (is_incognito_global, is_incognito_room) = {
+            let data = self.ctx.data.lock().unwrap();
+            (
+                data.settings.incognito_global,
+                data.settings.is_room_incognito(&room.id),
+            )
+        };
+        let incognito_btn = gtk4::Button::with_label(if is_incognito_global {
+            "Incognito attivo (globale)"
+        } else if is_incognito_room {
+            "Disattiva Incognito"
+        } else {
+            "Attiva Incognito"
+        });
+        incognito_btn.add_css_class("flat");
+        incognito_btn.set_halign(gtk4::Align::Fill);
+        incognito_btn.set_sensitive(!is_incognito_global);
+        {
+            let mw = self.clone();
+            let rid = room.id.clone();
+            let pop = popover.clone();
+            incognito_btn.connect_clicked(move |_| {
+                pop.popdown();
+                {
+                    let mut data = mw.ctx.data.lock().unwrap();
+                    data.settings.toggle_room_incognito(&rid);
+                    let _ = data.settings.save();
+                }
+                mw.render_room_list();
+                mw.render_active_chat();
             });
         }
 
         menu_box.append(&pin_btn);
         menu_box.append(&arch_btn);
         menu_box.append(&unread_btn);
+        menu_box.append(&incognito_btn);
         popover.set_child(Some(&menu_box));
         popover.connect_closed(|p| p.unparent());
         popover.popup();
@@ -1116,33 +1255,70 @@ impl MainWindow {
     }
 
     fn select_room(self: &Rc<Self>, room_id: &str) {
-        let (last_event_id, creds) = {
+        let (should_mark_read, last_event_id, creds) = {
             let mut data = self.ctx.data.lock().unwrap();
             data.selected_room_id = Some(room_id.to_string());
             data.composer_mode = ComposerMode::Normal;
-            if let Some(r) = data.rooms.get_mut(room_id) {
-                r.unread_count = 0;
-                r.is_marked_unread = false;
+            let should_read = data.settings.should_send_auto_read_receipt(room_id);
+            if should_read {
+                data.mark_room_read_optimistically(room_id);
             }
             let last_ev = data
                 .timelines
                 .get(room_id)
                 .and_then(|msgs| msgs.last())
                 .and_then(|m| m.event_id.clone());
-            (last_ev, data.credentials.clone())
+            (should_read, last_ev, data.credentials.clone())
         };
         self.clear_pending_attachment();
 
+        if should_mark_read {
+            if let Some(app) = self.window.application() {
+                app.withdraw_notification(room_id);
+            }
+        }
         self.context_banner.set_visible(false);
         self.render_room_list();
         self.render_active_chat();
 
-        if let (Some(creds), Some(ev_id)) = (creds, last_event_id) {
-            let ctx = self.ctx.clone();
-            let rid = room_id.to_string();
-            ctx.runtime.spawn(async move {
-                let _ = ctx.matrix.send_read_receipt(&creds, &rid, &ev_id).await;
-            });
+        if should_mark_read {
+            if let (Some(creds), Some(ev_id)) = (creds, last_event_id) {
+                let ctx = self.ctx.clone();
+                let rid = room_id.to_string();
+                ctx.runtime.spawn(async move {
+                    let _ = ctx.matrix.send_read_receipt(&creds, &rid, &ev_id).await;
+                });
+            }
+        }
+    }
+
+    fn mark_active_room_read_explicitly(self: &Rc<Self>) {
+        let (room_id_opt, last_ev, creds) = {
+            let mut data = self.ctx.data.lock().unwrap();
+            let Some(rid) = data.selected_room_id.clone() else {
+                return;
+            };
+            data.mark_room_read_optimistically(&rid);
+            let last_ev = data
+                .timelines
+                .get(&rid)
+                .and_then(|msgs| msgs.last())
+                .and_then(|m| m.event_id.clone());
+            (Some(rid), last_ev, data.credentials.clone())
+        };
+        if let Some(rid) = room_id_opt {
+            if let Some(app) = self.window.application() {
+                app.withdraw_notification(&rid);
+            }
+            if let (Some(creds), Some(ev_id)) = (creds, last_ev) {
+                let ctx = self.ctx.clone();
+                let rid_bg = rid.clone();
+                ctx.runtime.spawn(async move {
+                    let _ = ctx.matrix.send_read_receipt(&creds, &rid_bg, &ev_id).await;
+                });
+            }
+            self.render_room_list();
+            self.render_active_chat();
         }
     }
 
@@ -1151,7 +1327,7 @@ impl MainWindow {
     }
 
     fn render_active_chat_with_scroll(self: &Rc<Self>, scroll_to_bottom: bool) {
-        let (room_opt, messages, typing) = {
+        let (room_opt, messages, typing, is_incognito) = {
             let data = self.ctx.data.lock().unwrap();
             let Some(ref rid) = data.selected_room_id else {
                 self.chat_stack.set_visible_child_name("empty");
@@ -1160,7 +1336,8 @@ impl MainWindow {
             let room = data.rooms.get(rid).cloned();
             let msgs = data.timelines.get(rid).cloned().unwrap_or_default();
             let typing = data.typing_users.get(rid).cloned().unwrap_or_default();
-            (room, msgs, typing)
+            let is_incognito = data.settings.is_room_incognito(rid);
+            (room, msgs, typing, is_incognito)
         };
 
         let Some(room) = room_opt else {
@@ -1171,6 +1348,9 @@ impl MainWindow {
         self.chat_stack.set_visible_child_name("chat");
         self.chat_room_title.set_text(&room.display_name);
         self.chat_e2ee_badge.set_visible(room.is_encrypted);
+        self.chat_incognito_badge.set_visible(is_incognito);
+        self.chat_mark_read_btn
+            .set_visible(is_incognito && (room.unread_count > 0 || room.is_marked_unread));
         self.bot_commands_bar.set_visible(room.is_bridge_bot_room);
 
         let sub_text = if !typing.is_empty() {
@@ -1568,6 +1748,81 @@ impl MainWindow {
             bubble.append(&body_lbl);
         }
 
+        if msg.kind == MessageKind::Audio {
+            if let (Some(event_id), Some(media_url)) =
+                (msg.event_id.clone(), msg.media_url.clone())
+            {
+                let (transcription, is_transcribing, tx_error, auto_tx) = {
+                    let data = self.ctx.data.lock().unwrap();
+                    (
+                        data.transcriptions.get(&event_id).cloned(),
+                        data.transcribing_events.contains(&event_id),
+                        data.transcription_errors.get(&event_id).cloned(),
+                        data.settings.auto_transcribe_audio,
+                    )
+                };
+
+                if let Some(text) = transcription {
+                    let tx_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                    tx_box.add_css_class("confluo-reply-quote");
+                    tx_box.set_margin_top(4);
+                    let tx_lbl = gtk4::Label::new(Some(&text));
+                    tx_lbl.set_wrap(true);
+                    tx_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                    tx_lbl.set_max_width_chars(56);
+                    tx_lbl.set_xalign(0.0);
+                    tx_lbl.set_selectable(true);
+                    tx_box.append(&tx_lbl);
+                    bubble.append(&tx_box);
+                } else if is_transcribing {
+                    let status_lbl = gtk4::Label::new(Some("Trascrizione in corso..."));
+                    status_lbl.add_css_class("confluo-caption");
+                    status_lbl.set_halign(gtk4::Align::Start);
+                    bubble.append(&status_lbl);
+                } else {
+                    if auto_tx && tx_error.is_none() {
+                        self.request_transcription(
+                            event_id.clone(),
+                            media_url.clone(),
+                            msg.body.clone(),
+                            msg.mime_type.clone(),
+                        );
+                    }
+                    let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    row_box.set_margin_top(4);
+                    let btn_label = if tx_error.is_some() {
+                        "Riprova trascrizione"
+                    } else {
+                        "Trascrivi"
+                    };
+                    let tx_btn = gtk4::Button::with_label(btn_label);
+                    tx_btn.add_css_class("flat");
+                    let mw_tx = self.clone();
+                    let ev_clone = event_id.clone();
+                    let url_clone = media_url.clone();
+                    let fname = msg.body.clone();
+                    let mime = msg.mime_type.clone();
+                    tx_btn.connect_clicked(move |_| {
+                        mw_tx.request_transcription(
+                            ev_clone.clone(),
+                            url_clone.clone(),
+                            fname.clone(),
+                            mime.clone(),
+                        );
+                    });
+                    row_box.append(&tx_btn);
+                    if let Some(err) = tx_error {
+                        let err_lbl = gtk4::Label::new(Some(&err));
+                        err_lbl.add_css_class("confluo-caption");
+                        err_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                        err_lbl.set_max_width_chars(36);
+                        row_box.append(&err_lbl);
+                    }
+                    bubble.append(&row_box);
+                }
+            }
+        }
+
         let meta_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         meta_row.set_halign(gtk4::Align::End);
         let mut meta_txt = format_timestamp_ms(msg.timestamp_ms);
@@ -1613,6 +1868,76 @@ impl MainWindow {
         }
 
         outer
+    }
+
+    fn request_transcription(
+        self: &Rc<Self>,
+        event_id: String,
+        mxc_url: String,
+        filename: String,
+        mime_type: Option<String>,
+    ) {
+        let (creds, stt_override) = {
+            let mut data = self.ctx.data.lock().unwrap();
+            if data.transcriptions.contains_key(&event_id)
+                || data.transcribing_events.contains(&event_id)
+            {
+                return;
+            }
+            data.transcribing_events.insert(event_id.clone());
+            data.transcription_errors.remove(&event_id);
+            (data.credentials.clone(), data.settings.stt_base_url.clone())
+        };
+        let Some(creds) = creds else {
+            self.ctx.emit(UiEvent::TranscriptionFailed {
+                event_id,
+                error: "Sessione non attiva".into(),
+            });
+            return;
+        };
+        let ctx_bg = self.ctx.clone();
+        let base_url = resolve_stt_base_url(&creds.homeserver, &stt_override);
+        self.ctx.runtime.spawn(async move {
+            if let Some(cached) = ctx_bg
+                .stt
+                .get_cached(&base_url, &creds.access_token, &event_id)
+                .await
+            {
+                ctx_bg.emit(UiEvent::TranscriptionReady {
+                    event_id,
+                    text: cached,
+                });
+                return;
+            }
+            let bytes = match ctx_bg.matrix.download_media(&creds, &mxc_url).await {
+                Ok(b) => b,
+                Err(err) => {
+                    ctx_bg.emit(UiEvent::TranscriptionFailed {
+                        event_id,
+                        error: format!("Download audio fallito: {err}"),
+                    });
+                    return;
+                }
+            };
+            match ctx_bg
+                .stt
+                .transcribe(
+                    &base_url,
+                    &creds.access_token,
+                    bytes,
+                    &filename,
+                    mime_type.as_deref(),
+                    Some(&event_id),
+                )
+                .await
+            {
+                Ok(text) => ctx_bg.emit(UiEvent::TranscriptionReady { event_id, text }),
+                Err(err) => ctx_bg.emit(UiEvent::TranscriptionFailed {
+                    event_id,
+                    error: err.to_string(),
+                }),
+            }
+        });
     }
 
     fn show_message_context_popover(

@@ -1,15 +1,26 @@
 import ConfluoCore
 import SwiftUI
 
-/// Categorized bridge directory allowing quick setup via bridge bot chats or in-app marketplace WebViews.
+/// Categorized source directory with guided, transparent account linking.
 public struct BridgesHubView: View {
     @Bindable var store: ConfluoStore
     let onOpenBotRoom: (ChatRoomSummary) -> Void
 
+    @State private var searchQuery: String = ""
     @State private var selectedCategory: BridgeCategory? = nil
-    @State private var webLoginNetwork: BridgeNetwork?
+    @State private var installingSourceName: String? = nil
+    @State private var installingStatusMessage: String = ""
+    @State private var installErrorMessage: String? = nil
 
     private let displayCategories: [BridgeCategory] = [.messaging, .social, .marketplace, .ai]
+
+    private var preferQR: Bool {
+        #if os(macOS)
+        return true
+        #else
+        return false
+        #endif
+    }
 
     public init(store: ConfluoStore, onOpenBotRoom: @escaping (ChatRoomSummary) -> Void) {
         self.store = store
@@ -17,18 +28,57 @@ public struct BridgesHubView: View {
     }
 
     private var groupedStatuses: [(BridgeCategory, [BridgeStatus])] {
-        let statuses = store.bridgeStatuses
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let statuses = store.bridgeStatuses.filter { status in
+            q.isEmpty
+                || status.network.displayName.lowercased().contains(q)
+                || status.network.category.label.lowercased().contains(q)
+        }
         let categories = selectedCategory.map { [$0] } ?? displayCategories
         return categories.compactMap { category in
-            let items = statuses.filter { $0.network.category == category }
+            let items = statuses
+                .filter { $0.network.category == category }
+                .sorted { lhs, rhs in
+                    if lhs.isConnected != rhs.isConnected { return lhs.isConnected }
+                    return lhs.network.displayName < rhs.network.displayName
+                }
             return items.isEmpty ? nil : (category, items)
         }
     }
 
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 18) {
                 headerBanner
+
+                // Search bar
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(ConfluoColors.textSecondary)
+                    TextField("Cerca un'app o un assistente AI...", text: $searchQuery)
+                        .textFieldStyle(.plain)
+                        .foregroundStyle(ConfluoColors.textPrimary)
+                    if !searchQuery.isEmpty {
+                        Button {
+                            searchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(ConfluoColors.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(ConfluoColors.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(ConfluoColors.divider, lineWidth: 1)
+                        )
+                )
+                .padding(.horizontal, 16)
 
                 // Category filter chips
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -67,20 +117,9 @@ public struct BridgesHubView: View {
                             spacing: 12
                         ) {
                             ForEach(statuses) { status in
-                                BridgeCardView(
-                                    status: status,
-                                    onOpenBot: {
-                                        Task {
-                                            if let roomId = await store.openBridgeBotChat(for: status.network),
-                                               let room = store.rooms.first(where: { $0.id == roomId }) {
-                                                onOpenBotRoom(room)
-                                            }
-                                        }
-                                    },
-                                    onOpenWebLogin: status.network.webLoginURL != nil ? {
-                                        webLoginNetwork = status.network
-                                    } : nil
-                                )
+                                SourceCardView(status: status) {
+                                    handleSourceTap(status)
+                                }
                             }
                         }
                         .padding(.horizontal, 16)
@@ -90,19 +129,115 @@ public struct BridgesHubView: View {
             .padding(.vertical, 16)
         }
         .background(ConfluoColors.background)
-        .sheet(item: $webLoginNetwork) { network in
-            if let url = network.webLoginURL {
-                BridgeWebViewSheet(network: network, initialURL: url)
+        .sheet(item: Binding(
+            get: { store.sourceWizardState },
+            set: { if $0 == nil { store.closeSourceWizard() } }
+        )) { wizardState in
+            SourceWizardSheet(store: store, state: wizardState)
+        }
+        .overlay {
+            if let sourceName = installingSourceName {
+                ZStack {
+                    Color.black.opacity(0.45).ignoresSafeArea()
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .controlSize(.regular)
+                        Text("Attivazione \(sourceName)")
+                            .font(.headline)
+                            .foregroundStyle(ConfluoColors.textPrimary)
+                        Text(installingStatusMessage)
+                            .font(.caption)
+                            .foregroundStyle(ConfluoColors.textSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(22)
+                    .frame(maxWidth: 320)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(ConfluoColors.surface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .strokeBorder(ConfluoColors.divider, lineWidth: 1)
+                            )
+                    )
+                }
             }
+        }
+        .alert("Impossibile attivare la sorgente", isPresented: Binding(
+            get: { installErrorMessage != nil },
+            set: { if !$0 { installErrorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { installErrorMessage = nil }
+        } message: {
+            Text(installErrorMessage ?? "")
         }
     }
 
+    private func handleSourceTap(_ status: BridgeStatus) {
+        #if os(macOS)
+        guard installingSourceName == nil else { return }
+        if !status.isConnected,
+           status.roomId == nil,
+           let profile = BackendSetupRunner.dockerProfile(for: status.network),
+           let scriptPath = BackendSetupRunner.locateLocalSetupScript(),
+           BackendSetupRunner.isLocalBackendConfigured(scriptPath: scriptPath) {
+            installingSourceName = status.network.displayName
+            installingStatusMessage = "Preparazione container \(status.network.displayName) in corso…"
+            Task { @MainActor in
+                do {
+                    try await BackendSetupRunner.addProfile(
+                        target: .localDocker(scriptPath: scriptPath),
+                        profile: profile
+                    ) { ev in
+                        if ev.event == "step", let msg = ev.message, !msg.isEmpty {
+                            if let step = ev.step, let total = ev.total {
+                                installingStatusMessage = "(\(step)/\(total)) \(msg)"
+                            } else {
+                                installingStatusMessage = msg
+                            }
+                        }
+                    }
+                    installingSourceName = nil
+                    proceedOpenSource(status)
+                } catch {
+                    installingSourceName = nil
+                    installErrorMessage = error.localizedDescription
+                }
+            }
+            return
+        }
+        #endif
+        proceedOpenSource(status)
+    }
+
+    private func proceedOpenSource(_ status: BridgeStatus) {
+        if status.network.category == .ai {
+            Task {
+                if let roomId = await store.openBridgeBotChat(for: status.network),
+                   let room = store.rooms.first(where: { $0.id == roomId }) {
+                    onOpenBotRoom(room)
+                }
+            }
+            return
+        }
+        store.startSourceWizard(for: status, preferQR: preferQR)
+    }
+
     private var headerBanner: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Hub Bridge")
-                .font(.system(size: 26, weight: .bold, design: .rounded))
-                .foregroundStyle(ConfluoColors.textPrimary)
-            Text("Collega WhatsApp, Telegram, Instagram, marketplace e assistenti AI direttamente dal tuo homeserver Matrix.")
+        let connectedCount = store.bridgeStatuses.filter(\.isConnected).count
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text("Sorgenti")
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .foregroundStyle(ConfluoColors.textPrimary)
+                Text("\(connectedCount) collegate")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(ConfluoColors.success)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule(style: .continuous).fill(ConfluoColors.success.opacity(0.14)))
+            }
+            Text("Collega le tue app di messaggistica, social, marketplace e assistenti AI.")
                 .font(.subheadline)
                 .foregroundStyle(ConfluoColors.textSecondary)
         }
@@ -131,77 +266,73 @@ public struct BridgesHubView: View {
     }
 }
 
-private struct BridgeCardView: View {
+private struct SourceCardView: View {
     let status: BridgeStatus
-    let onOpenBot: () -> Void
-    let onOpenWebLogin: (() -> Void)?
+    let onTap: () -> Void
+
+    private var actionTitle: String {
+        if status.network.category == .ai {
+            return status.isConnected ? "Apri chat" : "Attiva"
+        }
+        return status.isConnected ? "Gestisci" : "Collega"
+    }
+
+    private var actionSymbol: String {
+        if status.network.category == .ai {
+            return status.isConnected ? "bubble.left.and.bubble.right.fill" : "sparkles"
+        }
+        return status.isConnected ? "slider.horizontal.3" : "link"
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                NetworkBadgeView(network: status.network, style: .compactCircle(size: 38))
+        Button(action: onTap) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    NetworkBadgeView(network: status.network, style: .compactCircle(size: 38))
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(status.network.displayName)
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(ConfluoColors.textPrimary)
-                    Text(status.summary)
-                        .font(.caption)
-                        .foregroundStyle(ConfluoColors.textSecondary)
-                        .lineLimit(1)
-                }
-
-                Spacer()
-
-                statusPill
-            }
-
-            HStack(spacing: 8) {
-                Button(action: onOpenBot) {
-                    Label(status.isConnected ? "Apri bot" : "Configura", systemImage: "terminal.fill")
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .foregroundStyle(.white)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(status.isConnected ? ConfluoColors.surfaceElevated : ConfluoColors.primary)
-                        )
-                }
-                .buttonStyle(.plain)
-
-                if let onOpenWebLogin {
-                    Button(action: onOpenWebLogin) {
-                        Label("Web Login", systemImage: "globe")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .foregroundStyle(ConfluoColors.primaryBright)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(ConfluoColors.primaryContainer.opacity(0.85))
-                            )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(status.network.displayName)
+                            .font(.headline.weight(.semibold))
+                            .foregroundStyle(ConfluoColors.textPrimary)
+                        Text(status.summary)
+                            .font(.caption)
+                            .foregroundStyle(ConfluoColors.textSecondary)
+                            .lineLimit(1)
                     }
-                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    statusPill
                 }
+
+                Label(actionTitle, systemImage: actionSymbol)
+                    .font(.caption.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .foregroundStyle(status.isConnected ? ConfluoColors.textPrimary : .white)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(status.isConnected ? ConfluoColors.surfaceElevated : ConfluoColors.primary)
+                    )
             }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(ConfluoColors.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(
+                                status.isConnected ? status.network.badgeColor.opacity(0.35) : ConfluoColors.divider,
+                                lineWidth: 1
+                            )
+                    )
+            )
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(ConfluoColors.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(
-                            status.isConnected ? status.network.badgeColor.opacity(0.35) : ConfluoColors.divider,
-                            lineWidth: 1
-                        )
-                )
-        )
+        .buttonStyle(.plain)
     }
 
     private var statusPill: some View {
-        Text(status.isConnected ? "Connesso" : "Configura")
+        Text(status.isConnected ? "Collegata" : "Disponibile")
             .font(.caption2.weight(.bold))
             .foregroundStyle(status.isConnected ? ConfluoColors.success : ConfluoColors.textSecondary)
             .padding(.horizontal, 8)

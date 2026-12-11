@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -27,17 +28,20 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -46,7 +50,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import it.farnararo.confluo.R
+import it.farnararo.confluo.model.PairingUri
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoError
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
@@ -58,12 +66,58 @@ fun LoginScreen(
     isLoggingIn: Boolean,
     error: String?,
     onLogin: (homeserver: String, username: String, password: String) -> Unit,
+    initialPairingUri: String? = null,
 ) {
     var homeserver by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
+    var showPairDialog by remember { mutableStateOf(false) }
+    var pairingInput by remember { mutableStateOf("") }
+    var pairingFeedback by remember { mutableStateOf<String?>(null) }
+    var pairingDialogError by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+
+    fun launchQrScanner() {
+        pairingDialogError = null
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .enableAutoZoom()
+            .build()
+        val scanner = GmsBarcodeScanning.getClient(context, options)
+        scanner.startScan()
+            .addOnSuccessListener { barcode ->
+                val raw = barcode.rawValue.orEmpty().trim()
+                if (raw.isEmpty()) {
+                    pairingDialogError = "QR vuoto o non leggibile."
+                    return@addOnSuccessListener
+                }
+                PairingUri.parse(raw).onSuccess { payload ->
+                    homeserver = payload.homeserver
+                    username = payload.username
+                    pairingFeedback = "Server collegato dal QR! Inserisci la password per accedere."
+                    pairingDialogError = null
+                    showPairDialog = false
+                }.onFailure { err ->
+                    pairingDialogError = err.message ?: "QR non valido (atteso link confluo://pair)."
+                }
+            }
+            .addOnFailureListener { err ->
+                pairingDialogError = "Scanner QR non disponibile (${err.localizedMessage ?: "usa il link manuale"})."
+            }
+    }
+
+    LaunchedEffect(initialPairingUri) {
+        val raw = initialPairingUri ?: return@LaunchedEffect
+        PairingUri.parse(raw).onSuccess { payload ->
+            homeserver = payload.homeserver
+            username = payload.username
+            pairingFeedback = "Server precompilato dal link di pairing. Inserisci la password per accedere."
+        }.onFailure { err ->
+            pairingFeedback = err.message
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -153,10 +207,10 @@ fun LoginScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                if (error != null) {
+                if (error != null || pairingFeedback != null) {
                     Text(
-                        text = error,
-                        color = ConfluoError,
+                        text = error ?: pairingFeedback.orEmpty(),
+                        color = if (error != null) ConfluoError else ConfluoPrimary,
                         fontSize = 13.sp,
                     )
                 }
@@ -181,12 +235,23 @@ fun LoginScreen(
                     }
                 }
 
+                OutlinedButton(
+                    onClick = {
+                        pairingDialogError = null
+                        showPairDialog = true
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Collega da Desktop (link / QR)", fontSize = 14.sp)
+                }
+
                 TextButton(
                     onClick = { showHelpDialog = true },
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 ) {
                     Text(
-                        text = "Serve aiuto per accedere?",
+                        text = "Non hai ancora un server? Scopri come iniziare",
                         color = ConfluoTextSecondary,
                         fontSize = 13.sp,
                     )
@@ -195,13 +260,86 @@ fun LoginScreen(
         }
     }
 
+    if (showPairDialog) {
+        AlertDialog(
+            onDismissRequest = { showPairDialog = false },
+            containerColor = ConfluoSurface,
+            title = {
+                Text(
+                    text = "Collega da Confluo Desktop",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { launchQrScanner() },
+                        colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.QrCodeScanner,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Scansiona QR con fotocamera", fontWeight = FontWeight.SemiBold)
+                    }
+                    Text(
+                        text = "Oppure incolla il link confluo://pair generato dal client desktop:",
+                        color = ConfluoTextSecondary,
+                        fontSize = 13.sp,
+                    )
+                    OutlinedTextField(
+                        value = pairingInput,
+                        onValueChange = { pairingInput = it },
+                        label = { Text("Link confluo://pair") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (pairingDialogError != null) {
+                        Text(
+                            text = pairingDialogError.orEmpty(),
+                            color = ConfluoError,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        PairingUri.parse(pairingInput).onSuccess { payload ->
+                            homeserver = payload.homeserver
+                            username = payload.username
+                            pairingFeedback = "Server collegato! Inserisci la password per accedere."
+                            pairingDialogError = null
+                            showPairDialog = false
+                        }.onFailure { err ->
+                            pairingDialogError = err.message ?: "Link di pairing non valido"
+                        }
+                    },
+                ) {
+                    Text("Applica", color = ConfluoPrimary, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPairDialog = false }) {
+                    Text("Annulla", color = ConfluoTextSecondary)
+                }
+            },
+        )
+    }
+
     if (showHelpDialog) {
         AlertDialog(
             onDismissRequest = { showHelpDialog = false },
             containerColor = ConfluoSurface,
             title = {
                 Text(
-                    text = "Come accedere a Confluo",
+                    text = "Come iniziare con Confluo",
                     color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold,
                 )
@@ -209,12 +347,17 @@ fun LoginScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "• Server: inserisci il dominio o l'indirizzo del tuo server (es. chat.tuodominio.it).",
+                        text = "1. Configura il server dal tuo PC o NAS usando Confluo Desktop (Linux, macOS o Windows).",
                         color = ConfluoTextSecondary,
                         fontSize = 13.sp,
                     )
                     Text(
-                        text = "• Username e Password: usa le credenziali create sul tuo server. Dopo l'accesso potrai collegare WhatsApp, Telegram, social e assistenti AI direttamente dall'app.",
+                        text = "2. Scegli l'accesso remoto: Confluo Relay (30 giorni gratis, poi €2,99/mese o €29/anno, nessuna VPN sul telefono), Tailscale gratuito o dominio proprio.",
+                        color = ConfluoTextSecondary,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        text = "3. Da Confluo Desktop apri Impostazioni → Collega telefono e scansiona/incolla il link confluo://pair qui.",
                         color = ConfluoTextSecondary,
                         fontSize = 13.sp,
                     )

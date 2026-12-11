@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.ScheduleSend
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -169,12 +171,21 @@ fun ChatScreen(
     onRedactMessage: (String?) -> Unit,
     onToggleReaction: (eventId: String?, emoji: String) -> Unit,
     onTypingChanged: (Boolean) -> Unit,
+    isIncognito: Boolean = false,
+    isGlobalIncognito: Boolean = false,
+    onToggleIncognito: () -> Unit = {},
+    onMarkAsRead: () -> Unit = {},
     onSelectOutgoingRoom: (String) -> Unit = {},
     onToggleNetworkFilter: (BridgeNetwork?) -> Unit = {},
     onUpdateMergedGroup: (groupId: String, customName: String, defaultRoomId: String?, roomIds: List<String>) -> Unit = { _, _, _, _ -> },
     onUnmergeGroup: (String) -> Unit = {},
     onLoadMedia: suspend (MediaSource) -> ByteArray?,
     onLoadAvatar: suspend (String) -> ByteArray? = { null },
+    transcriptions: Map<String, String> = emptyMap(),
+    transcribingEventIds: Set<String> = emptySet(),
+    transcriptionErrors: Map<String, String> = emptyMap(),
+    autoTranscribeAudio: Boolean = false,
+    onTranscribeAudio: (eventId: String, source: MediaSource, filename: String?, mimeType: String?) -> Unit = { _, _, _, _ -> },
 ) {
     var showHeaderMenu by remember { mutableStateOf(false) }
     var showManageMergeDialog by remember { mutableStateOf(false) }
@@ -391,6 +402,15 @@ fun ChatScreen(
                                         modifier = Modifier.size(14.dp),
                                     )
                                 }
+                                if (isIncognito) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.VisibilityOff,
+                                        contentDescription = "Modalità Incognito attiva",
+                                        tint = ConfluoPrimary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
                             }
                             if (room != null) {
                                 Spacer(modifier = Modifier.height(2.dp))
@@ -436,19 +456,44 @@ fun ChatScreen(
                     }
                 },
                 actions = {
-                    if (room?.isMerged == true && room.mergedGroupId != null) {
-                        Box {
-                            IconButton(onClick = { showHeaderMenu = true }) {
-                                Icon(
-                                    imageVector = Icons.Default.MoreVert,
-                                    contentDescription = "Opzioni chat unita",
-                                    tint = ConfluoTextPrimary,
+                    Box {
+                        IconButton(onClick = { showHeaderMenu = true }) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Opzioni chat",
+                                tint = ConfluoTextPrimary,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showHeaderMenu,
+                            onDismissRequest = { showHeaderMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        when {
+                                            isGlobalIncognito -> "Incognito attivo (globale)"
+                                            isIncognito -> "Disattiva Incognito"
+                                            else -> "Attiva Incognito"
+                                        },
+                                    )
+                                },
+                                enabled = !isGlobalIncognito,
+                                onClick = {
+                                    showHeaderMenu = false
+                                    onToggleIncognito()
+                                },
+                            )
+                            if (isIncognito) {
+                                DropdownMenuItem(
+                                    text = { Text("Segna come letta") },
+                                    onClick = {
+                                        showHeaderMenu = false
+                                        onMarkAsRead()
+                                    },
                                 )
                             }
-                            DropdownMenu(
-                                expanded = showHeaderMenu,
-                                onDismissRequest = { showHeaderMenu = false },
-                            ) {
+                            if (room?.isMerged == true && room.mergedGroupId != null) {
                                 DropdownMenuItem(
                                     text = { Text("Gestisci chat unita") },
                                     onClick = {
@@ -748,14 +793,57 @@ fun ChatScreen(
             }
         },
     ) { padding ->
-        LazyColumn(
-            state = listState,
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
+            if (isIncognito) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ConfluoPrimary.copy(alpha = 0.12f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VisibilityOff,
+                        contentDescription = null,
+                        tint = ConfluoPrimary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Incognito attivo: nessuna conferma di lettura né stato di scrittura",
+                        color = ConfluoTextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (room != null && (room.unreadCount > 0 || room.isMarkedUnread)) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Segna letta",
+                            color = ConfluoPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clickable { onMarkAsRead() }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                HorizontalDivider(color = ConfluoDivider)
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
             item(key = "load_more") {
                 Box(
                     modifier = Modifier.fillMaxWidth(),
@@ -799,7 +887,19 @@ fun ChatScreen(
                     onReact = { emoji -> onToggleReaction(msg.eventId, emoji) },
                     onLoadMedia = onLoadMedia,
                     onLoadAvatar = onLoadAvatar,
+                    transcription = msg.eventId?.let { transcriptions[it] },
+                    isTranscribing = msg.eventId != null && msg.eventId in transcribingEventIds,
+                    transcriptionError = msg.eventId?.let { transcriptionErrors[it] },
+                    autoTranscribeAudio = autoTranscribeAudio,
+                    onTranscribeAudio = {
+                        val eid = msg.eventId
+                        val src = msg.mediaSource
+                        if (eid != null && src != null) {
+                            onTranscribeAudio(eid, src, msg.filename, msg.mimeType)
+                        }
+                    },
                 )
+            }
             }
         }
     }
@@ -892,6 +992,11 @@ private fun MessageBubble(
     onReact: (String) -> Unit,
     onLoadMedia: suspend (MediaSource) -> ByteArray?,
     onLoadAvatar: suspend (String) -> ByteArray?,
+    transcription: String? = null,
+    isTranscribing: Boolean = false,
+    transcriptionError: String? = null,
+    autoTranscribeAudio: Boolean = false,
+    onTranscribeAudio: () -> Unit = {},
 ) {
     if (message.kind == MessageKind.NOTICE) {
         Box(
@@ -1040,10 +1145,18 @@ private fun MessageBubble(
                         }
                         MessageKind.AUDIO -> {
                             MatrixAudioAttachment(
+                                eventId = message.eventId,
                                 label = message.filename ?: "Messaggio vocale",
                                 source = message.mediaSource,
                                 contentColor = bubbleContentColor,
+                                secondaryColor = bubbleSecondaryColor,
+                                isOwn = message.isOwn,
                                 onLoadMedia = onLoadMedia,
+                                transcription = transcription,
+                                isTranscribing = isTranscribing,
+                                transcriptionError = transcriptionError,
+                                autoTranscribeAudio = autoTranscribeAudio,
+                                onTranscribe = onTranscribeAudio,
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             MessageMetaRow(
@@ -1361,10 +1474,18 @@ private class AudioPlayback {
 
 @Composable
 private fun MatrixAudioAttachment(
+    eventId: String?,
     label: String,
     source: MediaSource?,
     contentColor: Color,
+    secondaryColor: Color,
+    isOwn: Boolean,
     onLoadMedia: suspend (MediaSource) -> ByteArray?,
+    transcription: String?,
+    isTranscribing: Boolean,
+    transcriptionError: String?,
+    autoTranscribeAudio: Boolean,
+    onTranscribe: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1372,6 +1493,12 @@ private fun MatrixAudioAttachment(
     var isPreparing by remember { mutableStateOf(false) }
     var hasError by remember { mutableStateOf(false) }
     val playback = remember { AudioPlayback() }
+
+    LaunchedEffect(eventId, autoTranscribeAudio) {
+        if (autoTranscribeAudio && eventId != null && source != null && transcription == null && !isTranscribing && transcriptionError == null) {
+            onTranscribe()
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose { playback.release() }
@@ -1424,34 +1551,85 @@ private fun MatrixAudioAttachment(
         }
     }
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(
-            onClick = {
-                if (isPlaying || isPreparing) {
-                    stopPlayback()
-                } else if (source != null) {
-                    startPlayback(source)
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = {
+                    if (isPlaying || isPreparing) {
+                        stopPlayback()
+                    } else if (source != null) {
+                        startPlayback(source)
+                    }
+                },
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Pausa" else "Riproduci",
+                    tint = contentColor,
+                )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(Icons.Default.Mic, contentDescription = null, tint = contentColor.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = if (hasError) "Impossibile riprodurre l'audio" else label,
+                color = contentColor,
+                fontSize = MESSAGE_TEXT_SIZE,
+                lineHeight = MESSAGE_TEXT_LINE_HEIGHT,
+                letterSpacing = 0.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (eventId != null && source != null && transcription == null) {
+                Spacer(modifier = Modifier.width(6.dp))
+                if (isTranscribing) {
+                    CircularProgressIndicator(
+                        color = contentColor,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Text(
+                        text = if (transcriptionError != null) "Riprova" else "Trascrivi",
+                        color = contentColor.copy(alpha = 0.9f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (isOwn) Color.Black.copy(alpha = 0.18f) else ConfluoDivider.copy(alpha = 0.55f),
+                            )
+                            .clickable { onTranscribe() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
                 }
-            },
-        ) {
-            Icon(
-                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = if (isPlaying) "Pausa" else "Riproduci",
-                tint = contentColor,
+            }
+        }
+        if (transcription != null) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = transcription,
+                color = contentColor,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (isOwn) Color.Black.copy(alpha = 0.16f) else ConfluoDivider.copy(alpha = 0.45f),
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        } else if (transcriptionError != null) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = transcriptionError,
+                color = secondaryColor,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
             )
         }
-        Spacer(modifier = Modifier.width(6.dp))
-        Icon(Icons.Default.Mic, contentDescription = null, tint = contentColor.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(
-            text = if (hasError) "Impossibile riprodurre l'audio" else label,
-            color = contentColor,
-            fontSize = MESSAGE_TEXT_SIZE,
-            lineHeight = MESSAGE_TEXT_LINE_HEIGHT,
-            letterSpacing = 0.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

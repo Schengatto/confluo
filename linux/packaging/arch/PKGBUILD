@@ -1,0 +1,36 @@
+# Maintainer: Confluo <release@getconfluo.it>
+pkgname=confluo-bin
+pkgver=1.0.4
+pkgrel=1
+pkgdesc="Unified self-hosted Matrix inbox for Linux (GTK4/Libadwaita)"
+arch=('x86_64')
+url="https://getconfluo.it"
+license=('MIT')
+depends=('gtk4' 'libadwaita' 'webkitgtk-6.0')
+optdepends=('org.freedesktop.secrets: store credentials in the system keyring')
+provides=('confluo')
+conflicts=('confluo' 'confluo-git')
+options=('!debug' '!strip')
+source=(
+  "confluo-${pkgver}-linux-x86_64.tar.gz::https://github.com/getconfluo/confluo/releases/download/v${pkgver}/confluo-linux-x86_64.tar.gz"
+  "LICENSE-${pkgver}::https://raw.githubusercontent.com/getconfluo/confluo/v${pkgver}/LICENSE"
+)
+sha256sums=(
+  'e65f563ac3ee564810109c3046e4b776a1e043ef91c2ac598fa8169d20f1c1ed'
+  'ddd9cbe2c68180fc0cc8b36c43ea9bc2ca9fd44a969f3cd2b3968c0a59cdf977'
+)
+
+package() {
+  cd "${srcdir}/confluo-linux-x86_64"
+  install -Dm755 confluo "${pkgdir}/usr/bin/confluo"
+  install -Dm644 it.farnararo.confluo.desktop \
+    "${pkgdir}/usr/share/applications/it.farnararo.confluo.desktop"
+  install -Dm644 confluo_logo.png \
+    "${pkgdir}/usr/share/icons/hicolor/512x512/apps/it.farnararo.confluo.png"
+  if [[ -f it.farnararo.confluo.metainfo.xml ]]; then
+    install -Dm644 it.farnararo.confluo.metainfo.xml \
+      "${pkgdir}/usr/share/metainfo/it.farnararo.confluo.metainfo.xml"
+  fi
+  install -Dm644 "${srcdir}/LICENSE-${pkgver}" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

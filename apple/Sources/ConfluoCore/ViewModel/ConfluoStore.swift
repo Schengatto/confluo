@@ -46,13 +46,58 @@ public final class ConfluoStore {
         }
     }
 
+    public var autoTranscribeAudio: Bool {
+        didSet {
+            UserDefaults.standard.set(autoTranscribeAudio, forKey: Self.autoTranscribeKey)
+        }
+    }
+
+    public var sttBaseURL: String {
+        didSet {
+            UserDefaults.standard.set(sttBaseURL, forKey: Self.sttBaseURLKey)
+        }
+    }
+
+    public var incognitoGlobal: Bool {
+        didSet {
+            UserDefaults.standard.set(incognitoGlobal, forKey: Self.incognitoGlobalKey)
+        }
+    }
+
+    public var incognitoRoomIds: Set<String> {
+        didSet {
+            UserDefaults.standard.set(Array(incognitoRoomIds).sorted(), forKey: Self.incognitoRoomsKey)
+        }
+    }
+
+    // MARK: - Voice Transcriptions (STT)
+
+    public var transcriptionsByEventId: [String: String] = [:]
+    public var transcribingEventIds: Set<String> = []
+    public var transcriptionErrorsByEventId: [String: String] = [:]
+
+    // MARK: - Guided Source Connection Wizard
+
+    public var sourceWizardState: SourceWizardState?
+    private var wizardPendingAfterMgmt: String?
+    private var wizardPendingAfterCancel: String?
+    private var wizardRetriedMgmt: Bool = false
+    private var wizardRetriedCancel: Bool = false
+    private var wizardIgnoredMsgIds: Set<String> = []
+
     /// Optional callback invoked when a new incoming message arrives during live sync.
     public var onNewIncomingMessage: (@MainActor (ChatRoomSummary, ChatMessage) -> Void)?
+
+    /// Optional callback invoked immediately when a room is opened or marked as read so the
+    /// host app can dismiss delivered system notifications for that room without waiting for sync.
+    public var onRoomRead: (@MainActor (String) -> Void)?
 
     // MARK: - Internal State
 
     private let client: any MatrixSessionProtocol
     private let credentialStore: any CredentialStoreProtocol
+    private let sttClient = SttClient()
+    private let optimisticReadTracker = OptimisticReadTracker()
     private var syncTask: Task<Void, Never>?
     private var nextBatchToken: String?
     private var directRoomIds: Set<String> = []
@@ -61,8 +106,14 @@ public final class ConfluoStore {
     private var roomAliases: [String: String] = [:]
     private var memberNamesByRoom: [String: [String: String]] = [:]
     private var reactionEventIndex: [String: [String: [String: String]]] = [:] // roomId -> targetEventId -> (sender+emoji -> eventId)
+    private var ownBridgeGhostIds: Set<String> = []
+    private var confirmedOwnCustomGhosts: Set<String> = []
 
     private static let notificationsKey = "confluo.notifications.enabled"
+    private static let autoTranscribeKey = "confluo.stt.autoTranscribe"
+    private static let sttBaseURLKey = "confluo.stt.baseURL"
+    private static let incognitoGlobalKey = "confluo.incognito.global"
+    private static let incognitoRoomsKey = "confluo.incognito.rooms"
 
     public init(
         client: any MatrixSessionProtocol = MatrixHTTPClient(),
@@ -74,6 +125,40 @@ public final class ConfluoStore {
             self.notificationsEnabled = true
         } else {
             self.notificationsEnabled = UserDefaults.standard.bool(forKey: Self.notificationsKey)
+        }
+        self.autoTranscribeAudio = UserDefaults.standard.bool(forKey: Self.autoTranscribeKey)
+        self.sttBaseURL = UserDefaults.standard.string(forKey: Self.sttBaseURLKey) ?? ""
+        self.incognitoGlobal = UserDefaults.standard.bool(forKey: Self.incognitoGlobalKey)
+        self.incognitoRoomIds = Set(UserDefaults.standard.stringArray(forKey: Self.incognitoRoomsKey) ?? [])
+    }
+
+    public func isRoomIncognito(_ roomId: String) -> Bool {
+        incognitoGlobal || incognitoRoomIds.contains(roomId)
+    }
+
+    public func toggleRoomIncognito(roomId: String) {
+        if incognitoRoomIds.contains(roomId) {
+            incognitoRoomIds.remove(roomId)
+        } else {
+            incognitoRoomIds.insert(roomId)
+        }
+    }
+
+    public func markRoomExplicitlyRead(roomId: String) {
+        if let idx = rooms.firstIndex(where: { $0.id == roomId }) {
+            optimisticReadTracker.markRead(
+                roomId: roomId,
+                lastTimestampMs: rooms[idx].lastTimestampMs,
+                unreadCount: rooms[idx].unreadCount
+            )
+            rooms[idx].unreadCount = 0
+            rooms[idx].isMarkedUnread = false
+        }
+        onRoomRead?(roomId)
+        if let latestEventId = messagesByRoom[roomId]?.last?.eventId {
+            Task {
+                try? await client.markRead(roomId: roomId, eventId: latestEventId)
+            }
         }
     }
 
@@ -87,6 +172,56 @@ public final class ConfluoStore {
     public var activeMessages: [ChatMessage] {
         guard let activeRoomId else { return [] }
         return messagesByRoom[activeRoomId] ?? []
+    }
+
+    // MARK: - Voice Transcription (STT)
+
+    public func transcribeAudio(for message: ChatMessage) async {
+        guard message.kind == .audio,
+              let eventId = message.eventId, !eventId.isEmpty,
+              let mxcUrl = message.mediaMxcUrl, !mxcUrl.isEmpty else {
+            return
+        }
+        guard transcriptionsByEventId[eventId] == nil,
+              !transcribingEventIds.contains(eventId) else {
+            return
+        }
+        guard let creds = credentials else {
+            transcriptionErrorsByEventId[eventId] = "Sessione non attiva"
+            return
+        }
+
+        transcribingEventIds.insert(eventId)
+        transcriptionErrorsByEventId.removeValue(forKey: eventId)
+        defer { transcribingEventIds.remove(eventId) }
+
+        let baseURL = SttClient.resolveBaseURL(
+            homeserverURL: creds.homeserverURL,
+            overrideURL: sttBaseURL
+        )
+        if let cached = await sttClient.getCached(
+            baseURL: baseURL,
+            accessToken: creds.accessToken,
+            eventId: eventId
+        ) {
+            transcriptionsByEventId[eventId] = cached
+            return
+        }
+
+        do {
+            let audioData = try await client.downloadMedia(mxcUrl: mxcUrl)
+            let text = try await sttClient.transcribe(
+                baseURL: baseURL,
+                accessToken: creds.accessToken,
+                audioData: audioData,
+                filename: message.filename ?? message.body,
+                mimeType: message.mimeType,
+                eventId: eventId
+            )
+            transcriptionsByEventId[eventId] = text
+        } catch {
+            transcriptionErrorsByEventId[eventId] = error.localizedDescription
+        }
     }
 
     public var activeTypingUsers: [String] {
@@ -159,15 +294,21 @@ public final class ConfluoStore {
                     room.isBridgeBotRoom && room.network == network
                 }
                 let hasBridgedChats = rooms.contains { $0.isConversation && $0.network == network }
-                let isConnected = hasBridgedChats || botRoom != nil
+                let botMsgLower = botRoom?.lastMessage.lowercased() ?? ""
+                let hasConfirmedLogin = botMsgLower.contains("successfully logged in") || botMsgLower.contains("logged in as")
+                let isConnected = network.category == .ai
+                    ? (botRoom != nil || hasBridgedChats)
+                    : (hasBridgedChats || hasConfirmedLogin)
                 let summary: String
-                if hasBridgedChats {
+                if network.category == .ai {
+                    summary = isConnected ? "Assistente attivo e pronto alla chat" : "Attiva l'assistente AI nella tua Inbox"
+                } else if hasBridgedChats {
                     let count = rooms.filter { $0.isConversation && $0.network == network }.count
                     summary = count == 1 ? "1 chat attiva" : "\(count) chat attive"
-                } else if botRoom != nil {
-                    summary = "Bot pronto — invia `login` per collegare"
+                } else if hasConfirmedLogin {
+                    summary = "Collegato • sincronizzazione chat..."
                 } else {
-                    summary = "Non configurato"
+                    summary = "Tocca per collegare il tuo account"
                 }
                 return BridgeStatus(
                     network: network,
@@ -226,6 +367,12 @@ public final class ConfluoStore {
         roomAliases = [:]
         memberNamesByRoom = [:]
         reactionEventIndex = [:]
+        ownBridgeGhostIds = []
+        confirmedOwnCustomGhosts = []
+        optimisticReadTracker.clearAll()
+        transcriptionsByEventId = [:]
+        transcribingEventIds = []
+        transcriptionErrorsByEventId = [:]
         directRoomIds = []
         nextBatchToken = nil
         replyingTo = nil
@@ -295,6 +442,7 @@ public final class ConfluoStore {
 
         let ownUserId = credentials?.userId ?? ""
 
+        var pendingNotifications: [(String, ChatMessage)] = []
         for update in batch.joinedRooms {
             if let topic = update.topic {
                 roomTopics[update.roomId] = topic
@@ -417,13 +565,24 @@ public final class ConfluoStore {
                 ?? existing?.avatarUrl
                 ?? otherMembers.first.flatMap { update.memberAvatarUrls[$0] }
 
+            let rawUnread = update.unreadCount ?? existing?.unreadCount ?? 0
+            let rawMarkedUnread = existing?.isMarkedUnread ?? false
+            // Only query the tracker when /sync actually reports an unread count or local flag;
+            // ephemeral-only updates with unreadCount == nil must not evict suppression prematurely.
+            let suppressUnread = (update.unreadCount != nil || rawMarkedUnread) &&
+                optimisticReadTracker.shouldSuppressUnread(
+                    roomId: update.roomId,
+                    rawUnreadCount: rawUnread,
+                    rawIsMarkedUnread: rawMarkedUnread,
+                    lastTimestampMs: lastTs
+                )
             let summary = ChatRoomSummary(
                 id: update.roomId,
                 displayName: computedName,
                 lastMessage: lastBody,
                 lastTimestampMs: lastTs,
-                unreadCount: update.unreadCount ?? existing?.unreadCount ?? 0,
-                isMarkedUnread: existing?.isMarkedUnread ?? false,
+                unreadCount: suppressUnread ? 0 : rawUnread,
+                isMarkedUnread: suppressUnread ? false : rawMarkedUnread,
                 isEncrypted: update.isEncrypted || (existing?.isEncrypted ?? false),
                 isDirect: isDirect,
                 isPinned: update.isPinned ?? existing?.isPinned ?? false,
@@ -444,8 +603,105 @@ public final class ConfluoStore {
 
             if notificationsEnabled, summary.isConversation, summary.id != activeRoomId {
                 for incoming in newIncoming {
+                    pendingNotifications.append((summary.id, incoming))
+                }
+            }
+        }
+
+        refreshOwnBridgeGhosts()
+
+        for idx in rooms.indices {
+            if rooms[idx].unreadCount > 0,
+               messagesByRoom[rooms[idx].id]?.last?.isOwn == true {
+                rooms[idx].unreadCount = 0
+            }
+        }
+
+        if !pendingNotifications.isEmpty {
+            let domain = credentials?.homeserverDomain ?? ""
+            for (roomId, incoming) in pendingNotifications {
+                let isOwnGhost = ownBridgeGhostIds.contains(incoming.senderId) ||
+                    BridgeNetworkDetector.isOwnCustomBridgeGhost(
+                        incoming.senderId,
+                        displayName: incoming.senderName,
+                        homeserverDomain: domain
+                    )
+                if !isOwnGhost, let summary = rooms.first(where: { $0.id == roomId }) {
                     onNewIncomingMessage?(summary, incoming)
                 }
+            }
+        }
+
+        processSourceWizardSync()
+    }
+
+    private func refreshOwnBridgeGhosts() {
+        guard let credentials else { return }
+        let domain = credentials.homeserverDomain
+        guard !domain.isEmpty else { return }
+        let ownUserId = credentials.userId
+
+        for msgs in messagesByRoom.values {
+            for msg in msgs where BridgeNetworkDetector.isOwnCustomBridgeGhost(
+                msg.senderId,
+                displayName: msg.senderName,
+                homeserverDomain: domain
+            ) {
+                confirmedOwnCustomGhosts.insert(msg.senderId)
+            }
+        }
+
+        var dmGhostsByNetwork: [BridgeNetwork: [Set<String>]] = [:]
+        for room in rooms {
+            let maxJoined = room.isDirect ? 5 : 4
+            let maxNonBot = room.isDirect ? 3 : 2
+            guard (2...maxJoined).contains(room.joinedMembersCount) else { continue }
+            var candidates = Set(room.memberUserIds)
+            if let msgs = messagesByRoom[room.id] {
+                for msg in msgs {
+                    candidates.insert(msg.senderId)
+                }
+            }
+            let nonBot = candidates.filter { uid in
+                let withoutAt = uid.hasPrefix("@") ? String(uid.dropFirst()) : uid
+                let localpart = withoutAt.split(separator: ":", maxSplits: 1).first.map(String.init)?.lowercased() ?? ""
+                return uid != ownUserId &&
+                    !BridgeNetworkDetector.isBridgeBotUserId(uid, homeserverDomain: domain) &&
+                    localpart != "subito_subito"
+            }
+            guard (1...maxNonBot).contains(nonBot.count) else { continue }
+            var ghostsByNet: [BridgeNetwork: Set<String>] = [:]
+            for uid in nonBot {
+                if let net = BridgeNetworkDetector.detectBridgeGhostNetwork(uid, homeserverDomain: domain) {
+                    ghostsByNet[net, default: []].insert(uid)
+                }
+            }
+            for (net, ghosts) in ghostsByNet {
+                dmGhostsByNetwork[net, default: []].append(ghosts)
+            }
+        }
+
+        var detected = BridgeNetworkDetector.findOwnBridgeGhostIds(dmGhostsByNetwork)
+        detected.formUnion(confirmedOwnCustomGhosts)
+        ownBridgeGhostIds = detected
+
+        for (roomId, var msgs) in messagesByRoom {
+            var changed = false
+            for idx in msgs.indices {
+                if !msgs[idx].isOwn && (
+                    ownBridgeGhostIds.contains(msgs[idx].senderId) ||
+                    BridgeNetworkDetector.isOwnCustomBridgeGhost(
+                        msgs[idx].senderId,
+                        displayName: msgs[idx].senderName,
+                        homeserverDomain: domain
+                    )
+                ) {
+                    msgs[idx].isOwn = true
+                    changed = true
+                }
+            }
+            if changed {
+                messagesByRoom[roomId] = msgs
             }
         }
     }
@@ -458,14 +714,22 @@ public final class ConfluoStore {
         editingMessage = nil
         guard let roomId else { return }
 
-        if let idx = rooms.firstIndex(where: { $0.id == roomId }) {
-            rooms[idx].unreadCount = 0
-            rooms[idx].isMarkedUnread = false
-        }
+        if !isRoomIncognito(roomId) {
+            if let idx = rooms.firstIndex(where: { $0.id == roomId }) {
+                optimisticReadTracker.markRead(
+                    roomId: roomId,
+                    lastTimestampMs: rooms[idx].lastTimestampMs,
+                    unreadCount: rooms[idx].unreadCount
+                )
+                rooms[idx].unreadCount = 0
+                rooms[idx].isMarkedUnread = false
+            }
+            onRoomRead?(roomId)
 
-        if let latestEventId = messagesByRoom[roomId]?.last?.eventId {
-            Task {
-                try? await client.markRead(roomId: roomId, eventId: latestEventId)
+            if let latestEventId = messagesByRoom[roomId]?.last?.eventId {
+                Task {
+                    try? await client.markRead(roomId: roomId, eventId: latestEventId)
+                }
             }
         }
 
@@ -492,6 +756,7 @@ public final class ConfluoStore {
             existing.append(contentsOf: additions)
             existing.sort { $0.timestampMs < $1.timestampMs }
             messagesByRoom[roomId] = existing
+            refreshOwnBridgeGhosts()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -707,6 +972,7 @@ public final class ConfluoStore {
     }
 
     public func sendTyping(isTyping: Bool, in roomId: String) {
+        guard !isRoomIncognito(roomId) else { return }
         Task {
             try? await client.sendTyping(roomId: roomId, isTyping: isTyping, timeoutMs: 12_000)
         }
@@ -749,10 +1015,253 @@ public final class ConfluoStore {
     public func toggleMarkUnread(roomId: String) {
         guard let idx = rooms.firstIndex(where: { $0.id == roomId }) else { return }
         if rooms[idx].hasUnread {
+            optimisticReadTracker.markRead(
+                roomId: roomId,
+                lastTimestampMs: rooms[idx].lastTimestampMs,
+                unreadCount: rooms[idx].unreadCount
+            )
             rooms[idx].unreadCount = 0
             rooms[idx].isMarkedUnread = false
+            onRoomRead?(roomId)
+            if let latestEventId = messagesByRoom[roomId]?.last?.eventId {
+                Task {
+                    try? await client.markRead(roomId: roomId, eventId: latestEventId)
+                }
+            }
         } else {
+            optimisticReadTracker.clear(roomId: roomId)
             rooms[idx].isMarkedUnread = true
+        }
+    }
+
+    // MARK: - Guided Source Connection Wizard
+
+    public func startSourceWizard(for status: BridgeStatus, preferQR: Bool) {
+        closeSourceWizard()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if status.isConnected {
+            sourceWizardState = SourceWizardState(
+                network: status.network,
+                roomId: status.roomId,
+                step: .manageConnected,
+                startedMs: nowMs
+            )
+            return
+        }
+        let immediate = SourceWizardParser.immediateStartCommand(for: status.network, preferQR: preferQR)
+        sourceWizardState = SourceWizardState(
+            network: status.network,
+            roomId: status.roomId,
+            step: immediate != nil ? .connecting : .choosingMethod,
+            startedMs: nowMs
+        )
+        if let immediate {
+            Task { await sendSourceWizardCommand(immediate) }
+        }
+    }
+
+    public func switchSourceWizardToLink(preferQR: Bool) {
+        guard var current = sourceWizardState else { return }
+        if let immediate = SourceWizardParser.immediateStartCommand(for: current.network, preferQR: preferQR) {
+            current.step = .connecting
+            sourceWizardState = current
+            Task { await sendSourceWizardCommand(immediate) }
+        } else {
+            current.step = .choosingMethod
+            sourceWizardState = current
+        }
+    }
+
+    public func retrySourceWizard(preferQR: Bool) {
+        guard let current = sourceWizardState else { return }
+        if let cmd = current.lastCommand ?? SourceWizardParser.immediateStartCommand(for: current.network, preferQR: preferQR) {
+            Task { await sendSourceWizardCommand(cmd) }
+        } else {
+            sourceWizardState?.step = .choosingMethod
+        }
+    }
+
+    public func closeSourceWizard() {
+        sourceWizardState = nil
+        wizardPendingAfterMgmt = nil
+        wizardPendingAfterCancel = nil
+        wizardRetriedMgmt = false
+        wizardRetriedCancel = false
+        wizardIgnoredMsgIds.removeAll()
+    }
+
+    public func sendSourceBackgroundSync() async {
+        guard let roomId = sourceWizardState?.roomId else { return }
+        _ = try? await client.sendText(
+            roomId: roomId,
+            body: "sync",
+            replyToEventId: nil,
+            replyToSender: nil,
+            replyToBody: nil
+        )
+    }
+
+    public func sendSourceWizardCommand(_ rawCommand: String) async {
+        let trimmed = rawCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var current = sourceWizardState else { return }
+
+        current.startedMs = Int64(Date().timeIntervalSince1970 * 1000)
+        current.lastCommand = trimmed
+        if trimmed.lowercased().hasPrefix("login") {
+            wizardRetriedCancel = false
+            wizardRetriedMgmt = false
+        }
+        current.step = current.roomId == nil ? .connecting : .waitingReply
+        sourceWizardState = current
+
+        let roomId: String
+        if let existing = current.roomId {
+            roomId = existing
+        } else {
+            guard let domain = credentials?.homeserverDomain,
+                  let botLocalpart = current.network.primaryBotLocalpart else {
+                sourceWizardState?.step = .error("Impossibile avviare il collegamento con \(current.network.displayName).")
+                return
+            }
+            let botUserId = "@\(botLocalpart):\(domain)"
+            do {
+                let created = try await client.createDirectRoom(with: botUserId)
+                let summary = ChatRoomSummary(
+                    id: created,
+                    displayName: current.network.displayName,
+                    lastMessage: "",
+                    lastTimestampMs: Int64(Date().timeIntervalSince1970 * 1000),
+                    unreadCount: 0,
+                    isEncrypted: false,
+                    isDirect: true,
+                    isPinned: false,
+                    isLowPriority: false,
+                    network: current.network,
+                    isBridgeBotRoom: true,
+                    memberUserIds: [botUserId]
+                )
+                if !rooms.contains(where: { $0.id == created }) {
+                    rooms.append(summary)
+                }
+                sourceWizardState?.roomId = created
+                sourceWizardState?.step = .waitingReply
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                roomId = created
+            } catch {
+                sourceWizardState?.step = .error("Impossibile avviare il collegamento con \(current.network.displayName). Controlla la connessione e riprova.")
+                return
+            }
+        }
+
+        do {
+            _ = try await client.sendText(
+                roomId: roomId,
+                body: trimmed,
+                replyToEventId: nil,
+                replyToSender: nil,
+                replyToBody: nil
+            )
+        } catch {
+            sourceWizardState?.step = .error("Errore durante il collegamento con \(current.network.displayName). Riprova.")
+        }
+    }
+
+    private func processSourceWizardSync() {
+        guard let current = sourceWizardState, let roomId = current.roomId else { return }
+        guard let msgs = messagesByRoom[roomId] else { return }
+        guard let latest = msgs.reversed().first(where: { msg in
+            !msg.isOwn && !wizardIgnoredMsgIds.contains(msg.id) && msg.timestampMs >= current.startedMs - 10_000
+        }) else {
+            return
+        }
+
+        let action = SourceWizardParser.classifyBotMessage(
+            network: current.network,
+            message: latest,
+            lastCommand: current.lastCommand,
+            awaitingManagementRoom: wizardPendingAfterMgmt != nil,
+            awaitingCancel: wizardPendingAfterCancel != nil
+        )
+
+        switch action {
+        case .ignore:
+            break
+        case .managementRoomReady:
+            wizardIgnoredMsgIds.insert(latest.id)
+            if let retry = wizardPendingAfterMgmt {
+                wizardPendingAfterMgmt = nil
+                Task { await sendSourceWizardCommand(retry) }
+            }
+        case .needsManagementRoom:
+            wizardIgnoredMsgIds.insert(latest.id)
+            if !wizardRetriedMgmt,
+               let prefix = SourceWizardParser.bridgeCommandPrefix(for: current.network),
+               let pending = current.lastCommand {
+                wizardRetriedMgmt = true
+                wizardPendingAfterMgmt = pending
+                Task {
+                    _ = try? await client.sendText(
+                        roomId: roomId,
+                        body: "\(prefix) set-management-room",
+                        replyToEventId: nil,
+                        replyToSender: nil,
+                        replyToBody: nil
+                    )
+                }
+            }
+        case .cancelConfirmed:
+            wizardIgnoredMsgIds.insert(latest.id)
+            if let retry = wizardPendingAfterCancel {
+                wizardPendingAfterCancel = nil
+                Task { await sendSourceWizardCommand(retry) }
+            }
+        case .ongoingLogin(let cancelCmd):
+            wizardIgnoredMsgIds.insert(latest.id)
+            if !wizardRetriedCancel, let pending = current.lastCommand {
+                wizardRetriedCancel = true
+                wizardPendingAfterCancel = pending
+                sourceWizardState?.step = .waitingReply
+                Task {
+                    _ = try? await client.sendText(
+                        roomId: roomId,
+                        body: cancelCmd,
+                        replyToEventId: nil,
+                        replyToSender: nil,
+                        replyToBody: nil
+                    )
+                }
+            }
+        case .loginSuccess(let accountLabel):
+            wizardIgnoredMsgIds.insert(latest.id)
+            sourceWizardState?.step = .success(accountLabel: accountLabel)
+        case .logoutSuccess:
+            wizardIgnoredMsgIds.insert(latest.id)
+            sourceWizardState?.step = .disconnectSuccess
+        case .selectLogoutLogin(let logins):
+            wizardIgnoredMsgIds.insert(latest.id)
+            if logins.count == 1, let only = logins.first {
+                Task { await sendSourceWizardCommand("logout \(only.id)") }
+            } else {
+                sourceWizardState?.step = .selectLogoutLogin(logins)
+            }
+        case .showQR(let mxcUrl):
+            wizardIgnoredMsgIds.insert(latest.id)
+            let expectedNetwork = current.network
+            Task {
+                do {
+                    let data = try await client.downloadMedia(mxcUrl: mxcUrl)
+                    if sourceWizardState?.network == expectedNetwork {
+                        sourceWizardState?.step = .showingQR(data)
+                    }
+                } catch {
+                    if sourceWizardState?.network == expectedNetwork {
+                        sourceWizardState?.step = .error("Impossibile caricare il codice QR. Riprova.")
+                    }
+                }
+            }
+        case .prompt(let prompt):
+            wizardIgnoredMsgIds.insert(latest.id)
+            sourceWizardState?.step = .prompt(prompt)
         }
     }
 
@@ -772,8 +1281,8 @@ public final class ConfluoStore {
             let roomId = try await client.createDirectRoom(with: botUserId)
             let summary = ChatRoomSummary(
                 id: roomId,
-                displayName: "\(network.displayName) Bridge Bot",
-                lastMessage: "Invia `help` o `login` per iniziare",
+                displayName: network.displayName,
+                lastMessage: "",
                 lastTimestampMs: Int64(Date().timeIntervalSince1970 * 1000),
                 unreadCount: 0,
                 isEncrypted: false,

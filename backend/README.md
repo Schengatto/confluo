@@ -17,7 +17,7 @@ Prerequisiti: **Docker** (Docker Desktop su Windows/macOS, Docker Engine su Linu
   setup.bat
   ```
 
-Lo script genera `.env` con password e token casuali, configura **Synapse + PostgreSQL + Sliding Sync nativo** (`max_upload_size: 100M` e `doublepuppet.yaml`), registra i bridge scelti (`whatsapp`, `telegram`, `signal`, `meta`, `instagram`, `discord`, `push`, `ai`, `custom`) con `thread_backfill.batch_count: -1` su `meta`/`instagram`, crea l'utente admin e configura **Tailscale Serve** per accedere in HTTPS dall'app senza aprire porte sul router.
+Lo script genera `.env` con password e token casuali, configura **Synapse + PostgreSQL + Sliding Sync nativo** (`max_upload_size: 100M` e `doublepuppet.yaml`), registra i bridge scelti (`whatsapp`, `telegram`, `signal`, `meta`, `instagram`, `discord`, `ai`, `custom`) con `thread_backfill.batch_count: -1` su `meta`/`instagram`, crea l'utente admin e configura **Tailscale Serve** (o **Confluo Relay**) per accedere in HTTPS dall'app senza aprire porte sul router.
 
 Opzioni utili:
 - `./setup.sh --no-tailscale` — se hai già `tailscale serve` attivo su alcune porte e vuoi esporre manualmente solo Synapse (`tailscale serve --bg 8008`).
@@ -27,7 +27,7 @@ Opzioni utili:
 
 ## Setup manuale (avanzato)
 - Un server Linux / VPS con Docker e Docker Compose v2
-- Un dominio con i record DNS verso il server: `example.com` (server name), `matrix.example.com` (Synapse) e, se vuoi le notifiche istantanee, `ntfy.example.com`
+- Un dominio con i record DNS verso il server: `example.com` (server name) e `matrix.example.com` (Synapse)
 - Un reverse proxy HTTPS (es. Caddy o Nginx)
 
 ## 1. Configurazione iniziale
@@ -92,7 +92,7 @@ Avvia solo i bridge che ti servono usando i profili Docker Compose:
 ```bash
 docker compose --profile whatsapp --profile telegram up -d
 ```
-Profili disponibili: `whatsapp`, `telegram`, `signal`, `meta`, `instagram`, `discord`, `push` (ntfy), `ai` (bot AI), `subito` / `custom` (bridge custom es. Subito.it / eBay).
+Profili disponibili: `whatsapp`, `telegram`, `signal`, `meta`, `instagram`, `discord`, `ai` (bot AI), `subito` / `custom` (bridge custom es. Subito.it / eBay), `stt` (trascrizione vocali), `relay` (Confluo Relay).
 
 Per ogni bridge:
 1. Avvialo una prima volta per generare `./data/bridges/<rete>/config.yaml`.
@@ -103,20 +103,8 @@ Per ogni bridge:
 
 Una volta collegato, apri **Aggiungi Account & Bridge** nell'app Confluo e premi **Connetti** per avviare la chat col bot (es. `@whatsappbot:example.com`) e fare il login (QR / codice).
 
-## 5. Notifiche push istantanee (profilo `push`)
-ntfy fa due lavori: è il server UnifiedPush a cui si collega l'app ntfy sul telefono, ed è il **gateway push Matrix** (`https://ntfy.example.com/_matrix/push/v1/notify`) a cui Synapse invia le notifiche. Sygnal e Firebase non servono.
-
-```bash
-# in .env: NTFY_BASE_URL=https://ntfy.example.com
-docker compose --profile push up -d
-```
-
-Sul telefono:
-1. Installa **ntfy** (F-Droid o Play Store) e nelle sue impostazioni imposta come server predefinito `https://ntfy.example.com`.
-2. In Confluo → Impostazioni attiva **Notifiche in background**. Confluo si registra presso ntfy e crea il pusher sul homeserver; lo stato compare sotto l'interruttore.
-3. Il campo **Gateway push Matrix** serve solo se il gateway non sta sullo stesso host dell'endpoint UnifiedPush.
-
-Senza un distributore UnifiedPush Confluo continua a controllare i messaggi ogni 15 minuti.
+## 5. Notifiche push istantanee
+Non serve alcun container aggiuntivo nel tuo stack: l'app Confluo registra automaticamente un pusher Matrix (`event_id_only`) verso il gateway Sygnal (`https://push.getconfluo.it/_matrix/push/v1/notify`), che invia solo sveglie vuote senza contenuto dei messaggi. Senza servizi push sul dispositivo resta attivo il controllo periodico ogni 15 minuti.
 
 ## 6. Bot AI (profilo `ai`)
 Il servizio [`ai-bot`](ai-bot/) gestisce `@claudebot`, `@chatgptbot`, `@grokbot` e `@musebot` in un solo processo. Ogni bot è un normale utente Matrix:
@@ -148,6 +136,17 @@ Il servizio [`custom-bridge`](custom-bridge/) implementa un Application Service 
    docker compose restart synapse
    ```
 4. Vedi [`custom-bridge/README.md`](custom-bridge/README.md) per i login, i limiti (un solo utente, credenziali in chiaro in `bridge.db`) e come aggiungere nuovi portali.
+
+## 8. Trascrizione messaggi vocali (profilo `stt`)
+Il servizio [`stt`](stt/) espone `/_confluo/stt/*` (porta `127.0.0.1:8092`), verifica il token Matrix su Synapse, trascrive l'audio decifrato dai client (supporta anche stanze E2EE) tramite `whisper.cpp` (`/inference`) o un'API OpenAI-compatible (`/v1/audio/transcriptions`), e salva la cache per utente in SQLite (`/data/transcriptions.db`).
+
+```bash
+mkdir -p data/stt && sudo chown 1000:1000 data/stt
+# in .env: imposta STT_URL (es. http://192.0.2.10:8080/inference) e, se serve, STT_API_KEY
+docker compose --profile stt up -d --build
+```
+
+Nel reverse proxy (vedi [`Caddyfile.example`](Caddyfile.example)) inoltra `/_confluo/stt/*` a `127.0.0.1:8092`. Con Tailscale Serve: `tailscale serve --bg --set-path=/_confluo/stt 8092`. Con Confluo Relay il routing verso `/_confluo/stt/*` è già automatico.
 
 ## Versioni delle immagini
 `docker-compose.yml` usa diversi tag `:latest`. Su un server che deve restare stabile fissa le versioni delle immagini (es. `matrixdotorg/synapse:vX.Y.Z`) dopo averle provate, e aggiornale quando decidi tu.

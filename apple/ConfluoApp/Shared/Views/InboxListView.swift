@@ -286,6 +286,18 @@ public struct InboxListView: View {
                         )
                     }
 
+                    Button {
+                        store.toggleRoomIncognito(roomId: room.id)
+                    } label: {
+                        Label(
+                            store.incognitoGlobal
+                                ? "Incognito attivo (globale)"
+                                : (store.isRoomIncognito(room.id) ? "Disattiva Incognito" : "Attiva Incognito"),
+                            systemImage: "eye.slash"
+                        )
+                    }
+                    .disabled(store.incognitoGlobal)
+
                     Divider()
 
                     Button {
@@ -340,7 +352,7 @@ public struct InboxListView: View {
             return "Prova a cercare un altro nome o rimuovi il filtro di rete."
         }
         switch store.selectedTab {
-        case .inbox: return "Avvia una nuova chat oppure collega un bridge nella sezione Bridge."
+        case .inbox: return "Avvia una nuova chat oppure collega un account nella sezione Sorgenti."
         case .unread: return "Non hai messaggi non letti al momento."
         case .archive: return "Le conversazioni archiviate compariranno qui."
         }

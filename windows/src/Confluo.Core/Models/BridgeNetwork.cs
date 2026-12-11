@@ -95,7 +95,8 @@ public static class BridgeNetworkCatalog
             "#0084FF",
             BridgeCategory.Messaging,
             new[] { "facebookbot", "metabot", "messengerbot" },
-            new[] { "@meta_", "@facebook_", "@fb_", "facebookbot", "metabot", "messenger" }),
+            new[] { "@meta_", "@facebook_", "@fb_", "facebookbot", "metabot", "messenger" },
+            WebViewLoginUrl: "https://www.facebook.com/login"),
         new(
             BridgeNetwork.Telegram,
             "Telegram",
@@ -159,7 +160,8 @@ public static class BridgeNetworkCatalog
             "#0A66C2",
             BridgeCategory.Social,
             new[] { "linkedinbot" },
-            new[] { "@linkedin_", "linkedinbot", "linkedin" }),
+            new[] { "@linkedin_", "linkedinbot", "linkedin" },
+            WebViewLoginUrl: "https://www.linkedin.com/login"),
         new(
             BridgeNetwork.X,
             "X",
@@ -479,9 +481,25 @@ public sealed record ChatMessage(
     SendStatus SendStatus = SendStatus.Sent,
     bool IsEdited = false,
     string RoomId = "",
-    BridgeNetwork? Network = null)
+    BridgeNetwork? Network = null,
+    string? Transcription = null,
+    bool IsTranscribing = false,
+    string? TranscriptionError = null)
 {
     public IReadOnlyList<ReactionCount> SafeReactions => Reactions ?? Array.Empty<ReactionCount>();
+
+    public bool HasTranscription => !string.IsNullOrWhiteSpace(Transcription);
+
+    public bool HasTranscriptionError => !string.IsNullOrWhiteSpace(TranscriptionError) && !HasTranscription;
+
+    public bool CanTranscribe =>
+        Kind == MessageKind.Audio
+        && !string.IsNullOrWhiteSpace(EventId)
+        && !string.IsNullOrWhiteSpace(MediaMxcUri)
+        && !HasTranscription
+        && !IsTranscribing;
+
+    public string TranscribeButtonLabel => HasTranscriptionError ? "Riprova trascrizione" : "Trascrivi";
 
     public bool HasReply => !string.IsNullOrWhiteSpace(ReplyToBody);
 

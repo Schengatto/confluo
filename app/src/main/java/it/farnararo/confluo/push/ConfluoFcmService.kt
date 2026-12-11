@@ -13,9 +13,7 @@ class ConfluoFcmService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         if (token.isBlank()) return
         app.appScope.launch {
-            if (PushRegistrar.distributors(app).isEmpty()) {
-                PushRegistrar.onFcmToken(app, token)
-            }
+            PushRegistrar.onFcmToken(app, token)
         }
     }
 

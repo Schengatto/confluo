@@ -132,6 +132,13 @@ public struct ChatView: View {
                             .foregroundStyle(ConfluoColors.success)
                             .help("Stanza cifrata end-to-end")
                     }
+
+                    if store.isRoomIncognito(room.id) {
+                        Image(systemName: "eye.slash.fill")
+                            .font(.caption2)
+                            .foregroundStyle(ConfluoColors.primaryBright)
+                            .help("Modalità Incognito attiva")
+                    }
                 }
 
                 if !typingUsers.isEmpty {
@@ -153,6 +160,42 @@ public struct ChatView: View {
             }
 
             Spacer()
+
+            if store.isRoomIncognito(room.id) && room.hasUnread {
+                Button("Segna letta") {
+                    store.markRoomExplicitlyRead(roomId: room.id)
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.bordered)
+                .tint(ConfluoColors.primary)
+            }
+
+            Menu {
+                Button {
+                    store.toggleRoomIncognito(roomId: room.id)
+                } label: {
+                    Label(
+                        store.incognitoGlobal
+                            ? "Incognito attivo (globale)"
+                            : (store.isRoomIncognito(room.id) ? "Disattiva Incognito" : "Attiva Incognito"),
+                        systemImage: "eye.slash"
+                    )
+                }
+                .disabled(store.incognitoGlobal)
+
+                if store.isRoomIncognito(room.id) {
+                    Button {
+                        store.markRoomExplicitlyRead(roomId: room.id)
+                    } label: {
+                        Label("Segna come letta", systemImage: "envelope.open")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.title3)
+                    .foregroundStyle(ConfluoColors.textSecondary)
+            }
+            .buttonStyle(.plain)
 
             SyncStatusPill(status: store.syncStatus)
         }
@@ -238,6 +281,13 @@ public struct ChatView: View {
                             },
                             onReact: { emoji in
                                 Task { await store.toggleReaction(emoji, on: message, in: room.id) }
+                            },
+                            transcription: message.eventId.flatMap { store.transcriptionsByEventId[$0] },
+                            isTranscribing: message.eventId.map { store.transcribingEventIds.contains($0) } ?? false,
+                            transcriptionError: message.eventId.flatMap { store.transcriptionErrorsByEventId[$0] },
+                            autoTranscribeAudio: store.autoTranscribeAudio,
+                            onTranscribe: {
+                                Task { await store.transcribeAudio(for: message) }
                             },
                             onDownloadMedia: { mxcUrl, filename, mimeType in
                                 try await store.downloadMediaCached(
@@ -579,6 +629,11 @@ private struct MessageBubbleRow: View {
     let onEdit: () -> Void
     let onDelete: () -> Void
     let onReact: (String) -> Void
+    let transcription: String?
+    let isTranscribing: Bool
+    let transcriptionError: String?
+    let autoTranscribeAudio: Bool
+    let onTranscribe: () -> Void
     let onDownloadMedia: (String, String?, String?) async throws -> URL
 
     var body: some View {
@@ -731,29 +786,79 @@ private struct MessageBubbleRow: View {
                 .foregroundStyle(metaColor)
 
         case .image, .audio, .video, .file:
-            if let mediaUrl = message.mediaMxcUrl, !mediaUrl.isEmpty {
-                MediaAttachmentBubbleView(
-                    message: message,
-                    mediaUrl: mediaUrl,
-                    metaColor: metaColor,
-                    onDownloadMedia: onDownloadMedia
-                )
-            } else {
-                HStack(spacing: 8) {
-                    Image(systemName: mediaIcon)
-                        .font(.title3)
-                        .foregroundStyle(message.isOwn ? .white : ConfluoColors.primaryBright)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(message.filename ?? message.body)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(message.isOwn ? .white : ConfluoColors.textPrimary)
-                            .lineLimit(2)
-                        if let mime = message.mimeType {
-                            Text(mime)
-                                .font(.caption2)
-                                .foregroundStyle(metaColor)
+            VStack(alignment: .leading, spacing: 6) {
+                if let mediaUrl = message.mediaMxcUrl, !mediaUrl.isEmpty {
+                    MediaAttachmentBubbleView(
+                        message: message,
+                        mediaUrl: mediaUrl,
+                        metaColor: metaColor,
+                        onDownloadMedia: onDownloadMedia
+                    )
+                } else {
+                    HStack(spacing: 8) {
+                        Image(systemName: mediaIcon)
+                            .font(.title3)
+                            .foregroundStyle(message.isOwn ? .white : ConfluoColors.primaryBright)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(message.filename ?? message.body)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(message.isOwn ? .white : ConfluoColors.textPrimary)
+                                .lineLimit(2)
+                            if let mime = message.mimeType {
+                                Text(mime)
+                                    .font(.caption2)
+                                    .foregroundStyle(metaColor)
+                            }
                         }
                     }
+                }
+                if message.kind == .audio {
+                    if message.eventId != nil, message.mediaMxcUrl != nil, transcription == nil {
+                        if isTranscribing {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Button(transcriptionError != nil ? "Riprova" : "Trascrivi") {
+                                onTranscribe()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(message.isOwn ? Color.black.opacity(0.22) : ConfluoColors.surface)
+                            )
+                            .foregroundStyle(message.isOwn ? .white : ConfluoColors.primaryBright)
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if let transcription {
+                        Text(transcription)
+                            .font(.footnote)
+                            .foregroundStyle(message.isOwn ? .white : ConfluoColors.textPrimary)
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(message.isOwn ? Color.black.opacity(0.18) : ConfluoColors.surface.opacity(0.85))
+                            )
+                    } else if let transcriptionError {
+                        Text(transcriptionError)
+                            .font(.caption2)
+                            .foregroundStyle(metaColor)
+                    }
+                }
+            }
+            .task(id: "\(message.eventId ?? "")-\(autoTranscribeAudio)") {
+                if message.kind == .audio,
+                   autoTranscribeAudio,
+                   transcription == nil,
+                   !isTranscribing,
+                   transcriptionError == nil,
+                   message.eventId != nil,
+                   message.mediaMxcUrl != nil {
+                    onTranscribe()
                 }
             }
 

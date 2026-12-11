@@ -1,0 +1,32 @@
+id: it.farnararo.confluo
+runtime: org.gnome.Platform
+runtime-version: '48'
+sdk: org.gnome.Sdk
+command: confluo
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --share=network
+
+modules:
+  - name: confluo
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 confluo /app/bin/confluo
+      - install -Dm644 it.farnararo.confluo.desktop /app/share/applications/it.farnararo.confluo.desktop
+      - install -Dm644 confluo_logo.png /app/share/icons/hicolor/512x512/apps/it.farnararo.confluo.png
+      - install -Dm644 it.farnararo.confluo.metainfo.xml /app/share/metainfo/it.farnararo.confluo.metainfo.xml
+      - install -Dm644 LICENSE /app/share/licenses/confluo/LICENSE
+    sources:
+      - type: file
+        path: ../../target/release/confluo
+      - type: file
+        path: ../../assets/it.farnararo.confluo.desktop
+      - type: file
+        path: ../../assets/confluo_logo.png
+      - type: file
+        path: ../it.farnararo.confluo.metainfo.xml
+      - type: file
+        path: ../../../LICENSE

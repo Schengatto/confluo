@@ -194,6 +194,54 @@ public enum BridgeNetworkDetector {
         }
     }
 
+    private static let customBridgeSelfGhostNetworks: Set<BridgeNetwork> = [
+        .subito, .vinted, .ebay, .airbnb, .wallapop
+    ]
+
+    public static func isOwnCustomBridgeGhost(
+        _ senderUserId: String,
+        displayName: String?,
+        homeserverDomain: String
+    ) -> Bool {
+        guard let displayName,
+              displayName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Tu") == .orderedSame,
+              !homeserverDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        guard let network = detectBridgeGhostNetwork(senderUserId, homeserverDomain: homeserverDomain) else {
+            return false
+        }
+        return customBridgeSelfGhostNetworks.contains(network)
+    }
+
+    public static func findOwnBridgeGhostIds(
+        _ dmGhostsByNetwork: [BridgeNetwork: [Set<String>]]
+    ) -> Set<String> {
+        var result: Set<String> = []
+        for roomGhostSets in dmGhostsByNetwork.values {
+            var distinctSets: [Set<String>] = []
+            for set in roomGhostSets where !set.isEmpty && !distinctSets.contains(set) {
+                distinctSets.append(set)
+            }
+            let maximalSets = distinctSets.filter { candidate in
+                !distinctSets.contains { other in
+                    other.count > candidate.count && candidate.isSubset(of: other)
+                }
+            }
+            guard maximalSets.count >= 2 else { continue }
+            var counts: [String: Int] = [:]
+            for ghosts in maximalSets {
+                for uid in ghosts {
+                    counts[uid, default: 0] += 1
+                }
+            }
+            for (uid, count) in counts where count >= 2 {
+                result.insert(uid)
+            }
+        }
+        return result
+    }
+
     private static func extractLocalpart(from lowercasedUserId: String) -> String {
         let withoutAt = lowercasedUserId.hasPrefix("@")
             ? String(lowercasedUserId.dropFirst())

@@ -78,6 +78,61 @@
                 </StackPanel>
             </Border>
 
+            <!-- Mobile Pairing -->
+            <Border Style="{StaticResource ConfluoCardStyle}">
+                <StackPanel Spacing="12">
+                    <TextBlock
+                        Text="Collega telefono (Mobile Pairing)"
+                        FontSize="15"
+                        FontWeight="SemiBold"
+                        Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
+                    <TextBlock
+                        Text="Genera un link confluo://pair valido 5 minuti per configurare subito Confluo su Android o iOS."
+                        FontSize="12"
+                        Foreground="{StaticResource ConfluoTextSecondaryBrush}"
+                        TextWrapping="Wrap" />
+
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <TextBox
+                            x:Name="PairingUriBox"
+                            Grid.Column="0"
+                            IsReadOnly="True"
+                            PlaceholderText="Premi 'Genera e copia' per creare il link…" />
+
+                        <Button
+                            Grid.Column="1"
+                            Content="Genera QR"
+                            Style="{StaticResource ConfluoPrimaryButtonStyle}"
+                            Click="GeneratePairingUri_Click" />
+                    </Grid>
+
+                    <Border
+                        x:Name="PairingQrBorder"
+                        Visibility="Collapsed"
+                        HorizontalAlignment="Center"
+                        Background="White"
+                        CornerRadius="12"
+                        Padding="10">
+                        <Image
+                            x:Name="PairingQrImage"
+                            Width="200"
+                            Height="200"
+                            Stretch="Uniform" />
+                    </Border>
+
+                    <InfoBar
+                        x:Name="PairingInfoBar"
+                        IsOpen="False"
+                        IsClosable="True"
+                        Severity="Success" />
+                </StackPanel>
+            </Border>
+
             <!-- E2EE Recovery Key -->
             <Border Style="{StaticResource ConfluoCardStyle}">
                 <StackPanel Spacing="12">
@@ -115,6 +170,63 @@
                         IsOpen="False"
                         IsClosable="True"
                         Severity="Informational" />
+                </StackPanel>
+            </Border>
+
+            <!-- Voice Transcription (STT) -->
+            <Border Style="{StaticResource ConfluoCardStyle}">
+                <StackPanel Spacing="12">
+                    <TextBlock
+                        Text="Trascrizione vocali (STT)"
+                        FontSize="15"
+                        FontWeight="SemiBold"
+                        Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
+                    <TextBlock
+                        Text="Trascrive i messaggi vocali usando il servizio STT del backend Confluo."
+                        FontSize="12"
+                        Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
+                        TextWrapping="Wrap" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock
+                                Text="Trascrivi automaticamente"
+                                FontSize="13.5"
+                                Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
+                            <TextBlock
+                                Text="Avvia la trascrizione appena apri una chat con vocali"
+                                FontSize="11.5"
+                                Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
+                        </StackPanel>
+                        <ToggleSwitch
+                            x:Name="SttAutoTranscribeToggle"
+                            Grid.Column="1"
+                            OnContent=""
+                            OffContent=""
+                            Toggled="SttAutoTranscribeToggle_Toggled" />
+                    </Grid>
+
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <TextBox
+                            x:Name="SttBaseUrlBox"
+                            Grid.Column="0"
+                            PlaceholderText="URL server STT (vuoto = /_confluo/stt sul tuo server)" />
+
+                        <Button
+                            Grid.Column="1"
+                            Content="Salva"
+                            Style="{StaticResource ConfluoPrimaryButtonStyle}"
+                            Click="SaveSttUrl_Click" />
+                    </Grid>
                 </StackPanel>
             </Border>
 
@@ -183,6 +295,25 @@
                             OnContent="Attivo"
                             OffContent="Disattivo"
                             Toggled="StartupToggle_Toggled" />
+                    </Grid>
+
+                    <Border Height="1" Background="{ThemeResource ConfluoBorderBrush}" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="Modalità Incognito" FontSize="13" Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
+                            <TextBlock Text="Leggi i messaggi senza inviare conferme di lettura né stato di scrittura." FontSize="12" Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
+                        </StackPanel>
+                        <ToggleSwitch
+                            x:Name="IncognitoToggle"
+                            Grid.Column="1"
+                            OnContent="Attiva"
+                            OffContent="Disattiva"
+                            Toggled="IncognitoToggle_Toggled" />
                     </Grid>
                 </StackPanel>
             </Border>

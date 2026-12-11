@@ -154,6 +154,8 @@ public static class WebViewHostPolicy
         string? host,
         string? oauthRedirectHost = null) => network switch
     {
+        BridgeNetwork.LinkedIn => new[] { "linkedin.com", "licdn.com" }.Any(d => HostMatchesDomain(host, d)),
+        BridgeNetwork.Messenger => new[] { "facebook.com", "messenger.com", "fbcdn.net", "meta.com" }.Any(d => HostMatchesDomain(host, d)),
         BridgeNetwork.Subito => IsAllowedSubitoNavigationHost(host),
         BridgeNetwork.Vinted => IsAllowedVintedNavigationHost(host),
         BridgeNetwork.Ebay => IsAllowedEbayNavigationHost(host, oauthRedirectHost),

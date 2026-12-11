@@ -52,7 +52,9 @@ import androidx.compose.ui.unit.sp
 import it.farnararo.confluo.BuildConfig
 import it.farnararo.confluo.data.AppLockSettings
 import it.farnararo.confluo.data.AppLockTimeout
+import it.farnararo.confluo.data.IncognitoSettings
 import it.farnararo.confluo.data.PushSettings
+import it.farnararo.confluo.data.SttSettings
 import it.farnararo.confluo.data.ThemeMode
 import it.farnararo.confluo.model.AutoArchiveRule
 import it.farnararo.confluo.model.SyncStatus
@@ -125,6 +127,8 @@ fun SettingsScreen(
     appLockSettings: AppLockSettings = AppLockSettings(),
     onToggleAppLock: (Boolean) -> Unit = {},
     onSelectAppLockTimeout: (AppLockTimeout) -> Unit = {},
+    incognitoSettings: IncognitoSettings = IncognitoSettings(),
+    onToggleGlobalIncognito: (Boolean) -> Unit = {},
     hasPushDistributor: Boolean,
     hasContactsPermission: Boolean = true,
     onRequestContactsPermission: () -> Unit = {},
@@ -137,9 +141,10 @@ fun SettingsScreen(
     onSelectAutoArchiveRule: (AutoArchiveRule) -> Unit = {},
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     onSelectThemeMode: (ThemeMode) -> Unit = {},
+    sttSettings: SttSettings = SttSettings(),
+    onSaveSttSettings: (autoTranscribe: Boolean, baseUrl: String) -> Unit = { _, _ -> },
     onRecoverEncryption: (String, (Result<Unit>) -> Unit) -> Unit,
     onSavePushSettings: (enabled: Boolean, gatewayUrl: String) -> Unit,
-    onToggleAlwaysConnected: (Boolean) -> Unit = {},
     onClearCacheAndResync: ((Result<Unit>) -> Unit) -> Unit = {},
     onOpenOnboarding: () -> Unit = {},
     onLogout: () -> Unit,
@@ -147,6 +152,8 @@ fun SettingsScreen(
 ) {
     var pushEnabled by remember(pushSettings) { mutableStateOf(pushSettings.enabled) }
     var gatewayUrl by remember(pushSettings) { mutableStateOf(pushSettings.gatewayUrl) }
+    var sttAutoTranscribe by remember(sttSettings) { mutableStateOf(sttSettings.autoTranscribe) }
+    var sttBaseUrl by remember(sttSettings) { mutableStateOf(sttSettings.baseUrl) }
     var recoveryKey by remember { mutableStateOf("") }
     var recoveryFeedback by remember { mutableStateOf<String?>(null) }
     var showAdvanced by remember { mutableStateOf(false) }
@@ -261,10 +268,10 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Notifiche messaggi", color = ConfluoTextPrimary, fontSize = 15.sp)
                         Text(
-                            if (hasPushDistributor) {
-                                "Notifiche istantanee attive"
-                            } else {
-                                "Controllo in background attivo. Per avvisi istantanei senza Google, installa ntfy (UnifiedPush)."
+                            when {
+                                !pushEnabled -> "Disattivate"
+                                hasPushDistributor -> "Notifiche push istantanee attive"
+                                else -> "Controllo periodico in background attivo"
                             },
                             color = ConfluoTextSecondary,
                             fontSize = 12.sp,
@@ -276,32 +283,6 @@ fun SettingsScreen(
                             pushEnabled = it
                             onSavePushSettings(pushEnabled, gatewayUrl)
                         },
-                    )
-                }
-            }
-
-            Surface(
-                color = ConfluoSurfaceElevated,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Modalità sempre connessa", color = ConfluoTextPrimary, fontSize = 15.sp)
-                        Text(
-                            "Notifiche istantanee senza server esterni (mostra una notifica discreta di stato)",
-                            color = ConfluoTextSecondary,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    Switch(
-                        checked = pushSettings.alwaysConnected,
-                        onCheckedChange = onToggleAlwaysConnected,
                     )
                 }
             }
@@ -358,6 +339,38 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+
+            Surface(
+                color = ConfluoSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Modalità Incognito", color = ConfluoTextPrimary, fontSize = 15.sp)
+                        Text(
+                            text = if (incognitoSettings.globalEnabled) {
+                                "Attiva su tutte le chat: nessuna conferma di lettura né stato di scrittura"
+                            } else if (incognitoSettings.incognitoRoomIds.isNotEmpty()) {
+                                "Leggi senza inviare conferme di lettura né stato di scrittura (attiva su ${incognitoSettings.incognitoRoomIds.size} chat)"
+                            } else {
+                                "Leggi senza inviare conferme di lettura né stato di scrittura"
+                            },
+                            color = ConfluoTextSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Switch(
+                        checked = incognitoSettings.globalEnabled,
+                        onCheckedChange = onToggleGlobalIncognito,
+                    )
                 }
             }
 
@@ -429,6 +442,57 @@ fun SettingsScreen(
                             color = ConfluoPrimary,
                             fontWeight = FontWeight.SemiBold,
                         )
+                    }
+                }
+            }
+
+            Surface(
+                color = ConfluoSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        "Trascrizione vocali (STT)",
+                        color = ConfluoTextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Trascrivi automaticamente", color = ConfluoTextPrimary, fontSize = 14.sp)
+                            Text(
+                                "Usa il servizio STT del backend Confluo per i messaggi vocali",
+                                color = ConfluoTextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        Switch(
+                            checked = sttAutoTranscribe,
+                            onCheckedChange = { checked ->
+                                sttAutoTranscribe = checked
+                                onSaveSttSettings(checked, sttBaseUrl)
+                            },
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = sttBaseUrl,
+                        onValueChange = { sttBaseUrl = it },
+                        label = { Text("URL server STT (opzionale)") },
+                        placeholder = { Text("Vuoto = /_confluo/stt sul tuo server") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { onSaveSttSettings(sttAutoTranscribe, sttBaseUrl) },
+                    ) {
+                        Text("Salva impostazioni STT")
                     }
                 }
             }
@@ -611,13 +675,13 @@ fun SettingsScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("Push avanzato (UnifiedPush / ntfy)", color = ConfluoTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Push avanzato (Sygnal)", color = ConfluoTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         if (pushEnabled) {
                             val status = when {
-                                !hasPushDistributor -> "UnifiedPush: nessun distributore installato"
-                                pushSettings.endpoint.isBlank() -> "UnifiedPush: in attesa dell'endpoint"
-                                pushSettings.registeredGateway.isBlank() -> "UnifiedPush: endpoint ricevuto, gateway non registrato"
-                                else -> "UnifiedPush attivo tramite ${pushSettings.registeredGateway}"
+                                !hasPushDistributor -> "Push istantaneo non disponibile: attivo il controllo periodico"
+                                pushSettings.endpoint.isBlank() -> "Push: in attesa del token FCM"
+                                pushSettings.registeredGateway.isBlank() -> "Push: token ricevuto, gateway non registrato"
+                                else -> "Push attivo tramite ${pushSettings.registeredGateway}"
                             }
                             Text(status, color = ConfluoTextSecondary, fontSize = 12.sp)
                         }
@@ -625,8 +689,8 @@ fun SettingsScreen(
                         OutlinedTextField(
                             value = gatewayUrl,
                             onValueChange = { gatewayUrl = it },
-                            label = { Text("Gateway push (opzionale)") },
-                            placeholder = { Text("https://ntfy.example.com") },
+                            label = { Text("Gateway push Sygnal (opzionale)") },
+                            placeholder = { Text("https://push.getconfluo.it") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )

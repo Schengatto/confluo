@@ -1,0 +1,99 @@
+name: Windows Release Packages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and upload Windows packages for (e.g. v1.0.4)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  package-windows:
+    name: Build & Publish Windows Installer (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        env:
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-$EVENT_TAG}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          git init --object-format=sha256 .
+          git fetch --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPO}.git" "refs/tags/${TAG}"
+          git checkout FETCH_HEAD
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run Confluo.Core unit tests
+        run: dotnet test windows/tests/Confluo.Core.Tests/Confluo.Core.Tests.csproj -c Release
+
+      - name: Publish self-contained WinUI 3 desktop app (x64)
+        run: |
+          dotnet publish windows/src/Confluo.Windows/Confluo.Windows.csproj `
+            -c Release `
+            -r win-x64 `
+            -p:Platform=x64 `
+            -p:SelfContained=true `
+            -p:WindowsAppSDKSelfContained=true `
+            -o windows/publish/win-x64
+
+      - name: Bundle backend setup stack alongside Windows app
+        shell: bash
+        run: |
+          mkdir -p windows/publish/win-x64/backend
+          cp -r backend/confluo_setup.py backend/docker-compose.yml backend/.env.example \
+            backend/setup.bat backend/relay backend/custom-bridge backend/ai-bot \
+            backend/stt backend/sygnal \
+            windows/publish/win-x64/backend/
+          find windows/publish/win-x64/backend -type d \( -name tests -o -name __pycache__ \) -prune -exec rm -rf {} +
+
+      - name: Build Windows installer (Inno Setup)
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=$env:VERSION" windows/installer/confluo.iss
+
+      - name: Package portable ZIP archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item windows/publish/installer/Confluo-Setup-x64.exe dist/Confluo-Setup-x64.exe
+          Compress-Archive -Path windows/publish/win-x64/* -DestinationPath dist/confluo-windows-x64.zip -Force
+
+      - name: Upload Windows packages to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          gh release upload "$TAG" \
+            dist/Confluo-Setup-x64.exe \
+            dist/confluo-windows-x64.zip \
+            --clobber

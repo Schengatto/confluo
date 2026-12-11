@@ -303,6 +303,8 @@ impl BridgeNetwork {
     /// Marketplace login URLs for embedded WebView authentication flows.
     pub fn marketplace_login_url(self) -> Option<&'static str> {
         match self {
+            Self::LinkedIn => Some("https://www.linkedin.com/login"),
+            Self::Messenger => Some("https://www.facebook.com/login"),
             Self::Subito => Some("https://areariservata.subito.it/login"),
             Self::Vinted => Some("https://www.vinted.it/member/login"),
             Self::Ebay => Some("https://signin.ebay.it/ws/eBayISAPI.dll?SignIn"),
@@ -371,6 +373,22 @@ impl ChatRoomSummary {
     pub fn has_unread(&self) -> bool {
         self.unread_count > 0 || self.is_marked_unread
     }
+}
+
+/// Returns the distinct networks that have at least one real conversation,
+/// ordered according to `BridgeNetwork::ALL`.
+pub fn active_networks(rooms: &[ChatRoomSummary]) -> Vec<BridgeNetwork> {
+    let mut present = std::collections::HashSet::new();
+    for room in rooms {
+        if room.is_conversation() {
+            present.insert(room.network);
+        }
+    }
+    BridgeNetwork::ALL
+        .iter()
+        .copied()
+        .filter(|net| present.contains(net))
+        .collect()
 }
 
 /// Filter and sort rooms for the inbox list view.
@@ -614,5 +632,27 @@ mod tests {
 
         let wa = filter_and_sort_rooms(&rooms, InboxTab::Inbox, Some(BridgeNetwork::WhatsApp), "ali", false);
         assert_eq!(wa.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["1"]);
+    }
+
+    #[test]
+    fn active_networks_includes_only_real_conversations_in_canonical_order() {
+        let mut bot_room = sample_room("bot", "WhatsApp bridge bot", BridgeNetwork::WhatsApp, 100, false, false, 0);
+        bot_room.is_bridge_bot_room = true;
+        let mut status_room = sample_room("status", "Status", BridgeNetwork::WhatsApp, 100, false, false, 0);
+        status_room.is_whatsapp_status = true;
+
+        let rooms = vec![
+            bot_room,
+            status_room,
+            sample_room("1", "Bob", BridgeNetwork::Telegram, 200, false, false, 0),
+            sample_room("2", "Claude", BridgeNetwork::Claude, 150, false, false, 0),
+            sample_room("3", "Bob 2", BridgeNetwork::Telegram, 120, false, false, 0),
+        ];
+
+        assert_eq!(
+            active_networks(&rooms),
+            vec![BridgeNetwork::Telegram, BridgeNetwork::Claude]
+        );
+        assert!(active_networks(&[]).is_empty());
     }
 }

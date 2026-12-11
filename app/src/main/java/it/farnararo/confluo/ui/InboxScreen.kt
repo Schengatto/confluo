@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -134,6 +135,8 @@ fun InboxScreen(
     onTogglePin: (roomId: String, currentlyPinned: Boolean) -> Unit,
     onToggleArchive: (roomId: String, currentlyArchived: Boolean) -> Unit,
     onToggleUnread: (roomId: String, currentlyUnread: Boolean) -> Unit,
+    incognitoSettings: it.farnararo.confluo.data.IncognitoSettings = it.farnararo.confluo.data.IncognitoSettings(),
+    onToggleIncognito: (roomId: String) -> Unit = {},
     onSearchUsers: (String) -> Unit,
     onClearUserSearch: () -> Unit,
     onStartDirectChat: (userId: String, title: String?) -> Unit,
@@ -400,15 +403,23 @@ fun InboxScreen(
                         }
                     }
                     items(rooms, key = { it.id }) { room ->
+                        val roomIncognito = it.farnararo.confluo.data.IncognitoPolicy.isIncognito(
+                            settings = incognitoSettings,
+                            roomId = room.id,
+                            memberRoomIds = room.mergedRooms.map { it.id },
+                        )
                         RoomRow(
                             room = room,
                             draftText = roomDrafts[room.id]?.text?.takeIf { it.isNotBlank() },
+                            isIncognito = roomIncognito,
+                            isGlobalIncognito = incognitoSettings.globalEnabled,
                             onClick = { onOpenRoom(room.id) },
                             onTogglePin = { onTogglePin(room.id, room.isPinned) },
                             onToggleArchive = { onToggleArchive(room.id, room.isLowPriority) },
                             onToggleUnread = {
                                 onToggleUnread(room.id, room.unreadCount > 0 || room.isMarkedUnread)
                             },
+                            onToggleIncognito = { onToggleIncognito(room.id) },
                             onRemindMe = { reminderRoom = room },
                             onStartMerge = if (!room.isMerged && room.isConversation) {
                                 { onOpenMergeScreen(room.id) }
@@ -966,10 +977,13 @@ private fun NetworkFilterRow(
 private fun RoomRow(
     room: ChatRoomSummary,
     draftText: String? = null,
+    isIncognito: Boolean = false,
+    isGlobalIncognito: Boolean = false,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleArchive: () -> Unit,
     onToggleUnread: () -> Unit,
+    onToggleIncognito: () -> Unit = {},
     onRemindMe: () -> Unit = {},
     onStartMerge: (() -> Unit)? = null,
     onManageMerge: (() -> Unit)? = null,
@@ -1023,6 +1037,16 @@ private fun RoomRow(
                                 NetworkPill(network = net)
                             }
                         }
+                    }
+                    if (isIncognito) {
+                        Icon(
+                            imageVector = Icons.Default.VisibilityOff,
+                            contentDescription = "Modalità Incognito attiva",
+                            tint = ConfluoPrimary,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .padding(end = 3.dp),
+                        )
                     }
                     if (room.isPinned) {
                         Icon(
@@ -1118,6 +1142,22 @@ private fun RoomRow(
                 onClick = {
                     menuExpanded = false
                     onToggleUnread()
+                },
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        when {
+                            isGlobalIncognito -> "Incognito attivo (globale)"
+                            isIncognito -> "Disattiva Incognito"
+                            else -> "Attiva Incognito"
+                        },
+                    )
+                },
+                enabled = !isGlobalIncognito,
+                onClick = {
+                    menuExpanded = false
+                    onToggleIncognito()
                 },
             )
             DropdownMenuItem(

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -50,6 +51,18 @@ pub struct UserSettings {
     pub minimize_to_tray: bool,
     #[serde(default)]
     pub theme_mode: ThemeMode,
+    #[serde(default)]
+    pub auto_transcribe_audio: bool,
+    #[serde(default)]
+    pub stt_base_url: String,
+    #[serde(default)]
+    pub incognito_global: bool,
+    #[serde(default)]
+    pub incognito_rooms: HashSet<String>,
+    #[serde(default)]
+    pub backend_is_ssh: bool,
+    #[serde(default)]
+    pub backend_ssh_host: String,
 }
 
 impl Default for UserSettings {
@@ -59,11 +72,38 @@ impl Default for UserSettings {
             start_on_login: false,
             minimize_to_tray: true,
             theme_mode: ThemeMode::System,
+            auto_transcribe_audio: false,
+            stt_base_url: String::new(),
+            incognito_global: false,
+            incognito_rooms: HashSet::new(),
+            backend_is_ssh: false,
+            backend_ssh_host: String::new(),
         }
     }
 }
 
 impl UserSettings {
+    pub fn is_room_incognito(&self, room_id: &str) -> bool {
+        self.incognito_global || self.incognito_rooms.contains(room_id)
+    }
+
+    pub fn should_send_auto_read_receipt(&self, room_id: &str) -> bool {
+        !self.is_room_incognito(room_id)
+    }
+
+    pub fn should_send_typing(&self, room_id: &str) -> bool {
+        !self.is_room_incognito(room_id)
+    }
+
+    /// Toggles per-room incognito state and returns the new per-room enabled state.
+    pub fn toggle_room_incognito(&mut self, room_id: &str) -> bool {
+        if self.incognito_rooms.remove(room_id) {
+            false
+        } else {
+            self.incognito_rooms.insert(room_id.to_string());
+            true
+        }
+    }
     /// Returns `$XDG_CONFIG_HOME/confluo/settings.json`.
     pub fn config_path() -> PathBuf {
         let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -147,6 +187,12 @@ mod tests {
             start_on_login: true,
             minimize_to_tray: false,
             theme_mode: ThemeMode::Light,
+            auto_transcribe_audio: true,
+            stt_base_url: "http://192.0.2.10:8092".into(),
+            incognito_global: true,
+            incognito_rooms: HashSet::from(["!secret:example.com".to_string()]),
+            backend_is_ssh: false,
+            backend_ssh_host: String::new(),
         };
         settings.save_to(&settings_path).unwrap();
         assert_eq!(UserSettings::load_from(&settings_path), settings);
@@ -167,5 +213,27 @@ mod tests {
         assert!(!autostart_path.exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn incognito_policy_global_and_per_room() {
+        let mut settings = UserSettings::default();
+        assert!(!settings.is_room_incognito("!a:example.com"));
+        assert!(settings.should_send_auto_read_receipt("!a:example.com"));
+        assert!(settings.should_send_typing("!a:example.com"));
+
+        assert!(settings.toggle_room_incognito("!a:example.com"));
+        assert!(settings.is_room_incognito("!a:example.com"));
+        assert!(!settings.should_send_auto_read_receipt("!a:example.com"));
+        assert!(!settings.should_send_typing("!a:example.com"));
+        assert!(!settings.is_room_incognito("!b:example.com"));
+
+        assert!(!settings.toggle_room_incognito("!a:example.com"));
+        assert!(!settings.is_room_incognito("!a:example.com"));
+
+        settings.incognito_global = true;
+        assert!(settings.is_room_incognito("!b:example.com"));
+        assert!(!settings.should_send_auto_read_receipt("!b:example.com"));
+        assert!(!settings.should_send_typing("!b:example.com"));
     }
 }

@@ -16,6 +16,7 @@ dirs.workspace = true
 gtk4 = { version = "0.11", features = ["v4_14"] }
 libadwaita = { version = "0.9", features = ["v1_5"] }
 oo7 = "0.7"
+qrcode = { version = "0.14", default-features = false }
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true

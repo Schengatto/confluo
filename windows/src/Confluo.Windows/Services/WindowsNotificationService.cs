@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Confluo.Core.Models;
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
@@ -49,6 +51,7 @@ public sealed class WindowsNotificationService : IDisposable
                 .AddText(title)
                 .AddText(body)
                 .BuildNotification();
+            notification.Group = ToNotificationGroup(room.Id);
 
             AppNotificationManager.Default.Show(notification);
         }
@@ -56,6 +59,29 @@ public sealed class WindowsNotificationService : IDisposable
         {
             // Never crash the app if a desktop toast fails to display.
         }
+    }
+
+    public async Task ClearRoomNotificationsAsync(string roomId)
+    {
+        if (!_registered || string.IsNullOrWhiteSpace(roomId))
+        {
+            return;
+        }
+
+        try
+        {
+            await AppNotificationManager.Default.RemoveByGroupAsync(ToNotificationGroup(roomId));
+        }
+        catch
+        {
+            // Ignore shell cleanup failures.
+        }
+    }
+
+    private static string ToNotificationGroup(string roomId)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(roomId));
+        return Convert.ToHexString(hash, 0, 16);
     }
 
     public void Dispose()

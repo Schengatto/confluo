@@ -136,7 +136,33 @@ jobs:
             -p:WindowsAppSDKSelfContained=true `
             -o windows/publish/win-x64
 
-      - name: Upload Windows x64 artifact
+      - name: Bundle backend setup stack alongside Windows app
+        shell: bash
+        run: |
+          mkdir -p windows/publish/win-x64/backend
+          cp -r backend/confluo_setup.py backend/docker-compose.yml backend/.env.example \
+            backend/setup.bat backend/relay backend/custom-bridge backend/ai-bot \
+            backend/stt backend/sygnal \
+            windows/publish/win-x64/backend/
+          find windows/publish/win-x64/backend -type d \( -name tests -o -name __pycache__ \) -prune -exec rm -rf {} +
+
+      - name: Build Windows installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc windows/installer/confluo.iss
+
+      - name: Upload Windows x64 installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Confluo-Setup-x64
+          path: windows/publish/installer/Confluo-Setup-x64.exe
+          retention-days: 14
+
+      - name: Upload Windows x64 portable artifact
         uses: actions/upload-artifact@v4
         with:
           name: Confluo-Windows-x64

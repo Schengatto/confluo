@@ -1,15 +1,23 @@
-# Matrix Rust SDK (UniFFI + JNA)
+# Matrix Rust SDK (UniFFI + JNA + rustls-platform-verifier)
 -keep class org.matrix.rustcomponents.** { *; }
 -keep class uniffi.** { *; }
--keep class org.matrix.rustsdk.Android { *; }
+-keep class org.matrix.rustsdk.** { *; }
 -keep,includedescriptorclasses class org.rustls.platformverifier.** { *; }
 
+# JNA reflection (Structure, Library, Callback, PointerType) under R8 full mode
 -keep class com.sun.jna.** { *; }
+-keep class * extends com.sun.jna.Structure { *; }
+-keep class * extends com.sun.jna.PointerType { *; }
+-keep class * implements com.sun.jna.Library { *; }
+-keep class * implements com.sun.jna.Callback { *; }
 -keepclassmembers class * extends com.sun.jna.** { *; }
--keepclassmembers class * implements com.sun.jna.Library { *; }
--keepclassmembers class * implements com.sun.jna.Callback { *; }
 -dontwarn com.sun.jna.**
 -dontwarn java.awt.**
+
+# WebView @JavascriptInterface bridges (e.g. SubitoWebViewDialog)
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
 
 # Kotlinx Serialization
 -keepattributes *Annotation*, InnerClasses, Signature

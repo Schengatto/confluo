@@ -273,6 +273,76 @@ public static class BridgeNetworkDetector
         return null;
     }
 
+    private static readonly HashSet<BridgeNetwork> CustomBridgeSelfGhostNetworks =
+    [
+        BridgeNetwork.Subito,
+        BridgeNetwork.Vinted,
+        BridgeNetwork.Ebay,
+        BridgeNetwork.Airbnb,
+        BridgeNetwork.Wallapop,
+    ];
+
+    public static bool IsOwnCustomBridgeGhost(
+        string senderUserId,
+        string? senderDisplayName,
+        string homeserverDomain)
+    {
+        if (string.IsNullOrWhiteSpace(senderDisplayName) ||
+            !string.Equals(senderDisplayName.Trim(), "Tu", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(homeserverDomain))
+        {
+            return false;
+        }
+
+        var network = DetectBridgeGhostNetwork(senderUserId, homeserverDomain);
+        return network is { } n && CustomBridgeSelfGhostNetworks.Contains(n);
+    }
+
+    public static HashSet<string> FindOwnBridgeGhostIds(
+        Dictionary<BridgeNetwork, List<HashSet<string>>> dmGhostsByNetwork)
+    {
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var roomGhostSets in dmGhostsByNetwork.Values)
+        {
+            var distinctSets = new List<HashSet<string>>();
+            foreach (var set in roomGhostSets)
+            {
+                if (set.Count > 0 && !distinctSets.Any(existing => existing.SetEquals(set)))
+                {
+                    distinctSets.Add(set);
+                }
+            }
+
+            var maximalSets = distinctSets
+                .Where(candidate => !distinctSets.Any(other =>
+                    other.Count > candidate.Count && candidate.IsSubsetOf(other)))
+                .ToList();
+            if (maximalSets.Count < 2)
+            {
+                continue;
+            }
+
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var ghosts in maximalSets)
+            {
+                foreach (var uid in ghosts)
+                {
+                    counts[uid] = counts.TryGetValue(uid, out var current) ? current + 1 : 1;
+                }
+            }
+
+            foreach (var (uid, count) in counts)
+            {
+                if (count >= 2)
+                {
+                    result.Add(uid);
+                }
+            }
+        }
+
+        return result;
+    }
+
     private static string ExtractLocalpart(string lowerUserId)
     {
         var withoutAt = lowerUserId.StartsWith('@') ? lowerUserId[1..] : lowerUserId;

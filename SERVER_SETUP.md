@@ -7,7 +7,7 @@ Confluo parla solo il protocollo **Matrix** (con `matrix-rust-sdk` e Sliding Syn
 ┌──────────────┐  Matrix C-S + Sliding Sync ┌───────────────────────────────┐
 │   Confluo    │ ─────────────────────────▶ │ Synapse ──▶ bridge Mautrix     │
 │              │                            │    │    └─▶ ai-bot (Claude, …)  │
-│  ntfy (UP)   │ ◀───── UnifiedPush ─────── │ ntfy ◀── pusher (gateway push) │
+│  FCM / APNs  │ ◀── Sygnal (event_id_only) ┘    │                           │
 └──────────────┘                            └───────────────────────────────┘
 ```
 
@@ -51,14 +51,14 @@ Nella schermata **Aggiungi Account & Bridge** di Confluo, premendo **Connetti** 
 
 ---
 
-## 3. Notifiche push istantanee (senza Google FCM)
-Confluo usa **UnifiedPush** con **ntfy**, che fa anche da gateway push Matrix: Sygnal non serve.
+## 3. Notifiche push istantanee (FCM / APNs via Sygnal)
+Non serve installare nulla lato server dell'utente:
 
-1. L'app ntfy sul telefono (il *distributore*) dà a Confluo un endpoint, es. `https://ntfy.example.com/upAbC123`.
-2. Confluo registra sul homeserver un pusher HTTP con `app_id` `it.farnararo.confluo`, `pushkey` = endpoint e `url` = `https://ntfy.example.com/_matrix/push/v1/notify` (stesso host dell'endpoint, oppure il gateway indicato nelle Impostazioni).
-3. A ogni messaggio Synapse chiama il gateway (formato `event_id_only`), ntfy inoltra al telefono, Confluo si sveglia e mostra la notifica leggendo i messaggi non letti dal homeserver.
+1. L'app Confluo registra automaticamente sul tuo homeserver un pusher HTTP (`app_id` `it.farnararo.confluo`) verso il gateway **Sygnal** (`https://push.getconfluo.it/_matrix/push/v1/notify`, oppure un gateway Sygnal personalizzato indicato nelle Impostazioni).
+2. A ogni messaggio Synapse invia a Sygnal solo una sveglia silenziosa (`event_id_only`, mai il testo o il mittente).
+3. Sygnal inoltra la sveglia a FCM/APNs, l'app si sveglia e legge i messaggi non letti direttamente dal tuo homeserver.
 
-Il controllo periodico (`PushSyncWorker`, ogni 15 minuti) resta attivo come riserva, ed è l'unico meccanismo se sul telefono non c'è un distributore UnifiedPush.
+Il controllo periodico (`PushSyncWorker`, ogni 15 minuti) resta attivo come riserva se sul dispositivo non sono disponibili i servizi push. Per chi compila l'app in autonomia con le proprie chiavi Firebase/Apple, lo stack di riferimento è in [`backend/sygnal/`](backend/sygnal/README.md).
 
 ---
 
