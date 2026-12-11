@@ -7,6 +7,7 @@ from datetime import date
 from typing import Any, Callable
 
 from ..base import ConnectorError, SessionExpiredError
+from .oversized_mail import is_oversized, message_size, oversized_notice
 from .settings import ALLOWED_IMAP_PORTS, MailAccount
 
 CONNECTION_TIMEOUT_SECONDS = 20
@@ -113,8 +114,17 @@ class ImapMailbox:
         return [uid for uid in found if uid > last_uid]
 
     def fetch(self, uid: int) -> bytes:
-        """Raw RFC 822 bytes of one message, without setting the \\Seen flag."""
-        data = self._uid_command("FETCH", str(uid), "(BODY.PEEK[])")
+        """Raw RFC 822 bytes of one message, without setting the \\Seen flag.
+
+        Above MAX_MESSAGE_BYTES only the headers are downloaded and a notice replaces the body.
+        """
+        size = message_size(self._uid_command("FETCH", str(uid), "(RFC822.SIZE)"))
+        if is_oversized(size):
+            return oversized_notice(self._fetch_section(uid, "BODY.PEEK[HEADER]"), size)
+        return self._fetch_section(uid, "BODY.PEEK[]")
+
+    def _fetch_section(self, uid: int, section: str) -> bytes:
+        data = self._uid_command("FETCH", str(uid), f"({section})")
         for item in data:
             if isinstance(item, tuple):
                 return item[1]
