@@ -30,5 +30,8 @@ def test_registration_example_reserves_email_namespaces():
         entry["regex"] for entry in registration["namespaces"]["users"] if entry["exclusive"]
     }
 
-    assert "@emailbot:.*" in exclusive_regexes
-    assert "@email_.*:.*" in exclusive_regexes
+    expected_networks = ("subito", "vinted", "ebay", "wallapop", "airbnb", "email")
+    for network in expected_networks:
+        assert f"@{network}bot:.*" in exclusive_regexes
+        assert f"@{network}_.*:.*" in exclusive_regexes
+    assert len(registration["namespaces"]["users"]) == 2 * len(expected_networks)
