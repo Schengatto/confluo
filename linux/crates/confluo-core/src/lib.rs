@@ -13,4 +13,4 @@ pub use models::{
 };
 pub use policy::{UrlParts, WebViewHostPolicy};
 pub use recovery::{format_recovery_key, validate_recovery_key, RecoveryKeyError};
-pub use settings::UserSettings;
+pub use settings::{ThemeMode, UserSettings};

@@ -3,40 +3,79 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:conv="using:Confluo.Windows.Converters">
 
-    <!-- Confluo Obsidian Violet Palette -->
-    <Color x:Key="ConfluoBackgroundColor">#FF0E1015</Color>
-    <Color x:Key="ConfluoSurfaceColor">#FF161922</Color>
-    <Color x:Key="ConfluoSurfaceElevatedColor">#FF1F2430</Color>
-    <Color x:Key="ConfluoSurfaceHoverColor">#FF262C3B</Color>
-    <Color x:Key="ConfluoPrimaryColor">#FF7B61FF</Color>
-    <Color x:Key="ConfluoPrimaryHoverColor">#FF8E78FF</Color>
-    <Color x:Key="ConfluoPrimaryPressedColor">#FF664AE8</Color>
-    <Color x:Key="ConfluoPrimaryContainerColor">#FF2D2554</Color>
-    <Color x:Key="ConfluoTextPrimaryColor">#FFF3F4F6</Color>
-    <Color x:Key="ConfluoTextSecondaryColor">#FF9CA3AF</Color>
-    <Color x:Key="ConfluoBorderColor">#FF262B38</Color>
-    <Color x:Key="ConfluoSuccessColor">#FF22C55E</Color>
-    <Color x:Key="ConfluoWarningColor">#FFF59E0B</Color>
-    <Color x:Key="ConfluoErrorColor">#FFEF4444</Color>
+    <ResourceDictionary.ThemeDictionaries>
+        <!-- Confluo Obsidian Violet Dark Palette -->
+        <ResourceDictionary x:Key="Default">
+            <Color x:Key="ConfluoBackgroundColor">#FF0E1015</Color>
+            <Color x:Key="ConfluoSurfaceColor">#FF161922</Color>
+            <Color x:Key="ConfluoSurfaceElevatedColor">#FF1F2430</Color>
+            <Color x:Key="ConfluoSurfaceHoverColor">#FF262C3B</Color>
+            <Color x:Key="ConfluoPrimaryColor">#FF7B61FF</Color>
+            <Color x:Key="ConfluoPrimaryHoverColor">#FF8E78FF</Color>
+            <Color x:Key="ConfluoPrimaryPressedColor">#FF664AE8</Color>
+            <Color x:Key="ConfluoPrimaryContainerColor">#FF2D2554</Color>
+            <Color x:Key="ConfluoTextPrimaryColor">#FFF3F4F6</Color>
+            <Color x:Key="ConfluoTextSecondaryColor">#FF9CA3AF</Color>
+            <Color x:Key="ConfluoBorderColor">#FF262B38</Color>
+            <Color x:Key="ConfluoSuccessColor">#FF22C55E</Color>
+            <Color x:Key="ConfluoWarningColor">#FFF59E0B</Color>
+            <Color x:Key="ConfluoErrorColor">#FFEF4444</Color>
 
-    <SolidColorBrush x:Key="ConfluoBackgroundBrush" Color="{StaticResource ConfluoBackgroundColor}" />
-    <SolidColorBrush x:Key="ConfluoSurfaceBrush" Color="{StaticResource ConfluoSurfaceColor}" />
-    <SolidColorBrush x:Key="ConfluoSurfaceElevatedBrush" Color="{StaticResource ConfluoSurfaceElevatedColor}" />
-    <SolidColorBrush x:Key="ConfluoSurfaceHoverBrush" Color="{StaticResource ConfluoSurfaceHoverColor}" />
-    <SolidColorBrush x:Key="ConfluoPrimaryBrush" Color="{StaticResource ConfluoPrimaryColor}" />
-    <SolidColorBrush x:Key="ConfluoPrimaryHoverBrush" Color="{StaticResource ConfluoPrimaryHoverColor}" />
-    <SolidColorBrush x:Key="ConfluoPrimaryContainerBrush" Color="{StaticResource ConfluoPrimaryContainerColor}" />
-    <SolidColorBrush x:Key="ConfluoTextPrimaryBrush" Color="{StaticResource ConfluoTextPrimaryColor}" />
-    <SolidColorBrush x:Key="ConfluoTextSecondaryBrush" Color="{StaticResource ConfluoTextSecondaryColor}" />
-    <SolidColorBrush x:Key="ConfluoBorderBrush" Color="{StaticResource ConfluoBorderColor}" />
-    <SolidColorBrush x:Key="ConfluoSuccessBrush" Color="{StaticResource ConfluoSuccessColor}" />
-    <SolidColorBrush x:Key="ConfluoWarningBrush" Color="{StaticResource ConfluoWarningColor}" />
-    <SolidColorBrush x:Key="ConfluoErrorBrush" Color="{StaticResource ConfluoErrorColor}" />
+            <SolidColorBrush x:Key="ConfluoBackgroundBrush" Color="{StaticResource ConfluoBackgroundColor}" />
+            <SolidColorBrush x:Key="ConfluoSurfaceBrush" Color="{StaticResource ConfluoSurfaceColor}" />
+            <SolidColorBrush x:Key="ConfluoSurfaceElevatedBrush" Color="{StaticResource ConfluoSurfaceElevatedColor}" />
+            <SolidColorBrush x:Key="ConfluoSurfaceHoverBrush" Color="{StaticResource ConfluoSurfaceHoverColor}" />
+            <SolidColorBrush x:Key="ConfluoPrimaryBrush" Color="{StaticResource ConfluoPrimaryColor}" />
+            <SolidColorBrush x:Key="ConfluoPrimaryHoverBrush" Color="{StaticResource ConfluoPrimaryHoverColor}" />
+            <SolidColorBrush x:Key="ConfluoPrimaryContainerBrush" Color="{StaticResource ConfluoPrimaryContainerColor}" />
+            <SolidColorBrush x:Key="ConfluoTextPrimaryBrush" Color="{StaticResource ConfluoTextPrimaryColor}" />
+            <SolidColorBrush x:Key="ConfluoTextSecondaryBrush" Color="{StaticResource ConfluoTextSecondaryColor}" />
+            <SolidColorBrush x:Key="ConfluoBorderBrush" Color="{StaticResource ConfluoBorderColor}" />
+            <SolidColorBrush x:Key="ConfluoSuccessBrush" Color="{StaticResource ConfluoSuccessColor}" />
+            <SolidColorBrush x:Key="ConfluoWarningBrush" Color="{StaticResource ConfluoWarningColor}" />
+            <SolidColorBrush x:Key="ConfluoErrorBrush" Color="{StaticResource ConfluoErrorColor}" />
 
-    <!-- Override WinUI Accent Brushes to Electric Violet -->
-    <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="{StaticResource ConfluoPrimaryColor}" />
-    <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="{StaticResource ConfluoPrimaryHoverColor}" />
-    <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="{StaticResource ConfluoPrimaryPressedColor}" />
+            <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="{StaticResource ConfluoPrimaryColor}" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="{StaticResource ConfluoPrimaryHoverColor}" />
+            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="{StaticResource ConfluoPrimaryPressedColor}" />
+        </ResourceDictionary>
+
+        <!-- Confluo Crisp Violet Light Palette -->
+        <ResourceDictionary x:Key="Light">
+            <Color x:Key="ConfluoBackgroundColor">#FFF6F7FB</Color>
+            <Color x:Key="ConfluoSurfaceColor">#FFFFFFFF</Color>
+            <Color x:Key="ConfluoSurfaceElevatedColor">#FFECEFF6</Color>
+            <Color x:Key="ConfluoSurfaceHoverColor">#FFE2E6F0</Color>
+            <Color x:Key="ConfluoPrimaryColor">#FF684CE8</Color>
+            <Color x:Key="ConfluoPrimaryHoverColor">#FF583CD8</Color>
+            <Color x:Key="ConfluoPrimaryPressedColor">#FF4B31C2</Color>
+            <Color x:Key="ConfluoPrimaryContainerColor">#FFE7E2FF</Color>
+            <Color x:Key="ConfluoTextPrimaryColor">#FF111827</Color>
+            <Color x:Key="ConfluoTextSecondaryColor">#FF525A6A</Color>
+            <Color x:Key="ConfluoBorderColor">#FFDDE2EC</Color>
+            <Color x:Key="ConfluoSuccessColor">#FF16A34A</Color>
+            <Color x:Key="ConfluoWarningColor">#FFD97706</Color>
+            <Color x:Key="ConfluoErrorColor">#FFDC2626</Color>
+
+            <SolidColorBrush x:Key="ConfluoBackgroundBrush" Color="{StaticResource ConfluoBackgroundColor}" />
+            <SolidColorBrush x:Key="ConfluoSurfaceBrush" Color="{StaticResource ConfluoSurfaceColor}" />
+            <SolidColorBrush x:Key="ConfluoSurfaceElevatedBrush" Color="{StaticResource ConfluoSurfaceElevatedColor}" />
+            <SolidColorBrush x:Key="ConfluoSurfaceHoverBrush" Color="{StaticResource ConfluoSurfaceHoverColor}" />
+            <SolidColorBrush x:Key="ConfluoPrimaryBrush" Color="{StaticResource ConfluoPrimaryColor}" />
+            <SolidColorBrush x:Key="ConfluoPrimaryHoverBrush" Color="{StaticResource ConfluoPrimaryHoverColor}" />
+            <SolidColorBrush x:Key="ConfluoPrimaryContainerBrush" Color="{StaticResource ConfluoPrimaryContainerColor}" />
+            <SolidColorBrush x:Key="ConfluoTextPrimaryBrush" Color="{StaticResource ConfluoTextPrimaryColor}" />
+            <SolidColorBrush x:Key="ConfluoTextSecondaryBrush" Color="{StaticResource ConfluoTextSecondaryColor}" />
+            <SolidColorBrush x:Key="ConfluoBorderBrush" Color="{StaticResource ConfluoBorderColor}" />
+            <SolidColorBrush x:Key="ConfluoSuccessBrush" Color="{StaticResource ConfluoSuccessColor}" />
+            <SolidColorBrush x:Key="ConfluoWarningBrush" Color="{StaticResource ConfluoWarningColor}" />
+            <SolidColorBrush x:Key="ConfluoErrorBrush" Color="{StaticResource ConfluoErrorColor}" />
+
+            <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="{StaticResource ConfluoPrimaryColor}" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="{StaticResource ConfluoPrimaryHoverColor}" />
+            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="{StaticResource ConfluoPrimaryPressedColor}" />
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
 
     <!-- Shared Converters -->
     <conv:HexToBrushConverter x:Key="HexToBrushConverter" />
@@ -48,8 +87,8 @@
 
     <!-- Card Container Style -->
     <Style x:Key="ConfluoCardStyle" TargetType="Border">
-        <Setter Property="Background" Value="{StaticResource ConfluoSurfaceElevatedBrush}" />
-        <Setter Property="BorderBrush" Value="{StaticResource ConfluoBorderBrush}" />
+        <Setter Property="Background" Value="{ThemeResource ConfluoSurfaceElevatedBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource ConfluoBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="12" />
         <Setter Property="Padding" Value="16" />
@@ -57,7 +96,7 @@
 
     <!-- Primary Violet Button -->
     <Style x:Key="ConfluoPrimaryButtonStyle" TargetType="Button">
-        <Setter Property="Background" Value="{StaticResource ConfluoPrimaryBrush}" />
+        <Setter Property="Background" Value="{ThemeResource ConfluoPrimaryBrush}" />
         <Setter Property="Foreground" Value="White" />
         <Setter Property="BorderThickness" Value="0" />
         <Setter Property="CornerRadius" Value="10" />
@@ -65,11 +104,11 @@
         <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
 
-    <!-- Subtle Dark Button -->
+    <!-- Subtle Button -->
     <Style x:Key="ConfluoSubtleButtonStyle" TargetType="Button">
-        <Setter Property="Background" Value="{StaticResource ConfluoSurfaceElevatedBrush}" />
-        <Setter Property="Foreground" Value="{StaticResource ConfluoTextPrimaryBrush}" />
-        <Setter Property="BorderBrush" Value="{StaticResource ConfluoBorderBrush}" />
+        <Setter Property="Background" Value="{ThemeResource ConfluoSurfaceElevatedBrush}" />
+        <Setter Property="Foreground" Value="{ThemeResource ConfluoTextPrimaryBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource ConfluoBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="8" />
         <Setter Property="Padding" Value="12,6" />
@@ -77,9 +116,9 @@
 
     <!-- Compact Pill Chip Button -->
     <Style x:Key="ConfluoChipButtonStyle" TargetType="Button">
-        <Setter Property="Background" Value="{StaticResource ConfluoSurfaceElevatedBrush}" />
-        <Setter Property="Foreground" Value="{StaticResource ConfluoTextSecondaryBrush}" />
-        <Setter Property="BorderBrush" Value="{StaticResource ConfluoBorderBrush}" />
+        <Setter Property="Background" Value="{ThemeResource ConfluoSurfaceElevatedBrush}" />
+        <Setter Property="Foreground" Value="{ThemeResource ConfluoTextSecondaryBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource ConfluoBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="14" />
         <Setter Property="Padding" Value="10,4" />
@@ -93,7 +132,7 @@
         <Setter Property="CornerRadius" Value="12" />
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderThickness" Value="0" />
-        <Setter Property="Foreground" Value="{StaticResource ConfluoTextSecondaryBrush}" />
+        <Setter Property="Foreground" Value="{ThemeResource ConfluoTextSecondaryBrush}" />
         <Setter Property="Padding" Value="0" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />

@@ -25,15 +25,15 @@
 
             <Border
                 Grid.Column="0"
-                Background="{StaticResource ConfluoSurfaceElevatedBrush}"
-                BorderBrush="{StaticResource ConfluoBorderBrush}"
+                Background="{ThemeResource ConfluoSurfaceElevatedBrush}"
+                BorderBrush="{ThemeResource ConfluoBorderBrush}"
                 BorderThickness="1"
                 CornerRadius="8"
                 Padding="10,6">
                 <TextBlock
                     x:Name="CurrentHostText"
                     FontSize="12"
-                    Foreground="{StaticResource ConfluoTextSecondaryBrush}"
+                    Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
                     TextTrimming="CharacterEllipsis" />
             </Border>
 
@@ -57,9 +57,9 @@
         <Border
             Grid.Row="2"
             CornerRadius="10"
-            BorderBrush="{StaticResource ConfluoBorderBrush}"
+            BorderBrush="{ThemeResource ConfluoBorderBrush}"
             BorderThickness="1"
-            Background="{StaticResource ConfluoBackgroundBrush}">
+            Background="{ThemeResource ConfluoBackgroundBrush}">
             <WebView2 x:Name="BridgeWebView" />
         </Border>
     </Grid>

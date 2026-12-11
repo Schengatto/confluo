@@ -47,8 +47,22 @@ public sealed partial class MainWindow : Window
         UpdateSectionVisibility();
         UpdateTabStyles();
         UpdateSyncIndicators();
+        ApplyThemeMode();
 
         _ = _viewModel.TryRestoreSessionAsync();
+    }
+
+    private void ApplyThemeMode()
+    {
+        if (Content is FrameworkElement root)
+        {
+            root.RequestedTheme = _viewModel.ThemeMode switch
+            {
+                ThemeMode.Light => ElementTheme.Light,
+                ThemeMode.Dark => ElementTheme.Dark,
+                _ => ElementTheme.Default,
+            };
+        }
     }
 
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -77,6 +91,9 @@ public sealed partial class MainWindow : Window
             case nameof(ConfluoViewModel.SyncStatus):
             case nameof(ConfluoViewModel.SyncStatusLabel):
                 UpdateSyncIndicators();
+                break;
+            case nameof(ConfluoViewModel.ThemeMode):
+                ApplyThemeMode();
                 break;
             case nameof(ConfluoViewModel.ErrorMessage):
             case nameof(ConfluoViewModel.HasError):

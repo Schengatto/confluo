@@ -1,0 +1,403 @@
+/* Confluo Linux — Crisp Light + Electric Violet Theme */
+
+@define-color window_bg_color #F6F7FB;
+@define-color window_fg_color #111827;
+@define-color view_bg_color #FFFFFF;
+@define-color view_fg_color #111827;
+@define-color headerbar_bg_color #FFFFFF;
+@define-color headerbar_fg_color #111827;
+@define-color headerbar_border_color #DDE2EC;
+@define-color card_bg_color #ECEFF6;
+@define-color card_fg_color #111827;
+@define-color popover_bg_color #FFFFFF;
+@define-color popover_fg_color #111827;
+@define-color dialog_bg_color #FFFFFF;
+@define-color dialog_fg_color #111827;
+@define-color sidebar_bg_color #F0F2F8;
+@define-color sidebar_fg_color #111827;
+@define-color accent_bg_color #684CE8;
+@define-color accent_fg_color #FFFFFF;
+@define-color accent_color #5638D6;
+@define-color success_color #16A34A;
+@define-color warning_color #D97706;
+@define-color error_color #DC2626;
+@define-color borders #DDE2EC;
+
+window,
+.confluo-root {
+    background-color: #F6F7FB;
+    color: #111827;
+}
+
+/* Navigation Rail */
+.confluo-rail {
+    background-color: #ECEFF6;
+    border-right: 1px solid #DDE2EC;
+    padding: 12px 8px;
+}
+
+.confluo-rail-btn {
+    min-width: 48px;
+    min-height: 44px;
+    border-radius: 14px;
+    padding: 6px;
+    color: #525A6A;
+    background: transparent;
+    transition: background-color 150ms ease, color 150ms ease;
+}
+
+.confluo-rail-btn:hover {
+    background-color: #E2E6F0;
+    color: #111827;
+}
+
+.confluo-rail-btn.active {
+    background-color: #E7E2FF;
+    color: #5638D6;
+    box-shadow: inset 0 0 0 1px rgba(104, 76, 232, 0.35);
+}
+
+.confluo-sync-dot {
+    min-width: 10px;
+    min-height: 10px;
+    border-radius: 999px;
+}
+
+.confluo-sync-dot.running { background-color: #16A34A; }
+.confluo-sync-dot.connecting { background-color: #D97706; }
+.confluo-sync-dot.error { background-color: #DC2626; }
+.confluo-sync-dot.offline { background-color: #6B7280; }
+
+/* Inbox Pane */
+.confluo-inbox-pane {
+    background-color: #F0F2F8;
+    border-right: 1px solid #DDE2EC;
+}
+
+.confluo-search-entry {
+    background-color: #FFFFFF;
+    border: 1px solid #DDE2EC;
+    border-radius: 12px;
+    color: #111827;
+    min-height: 36px;
+    padding: 0 10px;
+}
+
+.confluo-search-entry:focus-within {
+    border-color: #684CE8;
+}
+
+.confluo-seg-box {
+    background-color: #FFFFFF;
+    border: 1px solid #DDE2EC;
+    border-radius: 12px;
+    padding: 3px;
+}
+
+.confluo-seg-btn {
+    border-radius: 9px;
+    padding: 5px 10px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #525A6A;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+.confluo-seg-btn:hover {
+    color: #111827;
+}
+
+.confluo-seg-btn.active {
+    background-color: #684CE8;
+    color: #FFFFFF;
+}
+
+.confluo-filter-chip {
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    background-color: #FFFFFF;
+    color: #525A6A;
+    border: 1px solid #DDE2EC;
+    box-shadow: none;
+}
+
+.confluo-filter-chip:hover {
+    background-color: #E2E6F0;
+    color: #111827;
+}
+
+.confluo-filter-chip.active {
+    background-color: #E7E2FF;
+    color: #5638D6;
+    border-color: #684CE8;
+}
+
+.confluo-room-list {
+    background: transparent;
+}
+
+.confluo-room-list row {
+    margin: 2px 8px;
+    border-radius: 12px;
+    padding: 0;
+    background: transparent;
+    transition: background-color 120ms ease;
+}
+
+.confluo-room-list row:hover {
+    background-color: #E5E9F3;
+}
+
+.confluo-room-list row:selected {
+    background-color: #E7E2FF;
+    box-shadow: inset 0 0 0 1px rgba(104, 76, 232, 0.35);
+}
+
+.confluo-avatar {
+    min-width: 40px;
+    min-height: 40px;
+    border-radius: 999px;
+    background-color: #E7E2FF;
+    color: #4E33C7;
+    font-weight: 700;
+    font-size: 14px;
+}
+
+.confluo-avatar-sm {
+    min-width: 34px;
+    min-height: 34px;
+    border-radius: 999px;
+    background-color: #E7E2FF;
+    color: #4E33C7;
+    font-weight: 700;
+    font-size: 12px;
+}
+
+.confluo-net-badge {
+    border-radius: 999px;
+    padding: 1px 6px;
+    font-size: 10px;
+    font-weight: 800;
+    color: #FFFFFF;
+}
+
+.confluo-net-corner {
+    min-width: 18px;
+    min-height: 18px;
+    border-radius: 999px;
+    padding: 0 4px;
+    font-size: 9px;
+    font-weight: 800;
+    color: #FFFFFF;
+    border: 2px solid #F0F2F8;
+}
+
+.confluo-unread-pill {
+    background-color: #684CE8;
+    color: #FFFFFF;
+    border-radius: 999px;
+    min-width: 20px;
+    padding: 1px 7px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.confluo-muted {
+    color: #525A6A;
+}
+
+.confluo-caption {
+    color: #525A6A;
+    font-size: 11.5px;
+}
+
+/* Chat Pane */
+.confluo-chat-pane {
+    background-color: #F6F7FB;
+}
+
+.confluo-chat-header {
+    background-color: #FFFFFF;
+    border-bottom: 1px solid #DDE2EC;
+    min-height: 56px;
+}
+
+.confluo-e2ee-badge {
+    background-color: rgba(22, 163, 74, 0.12);
+    color: #16A34A;
+    border: 1px solid rgba(22, 163, 74, 0.35);
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.confluo-bubble-own {
+    background-color: #684CE8;
+    color: #FFFFFF;
+    border-radius: 18px 18px 5px 18px;
+    padding: 9px 14px;
+    box-shadow: 0 2px 8px rgba(104, 76, 232, 0.18);
+}
+
+.confluo-bubble-in {
+    background-color: #FFFFFF;
+    color: #111827;
+    border: 1px solid #DDE2EC;
+    border-radius: 18px 18px 18px 5px;
+    padding: 9px 14px;
+}
+
+.confluo-bubble-redacted {
+    background-color: #ECEFF6;
+    color: #525A6A;
+    border: 1px dashed #CBD2E1;
+    border-radius: 14px;
+    padding: 7px 12px;
+    font-style: italic;
+}
+
+.confluo-reply-quote {
+    background-color: rgba(17, 24, 39, 0.08);
+    border-left: 3px solid #684CE8;
+    border-radius: 6px;
+    padding: 4px 8px;
+    margin-bottom: 5px;
+}
+
+.confluo-reaction-pill {
+    background-color: #FFFFFF;
+    border: 1px solid #DDE2EC;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 12px;
+    color: #111827;
+}
+
+.confluo-reaction-pill.mine {
+    background-color: #E7E2FF;
+    border-color: #684CE8;
+}
+
+/* Composer */
+.confluo-composer-shell {
+    background-color: #FFFFFF;
+    border: 1px solid #DDE2EC;
+    border-radius: 18px;
+    padding: 6px 8px;
+    margin: 8px 16px 14px 16px;
+}
+
+.confluo-composer-shell:focus-within {
+    border-color: #684CE8;
+    box-shadow: 0 0 0 2px rgba(104, 76, 232, 0.16);
+}
+
+.confluo-composer-text {
+    background: transparent;
+    color: #111827;
+    font-size: 14px;
+}
+
+.confluo-send-btn {
+    background-color: #684CE8;
+    color: #FFFFFF;
+    border-radius: 999px;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0;
+}
+
+.confluo-send-btn:hover {
+    background-color: #583CD8;
+}
+
+.confluo-send-btn:active {
+    background-color: #4B31C2;
+}
+
+.confluo-cmd-chip {
+    background-color: #ECEFF6;
+    border: 1px solid #DDE2EC;
+    color: #5638D6;
+    border-radius: 999px;
+    padding: 3px 11px;
+    font-size: 12px;
+    font-family: monospace;
+}
+
+.confluo-cmd-chip:hover {
+    background-color: #E7E2FF;
+    border-color: #684CE8;
+}
+
+.confluo-context-banner {
+    background-color: #ECEFF6;
+    border-left: 3px solid #684CE8;
+    border-radius: 10px;
+    padding: 6px 10px;
+    margin: 0 16px;
+}
+
+/* Login & Cards */
+.confluo-login-card {
+    background-color: #FFFFFF;
+    border: 1px solid #DDE2EC;
+    border-radius: 22px;
+    padding: 28px 30px;
+    box-shadow: 0 14px 36px rgba(17, 24, 39, 0.08);
+}
+
+.confluo-bridge-card {
+    background-color: #FFFFFF;
+    border: 1px solid #DDE2EC;
+    border-radius: 16px;
+    padding: 14px 16px;
+    transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.confluo-bridge-card:hover {
+    border-color: #684CE8;
+    background-color: #F8F7FF;
+}
+
+.confluo-status-pill {
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.confluo-status-pill.connected {
+    background-color: rgba(22, 163, 74, 0.14);
+    color: #16A34A;
+}
+
+.confluo-status-pill.disconnected {
+    background-color: rgba(82, 90, 106, 0.12);
+    color: #525A6A;
+}
+
+.confluo-primary-btn {
+    background-color: #684CE8;
+    color: #FFFFFF;
+    border-radius: 999px;
+    font-weight: 700;
+    padding: 8px 18px;
+}
+
+.confluo-primary-btn:hover {
+    background-color: #583CD8;
+}
+
+.confluo-error-banner {
+    background-color: rgba(220, 38, 38, 0.12);
+    color: #B91C1C;
+    border: 1px solid rgba(220, 38, 38, 0.35);
+    border-radius: 12px;
+    padding: 8px 12px;
+}

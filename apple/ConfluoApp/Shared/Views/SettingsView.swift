@@ -10,6 +10,7 @@ public struct SettingsView: View {
     @State private var recoveryStatusMessage: String?
     @State private var recoveryStatusIsError: Bool = false
     @AppStorage("confluo.pushGatewayURL") private var pushGatewayURL: String = ""
+    @AppStorage(ThemeMode.userDefaultsKey) private var themeModeRaw: String = ThemeMode.system.rawValue
     private let recoveryKeyStore = KeychainRecoveryKeyStore()
 
     public init(store: ConfluoStore) {
@@ -20,6 +21,7 @@ public struct SettingsView: View {
         ScrollView {
             VStack(spacing: 18) {
                 accountCard
+                appearanceCard
                 syncAndSecurityCard
                 notificationsCard
                 logoutCard
@@ -86,6 +88,31 @@ public struct SettingsView: View {
                 Spacer()
                 SyncStatusPill(status: store.syncStatus)
             }
+        }
+        .padding(16)
+        .background(cardBackground)
+    }
+
+    private var appearanceCard: some View {
+        let selection = Binding<ThemeMode>(
+            get: { ThemeMode.from(rawValue: themeModeRaw) },
+            set: { themeModeRaw = $0.rawValue }
+        )
+        return VStack(alignment: .leading, spacing: 10) {
+            Label("Tema", systemImage: "circle.lefthalf.filled")
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(ConfluoColors.textPrimary)
+
+            Text("Scegli il tema dell'app o segui quello di sistema.")
+                .font(.caption)
+                .foregroundStyle(ConfluoColors.textSecondary)
+
+            Picker("Tema", selection: selection) {
+                ForEach(ThemeMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
         }
         .padding(16)
         .background(cardBackground)

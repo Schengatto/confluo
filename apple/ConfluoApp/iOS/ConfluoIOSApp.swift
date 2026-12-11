@@ -18,12 +18,13 @@ final class ConfluoAppDelegate: NSObject, UIApplicationDelegate {
 struct ConfluoIOSApp: App {
     @UIApplicationDelegateAdaptor(ConfluoAppDelegate.self) private var appDelegate
     @State private var store = ConfluoStore()
+    @AppStorage(ThemeMode.userDefaultsKey) private var themeModeRaw: String = ThemeMode.system.rawValue
     private let pushRegistrar = APNsPushRegistrar()
 
     var body: some Scene {
         WindowGroup {
             ConfluoIOSRootView(store: store)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(ThemeMode.from(rawValue: themeModeRaw).preferredColorScheme)
                 .tint(ConfluoColors.primary)
                 .task {
                     configureNotifications()

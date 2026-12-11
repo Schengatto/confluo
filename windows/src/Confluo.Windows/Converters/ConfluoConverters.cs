@@ -100,11 +100,19 @@ public sealed class MessageAlignmentConverter : IValueConverter
 
 public sealed class MessageBubbleBrushConverter : IValueConverter
 {
-    private static readonly SolidColorBrush OwnBrush = new(Color.FromArgb(255, 0x7B, 0x61, 0xFF));
-    private static readonly SolidColorBrush IncomingBrush = new(Color.FromArgb(255, 0x1F, 0x24, 0x30));
+    private static readonly SolidColorBrush FallbackOwnBrush = new(Color.FromArgb(255, 0x7B, 0x61, 0xFF));
+    private static readonly SolidColorBrush FallbackIncomingBrush = new(Color.FromArgb(255, 0x1F, 0x24, 0x30));
 
-    public object Convert(object value, Type targetType, object parameter, string language) =>
-        value is bool isOwn && isOwn ? OwnBrush : IncomingBrush;
+    public object Convert(object value, Type targetType, object parameter, string language)
+    {
+        var isOwn = value is bool b && b;
+        var key = isOwn ? "ConfluoPrimaryBrush" : "ConfluoSurfaceElevatedBrush";
+        if (Application.Current?.Resources.TryGetValue(key, out var resource) == true && resource is Brush brush)
+        {
+            return brush;
+        }
+        return isOwn ? FallbackOwnBrush : FallbackIncomingBrush;
+    }
 
     public object ConvertBack(object value, Type targetType, object parameter, string language) =>
         throw new NotSupportedException();
