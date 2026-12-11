@@ -85,7 +85,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item windows/publish/installer/Confluo-Setup-x64.exe dist/Confluo-Setup-x64.exe
-          Compress-Archive -Path windows/publish/win-x64/* -DestinationPath dist/confluo-windows-x64.zip -Force
+          Compress-Archive -Path windows/publish/win-x64/* -DestinationPath dist/Confluo-Windows-x64.zip -Force
 
       - name: Upload Windows packages to GitHub Release
         shell: bash
@@ -96,5 +96,5 @@ jobs:
           gh release upload "$TAG" \
             --repo "${{ github.repository }}" \
             dist/Confluo-Setup-x64.exe \
-            dist/confluo-windows-x64.zip \
+            dist/Confluo-Windows-x64.zip \
             --clobber
