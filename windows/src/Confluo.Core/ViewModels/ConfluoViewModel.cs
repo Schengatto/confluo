@@ -1938,7 +1938,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
         {
             if (room.IsBridgeBotRoom &&
                 room.Network != BridgeNetwork.Matrix &&
-                BridgeNetworkCatalog.Get(room.Network).Category != BridgeCategory.Ai &&
+                room.Network.GetInfo().Category != BridgeCategory.Ai &&
                 IsBotLogoutMessage(room.LastMessage))
             {
                 loggedOutNets.Add(room.Network);
@@ -1992,7 +1992,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
         {
             CancelBridgeCleanup(network);
 
-            var info = BridgeNetworkCatalog.Get(network);
+            var info = network.GetInfo();
             var toRemove = _roomsById.Values
                 .Where(r => r.Network == network && (info.Category == BridgeCategory.Ai || !r.IsBridgeBotRoom))
                 .Select(r => r.Id)
