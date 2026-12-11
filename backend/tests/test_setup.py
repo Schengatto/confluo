@@ -523,11 +523,11 @@ class TestConfluoSetup(unittest.TestCase):
                 "POSTGRES_DB=synapse\n",
                 encoding="utf-8",
             )
-            calls: list[list[str]] = []
+            calls: list[tuple[list[str], str | None]] = []
             emitted: list[str] = []
 
-            def fake_run(cmd: list[str], **_kwargs: object) -> mock.MagicMock:
-                calls.append(cmd)
+            def fake_run(cmd: list[str], **kwargs: object) -> mock.MagicMock:
+                calls.append((cmd, kwargs.get("input_text")))  # type: ignore[arg-type]
                 res = mock.MagicMock()
                 res.returncode = 0
                 res.stderr = ""
@@ -540,15 +540,18 @@ class TestConfluoSetup(unittest.TestCase):
             with mock.patch.object(setup, "BACKEND_DIR", backend), \
                     mock.patch.object(setup, "run_cmd", side_effect=fake_run), \
                     mock.patch("builtins.print", side_effect=lambda *a, **k: emitted.append(" ".join(map(str, a)))):
-                rc = setup.reset_matrix_password("@Lorenzo:u-1.relay.getconfluo.it", "StrongPass123", json_events=True)
+                rc = setup.reset_matrix_password("@Lorenzo:u-1.relay.getconfluo.it", "-StrongPass123", json_events=True)
 
             self.assertEqual(rc, 0)
             self.assertEqual(len(calls), 2)
-            self.assertIn("hash_password", calls[0])
-            self.assertIn("psql", calls[1])
-            self.assertIn("target_user=@lorenzo:u-1.relay.getconfluo.it", calls[1])
-            self.assertIn("pw_hash=$2b$12$fakehashvalue", calls[1])
-            self.assertTrue(any('"event": "ready"' in line and '"StrongPass123"' in line for line in emitted))
+            self.assertIn("hash_password", calls[0][0])
+            self.assertIn("-p=-StrongPass123", calls[0][0])
+            self.assertIn("psql", calls[1][0])
+            self.assertNotIn("-c", calls[1][0])
+            self.assertIn("target_user=@lorenzo:u-1.relay.getconfluo.it", calls[1][0])
+            self.assertIn("pw_hash=$2b$12$fakehashvalue", calls[1][0])
+            self.assertIn(":'pw_hash'", calls[1][1] or "")
+            self.assertTrue(any('"event": "ready"' in line and "-StrongPass123" not in line for line in emitted))
 
     def test_reset_matrix_password_rejects_short_password_and_missing_user(self) -> None:
         with self.assertRaises(ValueError):

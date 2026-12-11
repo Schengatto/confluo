@@ -1,6 +1,6 @@
 use crate::models::BridgeNetwork;
 use serde::Deserialize;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -97,8 +97,7 @@ pub fn build_setup_argv(req: &BackendSetupRequest) -> (String, Vec<String>) {
         py_args.push(req.domain.trim().to_string());
     }
     if !req.admin_password.is_empty() {
-        py_args.push("--admin-password".to_string());
-        py_args.push(req.admin_password.clone());
+        py_args.push("--admin-password-stdin".to_string());
     }
     if !req.profiles.is_empty() {
         py_args.push("--profiles".to_string());
@@ -231,7 +230,85 @@ where
     F: FnMut(SetupEvent) + Send + 'static,
 {
     let (program, argv) = build_setup_argv(req);
-    run_setup_command(program, argv, on_event).await
+    let stdin_payload = if req.admin_password.is_empty() {
+        None
+    } else {
+        Some(format!("{}\n", req.admin_password))
+    };
+    run_setup_command(program, argv, stdin_payload, on_event).await
+}
+
+pub const MIN_ADMIN_PASSWORD_LEN: usize = 8;
+
+pub fn validate_admin_password(password: &str, confirm: &str) -> Result<(), &'static str> {
+    if password.is_empty() {
+        return Err("Inserisci una password admin.");
+    }
+    if password.chars().count() < MIN_ADMIN_PASSWORD_LEN {
+        return Err("La password deve avere almeno 8 caratteri.");
+    }
+    if confirm.is_empty() {
+        return Err("Conferma la password admin.");
+    }
+    if password != confirm {
+        return Err("Le password non coincidono.");
+    }
+    Ok(())
+}
+
+pub fn build_reset_password_argv(
+    target: &SetupTarget,
+    username: &str,
+) -> (String, Vec<String>) {
+    let py_args = vec![
+        "--reset-password".to_string(),
+        "--admin-user".to_string(),
+        username.trim().to_string(),
+        "--admin-password-stdin".to_string(),
+        "--json-events".to_string(),
+    ];
+    match target {
+        SetupTarget::LocalDocker { script_path } => {
+            let mut argv = vec![script_path.to_string_lossy().into_owned()];
+            argv.extend(py_args);
+            ("python3".to_string(), argv)
+        }
+        SetupTarget::SshRemote {
+            destination,
+            remote_script,
+        } => {
+            let script_arg = if let Some(rest) = remote_script.strip_prefix("~/") {
+                format!("\"$HOME/\"{}", shell_quote(rest))
+            } else {
+                shell_quote(remote_script)
+            };
+            let mut remote_parts = vec!["python3".to_string(), script_arg];
+            remote_parts.extend(py_args.into_iter().map(|a| shell_quote(&a)));
+            (
+                "ssh".to_string(),
+                vec![
+                    "-o".to_string(),
+                    "BatchMode=yes".to_string(),
+                    "--".to_string(),
+                    destination.trim().to_string(),
+                    remote_parts.join(" "),
+                ],
+            )
+        }
+    }
+}
+
+pub async fn run_reset_password<F>(
+    target: &SetupTarget,
+    username: &str,
+    new_password: &str,
+    on_event: F,
+) -> Result<(), String>
+where
+    F: FnMut(SetupEvent) + Send + 'static,
+{
+    let (program, argv) = build_reset_password_argv(target, username);
+    run_setup_command(program, argv, Some(format!("{new_password}\n")), on_event).await
 }
 
 pub async fn run_add_profile<F>(
@@ -243,24 +320,35 @@ where
     F: FnMut(SetupEvent) + Send + 'static,
 {
     let (program, argv) = build_add_profile_argv(target, profile);
-    run_setup_command(program, argv, on_event).await
+    run_setup_command(program, argv, None, on_event).await
 }
 
 async fn run_setup_command<F>(
     program: String,
     argv: Vec<String>,
+    stdin_payload: Option<String>,
     mut on_event: F,
 ) -> Result<(), String>
 where
     F: FnMut(SetupEvent) + Send + 'static,
 {
     tokio::task::spawn_blocking(move || {
-        let mut child = Command::new(&program)
-            .args(&argv)
+        let mut cmd = Command::new(&program);
+        cmd.args(&argv)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        if stdin_payload.is_some() {
+            cmd.stdin(Stdio::piped());
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("Impossibile avviare {program}: {e}"))?;
+
+        if let Some(payload) = stdin_payload {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(payload.as_bytes());
+            }
+        }
 
         let stdout = child
             .stdout
@@ -350,6 +438,38 @@ mod tests {
         assert_eq!(argv[3], "user@192.168.1.10");
         assert!(argv[4].contains("'--access-mode' 'tailscale'"));
         assert!(argv[4].contains("\"$HOME/\"'confluo/backend/confluo_setup.py'"));
+    }
+
+    #[test]
+    fn validates_admin_password_and_confirm() {
+        assert!(validate_admin_password("", "").is_err());
+        assert!(validate_admin_password("short77", "short77").is_err());
+        assert!(validate_admin_password("StrongPass1", "").is_err());
+        assert!(validate_admin_password("StrongPass1", "Different1").is_err());
+        assert!(validate_admin_password("StrongPass1", "StrongPass1").is_ok());
+    }
+
+    #[test]
+    fn builds_reset_password_argv_for_local_and_ssh() {
+        let local = SetupTarget::LocalDocker {
+            script_path: PathBuf::from("/opt/confluo/backend/confluo_setup.py"),
+        };
+        let (bin, argv) = build_reset_password_argv(&local, "lorenzo");
+        assert_eq!(bin, "python3");
+        assert!(argv.contains(&"--reset-password".to_string()));
+        assert!(argv.contains(&"lorenzo".to_string()));
+        assert!(argv.contains(&"--admin-password-stdin".to_string()));
+        assert!(argv.contains(&"--json-events".to_string()));
+
+        let ssh = SetupTarget::SshRemote {
+            destination: "user@server".into(),
+            remote_script: "~/confluo/backend/confluo_setup.py".into(),
+        };
+        let (ssh_bin, ssh_argv) = build_reset_password_argv(&ssh, "lorenzo");
+        assert_eq!(ssh_bin, "ssh");
+        let remote_cmd = ssh_argv.last().unwrap();
+        assert!(remote_cmd.contains("--reset-password"));
+        assert!(remote_cmd.contains("--admin-password-stdin"));
     }
 
     #[test]

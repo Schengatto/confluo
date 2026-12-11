@@ -632,12 +632,14 @@ def run_cmd(
     cwd: Path = BACKEND_DIR,
     check: bool = True,
     capture: bool = False,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Esegue un comando stampando errori chiari in caso di fallimento."""
     return subprocess.run(
         args,
         cwd=str(cwd),
         text=True,
+        input=input_text,
         capture_output=capture,
         check=check,
     )
@@ -685,11 +687,11 @@ def prompt_interactive(detected_ts_domain: str | None) -> SetupConfig:
 
     admin_user = input("Username admin Matrix [lorenzo]: ").strip() or "lorenzo"
     while True:
-        admin_password = getpass.getpass("Password admin (min. 8 caratteri): ").strip()
+        admin_password = getpass.getpass("Password admin (min. 8 caratteri): ")
         if len(admin_password) < 8:
             print("  La password deve avere almeno 8 caratteri.")
             continue
-        confirm_password = getpass.getpass("Conferma password admin: ").strip()
+        confirm_password = getpass.getpass("Conferma password admin: ")
         if admin_password != confirm_password:
             print("  Le password non coincidono. Riprova.")
             continue
@@ -1066,6 +1068,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--domain", help="Hostname Tailscale o dominio (es. pc-casa.tail1234.ts.net)")
     parser.add_argument("--admin-user", default="lorenzo", help="Username admin Matrix")
     parser.add_argument("--admin-password", default="", help="Password admin Matrix (vuoto = generata)")
+    parser.add_argument(
+        "--admin-password-stdin",
+        action="store_true",
+        help="Legge la password admin da stdin (evita di esporla negli argomenti di processo)",
+    )
     parser.add_argument("--profiles", default="", help="Profili separati da virgola (es. whatsapp,custom,stt; vuoto o 'none' = solo core)")
     parser.add_argument(
         "--add-profile",
@@ -1132,7 +1139,7 @@ def reset_matrix_password(
     hash_res = run_cmd(
         [
             "docker", "compose", "exec", "-T", "synapse",
-            "hash_password", "-c", "/data/homeserver.yaml", "-p", new_password,
+            "hash_password", "-c", "/data/homeserver.yaml", f"-p={new_password}",
         ],
         check=False,
         capture=True,
@@ -1140,7 +1147,8 @@ def reset_matrix_password(
     if hash_res.returncode != 0:
         detail = (hash_res.stderr or hash_res.stdout).strip()
         raise SystemExit(f"Impossibile generare l'hash della password su Synapse: {detail}")
-    pw_hash = hash_res.stdout.strip().splitlines()[-1].strip()
+    hash_lines = hash_res.stdout.strip().splitlines()
+    pw_hash = hash_lines[-1].strip() if hash_lines else ""
     if not pw_hash:
         raise SystemExit("Hash password vuoto restituito da Synapse.")
 
@@ -1152,10 +1160,10 @@ def reset_matrix_password(
             "-v", "ON_ERROR_STOP=1",
             "-v", f"target_user={matrix_id}",
             "-v", f"pw_hash={pw_hash}",
-            "-c", "UPDATE users SET password_hash = :'pw_hash' WHERE name = :'target_user';",
         ],
         check=False,
         capture=True,
+        input_text="UPDATE users SET password_hash = :'pw_hash' WHERE name = :'target_user';\n",
     )
     if sql_res.returncode != 0:
         detail = (sql_res.stderr or sql_res.stdout).strip()
@@ -1170,7 +1178,6 @@ def reset_matrix_password(
             "ready",
             homeserver=homeserver_url,
             username=localpart,
-            admin_password=new_password,
         )
     else:
         print(f"Password aggiornata per {matrix_id}.")
@@ -1330,18 +1337,20 @@ def main(argv: list[str] | None = None) -> int:
         return run_healthcheck()
     if args.pair:
         return run_pair_from_env(json_events=args.json_events)
+    if args.admin_password_stdin:
+        args.admin_password = sys.stdin.readline().rstrip("\r\n")
     if args.reset_password:
         check_prerequisites()
         new_password = args.admin_password
         if not new_password:
             if args.non_interactive or args.json_events:
-                raise SystemExit("Specifica --admin-password (almeno 8 caratteri) con --reset-password.")
+                raise SystemExit("Specifica --admin-password o --admin-password-stdin (almeno 8 caratteri) con --reset-password.")
             while True:
-                new_password = getpass.getpass("Nuova password admin (min. 8 caratteri): ").strip()
+                new_password = getpass.getpass("Nuova password admin (min. 8 caratteri): ")
                 if len(new_password) < 8:
                     print("  La password deve avere almeno 8 caratteri.")
                     continue
-                confirm_password = getpass.getpass("Conferma nuova password admin: ").strip()
+                confirm_password = getpass.getpass("Conferma nuova password admin: ")
                 if new_password != confirm_password:
                     print("  Le password non coincidono. Riprova.")
                     continue

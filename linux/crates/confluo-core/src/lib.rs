@@ -23,9 +23,10 @@ pub use policy::{UrlParts, WebViewHostPolicy};
 pub use recovery::{format_recovery_key, validate_recovery_key, RecoveryKeyError};
 pub use settings::{ThemeMode, UserSettings};
 pub use setup::{
-    build_add_profile_argv, build_setup_argv, docker_profile_for, is_local_backend_configured,
-    locate_local_setup_script, parse_setup_event_line, run_add_profile, run_backend_setup,
-    AccessMode, BackendSetupRequest, SetupEvent, SetupTarget,
+    build_add_profile_argv, build_reset_password_argv, build_setup_argv, docker_profile_for,
+    is_local_backend_configured, locate_local_setup_script, parse_setup_event_line,
+    run_add_profile, run_backend_setup, run_reset_password, validate_admin_password, AccessMode,
+    BackendSetupRequest, SetupEvent, SetupTarget, MIN_ADMIN_PASSWORD_LEN,
 };
 pub use source_wizard::{
     bridge_command_prefix, classify_bot_message, compose_phone_number,
