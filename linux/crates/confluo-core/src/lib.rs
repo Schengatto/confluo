@@ -19,7 +19,7 @@ pub use pairing::{
 };
 pub use policy::{UrlParts, WebViewHostPolicy};
 pub use recovery::{format_recovery_key, validate_recovery_key, RecoveryKeyError};
-pub use settings::UserSettings;
+pub use settings::{ThemeMode, UserSettings};
 pub use setup::{
     build_setup_argv, locate_local_setup_script, parse_setup_event_line, run_backend_setup,
     AccessMode, BackendSetupRequest, SetupEvent, SetupTarget,

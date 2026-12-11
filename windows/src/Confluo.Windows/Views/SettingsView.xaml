@@ -3,18 +3,18 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <ScrollViewer Background="{StaticResource ConfluoBackgroundBrush}" Padding="28,24">
+    <ScrollViewer Background="{ThemeResource ConfluoBackgroundBrush}" Padding="28,24">
         <StackPanel Spacing="20" MaxWidth="740" HorizontalAlignment="Left">
             <StackPanel Spacing="6">
                 <TextBlock
                     Text="Impostazioni"
                     FontSize="26"
                     FontWeight="Bold"
-                    Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
+                    Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
                 <TextBlock
                     Text="Gestisci il tuo account Matrix, la cifratura end-to-end e le preferenze desktop di Windows."
                     FontSize="13"
-                    Foreground="{StaticResource ConfluoTextSecondaryBrush}" />
+                    Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
             </StackPanel>
 
             <!-- Account Card -->
@@ -31,18 +31,18 @@
                                 Text="Account Matrix"
                                 FontSize="15"
                                 FontWeight="SemiBold"
-                                Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
+                                Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
                             <TextBlock
                                 x:Name="UserIdText"
                                 FontSize="14"
-                                Foreground="{StaticResource ConfluoPrimaryBrush}"
+                                Foreground="{ThemeResource ConfluoPrimaryBrush}"
                                 FontWeight="SemiBold" />
                         </StackPanel>
 
                         <Border
                             Grid.Column="1"
-                            Background="{StaticResource ConfluoSurfaceBrush}"
-                            BorderBrush="{StaticResource ConfluoBorderBrush}"
+                            Background="{ThemeResource ConfluoSurfaceBrush}"
+                            BorderBrush="{ThemeResource ConfluoBorderBrush}"
                             BorderThickness="1"
                             CornerRadius="10"
                             Padding="10,4"
@@ -52,12 +52,12 @@
                                 <TextBlock
                                     x:Name="SyncLabelText"
                                     FontSize="12"
-                                    Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
+                                    Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
                             </StackPanel>
                         </Border>
                     </Grid>
 
-                    <Border Height="1" Background="{StaticResource ConfluoBorderBrush}" />
+                    <Border Height="1" Background="{ThemeResource ConfluoBorderBrush}" />
 
                     <Grid ColumnSpacing="24">
                         <Grid.ColumnDefinitions>
@@ -66,13 +66,13 @@
                         </Grid.ColumnDefinitions>
 
                         <StackPanel Grid.Column="0" Spacing="2">
-                            <TextBlock Text="Homeserver" FontSize="11" Foreground="{StaticResource ConfluoTextSecondaryBrush}" />
-                            <TextBlock x:Name="HomeserverText" FontSize="13" Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
+                            <TextBlock Text="Homeserver" FontSize="11" Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
+                            <TextBlock x:Name="HomeserverText" FontSize="13" Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
                         </StackPanel>
 
                         <StackPanel Grid.Column="1" Spacing="2">
-                            <TextBlock Text="ID Dispositivo" FontSize="11" Foreground="{StaticResource ConfluoTextSecondaryBrush}" />
-                            <TextBlock x:Name="DeviceIdText" FontSize="13" Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
+                            <TextBlock Text="ID Dispositivo" FontSize="11" Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
+                            <TextBlock x:Name="DeviceIdText" FontSize="13" Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
                         </StackPanel>
                     </Grid>
                 </StackPanel>
@@ -126,11 +126,11 @@
                         Text="Chiave di recupero E2EE"
                         FontSize="15"
                         FontWeight="SemiBold"
-                        Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
+                        Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
                     <TextBlock
                         Text="Inserisci la tua Security Key Matrix per preparare il ripristino delle chiavi di backup delle chat cifrate."
                         FontSize="12"
-                        Foreground="{StaticResource ConfluoTextSecondaryBrush}"
+                        Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
                         TextWrapping="Wrap" />
 
                     <Grid ColumnSpacing="10">
@@ -166,7 +166,7 @@
                         Text="Preferenze Windows"
                         FontSize="15"
                         FontWeight="SemiBold"
-                        Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
+                        Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
 
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -174,8 +174,30 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Spacing="2">
-                            <TextBlock Text="Notifiche desktop Windows" FontSize="13" Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
-                            <TextBlock Text="Mostra notifiche native di Windows quando arrivano nuovi messaggi." FontSize="12" Foreground="{StaticResource ConfluoTextSecondaryBrush}" />
+                            <TextBlock Text="Tema" FontSize="13" Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
+                            <TextBlock Text="Scegli il tema dell'app o segui quello di sistema." FontSize="12" Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
+                        </StackPanel>
+                        <ComboBox
+                            x:Name="ThemeModeCombo"
+                            Grid.Column="1"
+                            MinWidth="130"
+                            SelectionChanged="ThemeModeCombo_SelectionChanged">
+                            <ComboBoxItem Content="Sistema" Tag="System" />
+                            <ComboBoxItem Content="Chiaro" Tag="Light" />
+                            <ComboBoxItem Content="Scuro" Tag="Dark" />
+                        </ComboBox>
+                    </Grid>
+
+                    <Border Height="1" Background="{ThemeResource ConfluoBorderBrush}" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="Notifiche desktop Windows" FontSize="13" Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
+                            <TextBlock Text="Mostra notifiche native di Windows quando arrivano nuovi messaggi." FontSize="12" Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
                         </StackPanel>
                         <ToggleSwitch
                             x:Name="NotificationsToggle"
@@ -185,7 +207,7 @@
                             Toggled="NotificationsToggle_Toggled" />
                     </Grid>
 
-                    <Border Height="1" Background="{StaticResource ConfluoBorderBrush}" />
+                    <Border Height="1" Background="{ThemeResource ConfluoBorderBrush}" />
 
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -193,8 +215,8 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Spacing="2">
-                            <TextBlock Text="Avvia con Windows" FontSize="13" Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
-                            <TextBlock Text="Avvia automaticamente Confluo all'accesso su Windows." FontSize="12" Foreground="{StaticResource ConfluoTextSecondaryBrush}" />
+                            <TextBlock Text="Avvia con Windows" FontSize="13" Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
+                            <TextBlock Text="Avvia automaticamente Confluo all'accesso su Windows." FontSize="12" Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
                         </StackPanel>
                         <ToggleSwitch
                             x:Name="StartupToggle"
@@ -218,16 +240,16 @@
                             Text="Disconnetti sessione"
                             FontSize="15"
                             FontWeight="SemiBold"
-                            Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
+                            Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
                         <TextBlock
                             Text="Rimuove il token di accesso cifrato da questo PC Windows e termina la sincronizzazione."
                             FontSize="12"
-                            Foreground="{StaticResource ConfluoTextSecondaryBrush}" />
+                            Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
                     </StackPanel>
                     <Button
                         Grid.Column="1"
                         Content="Esci"
-                        Background="{StaticResource ConfluoErrorBrush}"
+                        Background="{ThemeResource ConfluoErrorBrush}"
                         Foreground="White"
                         CornerRadius="10"
                         Padding="18,8"

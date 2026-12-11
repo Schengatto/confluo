@@ -112,6 +112,8 @@ import it.farnararo.confluo.ui.components.UserAvatar
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoDivider
 import it.farnararo.confluo.ui.theme.ConfluoError
+import it.farnararo.confluo.ui.theme.ConfluoIncomingLinkThemeColor
+import it.farnararo.confluo.ui.theme.ConfluoOnPrimary
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
 import it.farnararo.confluo.ui.theme.ConfluoSurface
 import it.farnararo.confluo.ui.theme.ConfluoSurfaceElevated
@@ -947,6 +949,8 @@ private fun MessageBubble(
                     onLongClick = { menuExpanded = true },
                 ),
             ) {
+                val bubbleContentColor = if (message.isOwn) ConfluoOnPrimary else ConfluoTextPrimary
+                val bubbleSecondaryColor = if (message.isOwn) ConfluoOnPrimary.copy(alpha = 0.78f) else ConfluoTextSecondary
                 Column(modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 5.dp)) {
                     if (!message.isOwn && !isDirectRoom) {
                         Text(
@@ -965,13 +969,15 @@ private fun MessageBubble(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Color.Black.copy(alpha = 0.2f))
+                                .background(
+                                    if (message.isOwn) Color.Black.copy(alpha = 0.2f) else ConfluoDivider.copy(alpha = 0.6f),
+                                )
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                         ) {
                             if (message.replyToSender != null) {
                                 Text(
                                     text = message.replyToSender,
-                                    color = Color.White,
+                                    color = bubbleContentColor,
                                     fontSize = 11.sp,
                                     lineHeight = 14.sp,
                                     letterSpacing = 0.sp,
@@ -982,7 +988,7 @@ private fun MessageBubble(
                             }
                             Text(
                                 text = message.replyToBody,
-                                color = Color.White.copy(alpha = 0.8f),
+                                color = bubbleSecondaryColor,
                                 fontSize = 12.sp,
                                 lineHeight = 15.sp,
                                 letterSpacing = 0.sp,
@@ -993,7 +999,7 @@ private fun MessageBubble(
                         Spacer(modifier = Modifier.height(4.dp))
                     }
 
-                    val linkColor = if (message.isOwn) Color.White else ConfluoIncomingLinkColor
+                    val linkColor = if (message.isOwn) ConfluoOnPrimary else ConfluoIncomingLinkThemeColor
                     val inlineMetaModifier = if (message.replyToBody != null) Modifier.fillMaxWidth() else Modifier
                     when (message.kind) {
                         MessageKind.IMAGE -> {
@@ -1008,7 +1014,7 @@ private fun MessageBubble(
                                     text = {
                                         LinkifiedMessageText(
                                             text = message.body,
-                                            color = Color.White,
+                                            color = bubbleContentColor,
                                             linkColor = linkColor,
                                             fontSize = MESSAGE_TEXT_SIZE,
                                             lineHeight = MESSAGE_TEXT_LINE_HEIGHT,
@@ -1036,6 +1042,7 @@ private fun MessageBubble(
                             MatrixAudioAttachment(
                                 label = message.filename ?: "Messaggio vocale",
                                 source = message.mediaSource,
+                                contentColor = bubbleContentColor,
                                 onLoadMedia = onLoadMedia,
                             )
                             Spacer(modifier = Modifier.height(2.dp))
@@ -1048,11 +1055,11 @@ private fun MessageBubble(
                         }
                         MessageKind.FILE, MessageKind.VIDEO -> {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.AttachFile, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.AttachFile, contentDescription = null, tint = bubbleContentColor, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = message.filename ?: message.body,
-                                    color = Color.White,
+                                    color = bubbleContentColor,
                                     fontSize = MESSAGE_TEXT_SIZE,
                                     lineHeight = MESSAGE_TEXT_LINE_HEIGHT,
                                     letterSpacing = 0.sp,
@@ -1072,7 +1079,7 @@ private fun MessageBubble(
                                 text = {
                                     Text(
                                         text = message.body,
-                                        color = Color.White.copy(alpha = 0.6f),
+                                        color = bubbleSecondaryColor,
                                         fontSize = MESSAGE_TEXT_SIZE,
                                         lineHeight = MESSAGE_TEXT_LINE_HEIGHT,
                                         letterSpacing = 0.sp,
@@ -1093,7 +1100,7 @@ private fun MessageBubble(
                                 text = {
                                     LinkifiedMessageText(
                                         text = message.body,
-                                        color = Color.White,
+                                        color = bubbleContentColor,
                                         linkColor = linkColor,
                                         fontSize = MESSAGE_TEXT_SIZE,
                                         lineHeight = MESSAGE_TEXT_LINE_HEIGHT,
@@ -1272,6 +1279,8 @@ private fun MessageMetaRow(
     isBookmarked: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val metaColor = if (message.isOwn) ConfluoOnPrimary.copy(alpha = 0.72f) else ConfluoTextSecondary
+    val metaStrongColor = if (message.isOwn) ConfluoOnPrimary.copy(alpha = 0.88f) else ConfluoTextPrimary.copy(alpha = 0.8f)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.End,
@@ -1280,7 +1289,7 @@ private fun MessageMetaRow(
         if (showNetworkBadge && message.network != null) {
             Text(
                 text = "${message.network.shortLabel} • ",
-                color = if (message.isOwn) Color.White.copy(alpha = 0.85f) else message.network.badgeColor,
+                color = if (message.isOwn) metaStrongColor else message.network.badgeColor,
                 fontSize = MESSAGE_META_TEXT_SIZE,
                 lineHeight = MESSAGE_META_LINE_HEIGHT,
                 letterSpacing = 0.sp,
@@ -1291,7 +1300,7 @@ private fun MessageMetaRow(
             Icon(
                 imageVector = Icons.Default.Bookmark,
                 contentDescription = "Segnalibro",
-                tint = Color.White.copy(alpha = 0.85f),
+                tint = metaStrongColor,
                 modifier = Modifier
                     .size(11.dp)
                     .padding(end = 2.dp),
@@ -1300,7 +1309,7 @@ private fun MessageMetaRow(
         if (message.isEdited) {
             Text(
                 text = "modificato • ",
-                color = Color.White.copy(alpha = 0.65f),
+                color = metaColor,
                 fontSize = MESSAGE_META_TEXT_SIZE,
                 lineHeight = MESSAGE_META_LINE_HEIGHT,
                 letterSpacing = 0.sp,
@@ -1308,7 +1317,7 @@ private fun MessageMetaRow(
         }
         Text(
             text = formatMessageTime(message.timestampMs),
-            color = Color.White.copy(alpha = 0.7f),
+            color = metaColor,
             fontSize = MESSAGE_META_TEXT_SIZE,
             lineHeight = MESSAGE_META_LINE_HEIGHT,
             letterSpacing = 0.sp,
@@ -1316,7 +1325,7 @@ private fun MessageMetaRow(
         if (message.sendStatus == SendStatus.SENDING) {
             Text(
                 text = " • …",
-                color = Color.White.copy(alpha = 0.7f),
+                color = metaColor,
                 fontSize = MESSAGE_META_TEXT_SIZE,
                 lineHeight = MESSAGE_META_LINE_HEIGHT,
                 letterSpacing = 0.sp,
@@ -1354,6 +1363,7 @@ private class AudioPlayback {
 private fun MatrixAudioAttachment(
     label: String,
     source: MediaSource?,
+    contentColor: Color,
     onLoadMedia: suspend (MediaSource) -> ByteArray?,
 ) {
     val context = LocalContext.current
@@ -1427,15 +1437,15 @@ private fun MatrixAudioAttachment(
             Icon(
                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                 contentDescription = if (isPlaying) "Pausa" else "Riproduci",
-                tint = Color.White,
+                tint = contentColor,
             )
         }
         Spacer(modifier = Modifier.width(6.dp))
-        Icon(Icons.Default.Mic, contentDescription = null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
+        Icon(Icons.Default.Mic, contentDescription = null, tint = contentColor.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = if (hasError) "Impossibile riprodurre l'audio" else label,
-            color = Color.White,
+            color = contentColor,
             fontSize = MESSAGE_TEXT_SIZE,
             lineHeight = MESSAGE_TEXT_LINE_HEIGHT,
             letterSpacing = 0.sp,

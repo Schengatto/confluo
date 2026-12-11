@@ -11,6 +11,7 @@ import it.farnararo.confluo.ConfluoApp
 import it.farnararo.confluo.data.AppLockSettings
 import it.farnararo.confluo.data.AppLockTimeout
 import it.farnararo.confluo.data.PushSettings
+import it.farnararo.confluo.data.ThemeMode
 import it.farnararo.confluo.data.TimelineSession
 import it.farnararo.confluo.model.AutoArchivePolicy
 import it.farnararo.confluo.model.AutoArchiveRule
@@ -172,6 +173,8 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val autoArchiveRule: StateFlow<AutoArchiveRule> = sessionStore.autoArchiveRuleFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AutoArchiveRule.OFF)
+    val themeMode: StateFlow<ThemeMode> = sessionStore.themeModeFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ThemeMode.SYSTEM)
     val scheduledMessages: StateFlow<List<ScheduledMessage>> = sessionStore.scheduledMessagesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val reminders: StateFlow<List<ChatReminder>> = sessionStore.remindersFlow
@@ -900,6 +903,12 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     fun setAutoArchiveRule(rule: AutoArchiveRule) {
         viewModelScope.launch {
             sessionStore.setAutoArchiveRule(rule)
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            sessionStore.setThemeMode(mode)
         }
     }
 

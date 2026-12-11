@@ -41,11 +41,11 @@ public actor APNsPushRegistrar {
         lang: String = "it"
     ) throws -> [String: Any] {
         guard !deviceToken.isEmpty else {
-            throw MatrixError.invalidURL("Token APNs vuoto")
+            throw MatrixError.networkError("Token APNs vuoto")
         }
         let trimmedGateway = gatewayURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: trimmedGateway), url.scheme?.lowercased() == "https", url.host != nil else {
-            throw MatrixError.invalidURL("URL push gateway non valido (richiesto HTTPS): \(gatewayURL)")
+            throw MatrixError.networkError("URL push gateway non valido (richiesto HTTPS): \(gatewayURL)")
         }
 
         let notifyURL = trimmedGateway.hasSuffix("/_matrix/push/v1/notify")
@@ -101,7 +101,7 @@ public actor APNsPushRegistrar {
     private func sendPusherRequest(payload: [String: Any], credentials: SessionCredentials) async throws {
         let base = credentials.homeserverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let endpoint = URL(string: "\(base)/_matrix/client/v3/pushers/set") else {
-            throw MatrixError.invalidURL(credentials.homeserverURL)
+            throw MatrixError.invalidHomeserver
         }
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"

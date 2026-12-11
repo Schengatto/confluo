@@ -6,6 +6,7 @@ import UserNotifications
 @main
 struct ConfluoMacApp: App {
     @State private var store = ConfluoStore()
+    @AppStorage(ThemeMode.userDefaultsKey) private var themeModeRaw: String = ThemeMode.system.rawValue
     @State private var showNewChatSheet: Bool = false
     @State private var focusSearchTrigger: Int = 0
     @State private var selectedSection: MacSection = .inbox
@@ -18,7 +19,7 @@ struct ConfluoMacApp: App {
                 showNewChatSheet: $showNewChatSheet,
                 focusSearchTrigger: focusSearchTrigger
             )
-            .preferredColorScheme(.dark)
+            .preferredColorScheme(ThemeMode.from(rawValue: themeModeRaw).preferredColorScheme)
             .tint(ConfluoColors.primary)
             .frame(minWidth: 920, minHeight: 620)
             .task {
@@ -74,7 +75,7 @@ struct ConfluoMacApp: App {
 
         Settings {
             SettingsView(store: store)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(ThemeMode.from(rawValue: themeModeRaw).preferredColorScheme)
                 .frame(width: 540, height: 520)
         }
 
@@ -337,6 +338,7 @@ private struct ConfluoMacRootView: View {
 
 private struct ConfluoMenuBarView: View {
     @Bindable var store: ConfluoStore
+    @AppStorage(ThemeMode.userDefaultsKey) private var themeModeRaw: String = ThemeMode.system.rawValue
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -400,6 +402,6 @@ private struct ConfluoMenuBarView: View {
         .padding(14)
         .frame(width: 280)
         .background(ConfluoColors.surface)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(ThemeMode.from(rawValue: themeModeRaw).preferredColorScheme)
     }
 }

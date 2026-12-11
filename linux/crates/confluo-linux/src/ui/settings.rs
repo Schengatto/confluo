@@ -1,5 +1,5 @@
 use confluo_core::{
-    build_pairing_uri, format_recovery_key, validate_recovery_key, MatrixSession,
+    build_pairing_uri, format_recovery_key, validate_recovery_key, MatrixSession, ThemeMode,
     DEFAULT_PAIRING_TTL_SECS,
 };
 use gtk4::prelude::*;
@@ -196,6 +196,31 @@ impl SettingsView {
 
         let initial_settings = ctx.data.lock().unwrap().settings.clone();
 
+        let theme_labels: Vec<&str> = ThemeMode::ALL.iter().map(|m| m.label()).collect();
+        let theme_model = gtk4::StringList::new(&theme_labels);
+        let theme_row = adw::ComboRow::builder()
+            .title("Tema")
+            .subtitle("Scegli il tema dell'app o segui quello di sistema")
+            .model(&theme_model)
+            .selected(initial_settings.theme_mode.to_index())
+            .build();
+
+        {
+            let ctx_theme = ctx.clone();
+            theme_row.connect_selected_notify(move |row| {
+                let mode = ThemeMode::from_index(row.selected());
+                {
+                    let mut data = ctx_theme.data.lock().unwrap();
+                    if data.settings.theme_mode == mode {
+                        return;
+                    }
+                    data.settings.theme_mode = mode;
+                    let _ = data.settings.save();
+                }
+                crate::apply_theme(mode);
+            });
+        }
+
         let notif_row = adw::SwitchRow::builder()
             .title("Notifiche desktop")
             .subtitle("Mostra notifiche di sistema per i nuovi messaggi")
@@ -242,6 +267,7 @@ impl SettingsView {
             });
         }
 
+        prefs_group.add(&theme_row);
         prefs_group.add(&notif_row);
         prefs_group.add(&autostart_row);
         prefs_group.add(&tray_row);

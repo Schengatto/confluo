@@ -1,12 +1,15 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using Confluo.Core.Models;
 
 namespace Confluo.Windows.Services;
 
 public sealed record WindowsUserSettings(
     bool NotificationsEnabled = true,
-    bool StartWithWindows = false
+    bool StartWithWindows = false,
+    ThemeMode ThemeMode = ThemeMode.System
 );
 
 /// <summary>
@@ -21,6 +24,7 @@ public sealed class WindowsSettingsStore
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true,
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
     private readonly string _settingsPath;

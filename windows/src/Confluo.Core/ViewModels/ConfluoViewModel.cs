@@ -47,6 +47,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     private string _typingUsersText = string.Empty;
     private bool _notificationsEnabled = true;
     private bool _startWithWindows;
+    private ThemeMode _themeMode = ThemeMode.System;
     private string _recoveryKeyInput = string.Empty;
     private bool _isLoadingOlderMessages;
 
@@ -252,6 +253,12 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     {
         get => _startWithWindows;
         set => SetProperty(ref _startWithWindows, value);
+    }
+
+    public ThemeMode ThemeMode
+    {
+        get => _themeMode;
+        set => SetProperty(ref _themeMode, value);
     }
 
     public string RecoveryKeyInput

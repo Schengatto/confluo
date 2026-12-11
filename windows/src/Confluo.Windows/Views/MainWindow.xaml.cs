@@ -11,8 +11,10 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics.Imaging;
 using Windows.Storage;
 using Windows.Storage.Pickers;
+using Windows.Storage.Streams;
 using Windows.System;
 using Windows.UI;
 using Windows.UI.Core;
@@ -47,8 +49,22 @@ public sealed partial class MainWindow : Window
         UpdateSectionVisibility();
         UpdateTabStyles();
         UpdateSyncIndicators();
+        ApplyThemeMode();
 
         _ = _viewModel.TryRestoreSessionAsync();
+    }
+
+    private void ApplyThemeMode()
+    {
+        if (Content is FrameworkElement root)
+        {
+            root.RequestedTheme = _viewModel.ThemeMode switch
+            {
+                ThemeMode.Light => ElementTheme.Light,
+                ThemeMode.Dark => ElementTheme.Dark,
+                _ => ElementTheme.Default,
+            };
+        }
     }
 
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -77,6 +93,9 @@ public sealed partial class MainWindow : Window
             case nameof(ConfluoViewModel.SyncStatus):
             case nameof(ConfluoViewModel.SyncStatusLabel):
                 UpdateSyncIndicators();
+                break;
+            case nameof(ConfluoViewModel.ThemeMode):
+                ApplyThemeMode();
                 break;
             case nameof(ConfluoViewModel.ErrorMessage):
             case nameof(ConfluoViewModel.HasError):
@@ -431,6 +450,16 @@ public sealed partial class MainWindow : Window
 
     private void CancelDraftContext_Click(object sender, RoutedEventArgs e) => _viewModel.CancelDraftContext();
 
+    private void MessageCopy_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuFlyoutItem { DataContext: ChatMessage msg } && !string.IsNullOrEmpty(msg.Body))
+        {
+            var dataPackage = new DataPackage();
+            dataPackage.SetText(msg.Body);
+            Clipboard.SetContent(dataPackage);
+        }
+    }
+
     private void GlobalErrorBar_Closed(InfoBar sender, InfoBarClosedEventArgs args) => _viewModel.ErrorMessage = null;
 
     private async void LoadOlder_Click(object sender, RoutedEventArgs e) => await _viewModel.LoadOlderMessagesAsync();
@@ -451,7 +480,94 @@ public sealed partial class MainWindow : Window
                 e.Handled = true;
                 await _viewModel.SendCurrentMessageAsync();
             }
+            return;
         }
+
+        if (e.Key == VirtualKey.V)
+        {
+            var ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
+            if (ctrlState.HasFlag(CoreVirtualKeyStates.Down) && ClipboardHasMedia())
+            {
+                e.Handled = true;
+                await TryPasteClipboardMediaAsync();
+            }
+        }
+    }
+
+    private async void ComposerBox_Paste(object sender, TextControlPasteEventArgs e)
+    {
+        if (ClipboardHasMedia())
+        {
+            e.Handled = true;
+            await TryPasteClipboardMediaAsync();
+        }
+    }
+
+    private bool ClipboardHasMedia()
+    {
+        if (_viewModel.ActiveRoom is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var package = Clipboard.GetContent();
+            return package.Contains(StandardDataFormats.StorageItems)
+                || package.Contains(StandardDataFormats.Bitmap);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private async Task<bool> TryPasteClipboardMediaAsync()
+    {
+        if (_viewModel.ActiveRoom is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var package = Clipboard.GetContent();
+            if (package.Contains(StandardDataFormats.StorageItems))
+            {
+                var items = await package.GetStorageItemsAsync();
+                var sentAny = false;
+                foreach (var file in items.OfType<StorageFile>())
+                {
+                    await SendStorageFileAsync(file);
+                    sentAny = true;
+                }
+                return sentAny;
+            }
+
+            if (package.Contains(StandardDataFormats.Bitmap))
+            {
+                var bitmapRef = await package.GetBitmapAsync();
+                using var rawStream = await bitmapRef.OpenReadAsync();
+                var decoder = await BitmapDecoder.CreateAsync(rawStream);
+                using var softwareBitmap = await decoder.GetSoftwareBitmapAsync();
+                using var pngStream = new InMemoryRandomAccessStream();
+                var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, pngStream);
+                encoder.SetSoftwareBitmap(softwareBitmap);
+                await encoder.FlushAsync();
+                pngStream.Seek(0);
+
+                await using var netStream = pngStream.AsStreamForRead();
+                var filename = $"immagine-{DateTime.Now:yyyyMMdd-HHmmss}.png";
+                await _viewModel.SendAttachmentAsync(netStream, filename, "image/png", (long)pngStream.Size);
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            _viewModel.ErrorMessage = $"Impossibile incollare dagli appunti: {ex.Message}";
+        }
+
+        return false;
     }
 
     private async void SendButton_Click(object sender, RoutedEventArgs e) =>
