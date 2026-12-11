@@ -279,6 +279,30 @@ class TestConfluoSetup(unittest.TestCase):
             self.assertLess(events.index("user:claudebot"), len(events) - 1)
             self.assertTrue(events[-1].startswith("up:") and events[-1].endswith("ai-bot"))
 
+    def test_patch_homeserver_yaml_raises_authenticated_rate_limits_idempotently(self) -> None:
+        base = "server_name: test.local\ndatabase:\n  name: sqlite3\n"
+        patched = setup.patch_homeserver_yaml(
+            base,
+            postgres_user="synapse",
+            postgres_password="secret",
+            postgres_db="synapse",
+            appservice_files=[],
+        )
+        self.assertIn("rc_message:\n  per_second: 50\n  burst_count: 500", patched)
+        self.assertIn("rc_joins:\n  local:\n    per_second: 50\n    burst_count: 500", patched)
+        self.assertIn("rc_room_creation:\n  per_second: 50\n  burst_count: 500", patched)
+        self.assertIn("rc_presence:\n  per_user:\n    per_second: 50\n    burst_count: 500", patched)
+        self.assertNotIn("rc_login:", patched)
+        self.assertNotIn("rc_registration:", patched)
+        patched_twice = setup.patch_homeserver_yaml(
+            patched,
+            postgres_user="synapse",
+            postgres_password="secret",
+            postgres_db="synapse",
+            appservice_files=[],
+        )
+        self.assertEqual(patched_twice.count("rc_message:"), 1)
+
     def test_verify_sliding_sync_payload(self) -> None:
         self.assertTrue(
             setup.verify_sliding_sync_payload('{"unstable_features":{"org.matrix.simplified_msc3575":true}}')

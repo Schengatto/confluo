@@ -450,6 +450,30 @@ def patch_homeserver_yaml(
             "  token_timeout: 5m\n"
         )
 
+    # 3c. Alza i rate limit per le operazioni autenticate (homeserver personale single-user),
+    # lasciando invariati i default di sicurezza su rc_login e rc_registration.
+    for key, block in (
+        (
+            "rc_message",
+            "rc_message:\n  per_second: 50\n  burst_count: 500\n",
+        ),
+        (
+            "rc_joins",
+            "rc_joins:\n  local:\n    per_second: 50\n    burst_count: 500\n"
+            "  remote:\n    per_second: 5\n    burst_count: 50\n",
+        ),
+        (
+            "rc_room_creation",
+            "rc_room_creation:\n  per_second: 50\n  burst_count: 500\n",
+        ),
+        (
+            "rc_presence",
+            "rc_presence:\n  per_user:\n    per_second: 50\n    burst_count: 500\n",
+        ),
+    ):
+        if not re.search(rf"^{key}:\s*", text, re.MULTILINE):
+            text += "\n" + block
+
     # 4. Registra gli appservice senza duplicati.
     if appservice_files:
         existing_paths: list[str] = []
