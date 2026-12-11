@@ -2,6 +2,7 @@
 
 import base64
 import binascii
+import hashlib
 import re
 import secrets
 from collections.abc import Mapping
@@ -9,21 +10,30 @@ from collections.abc import Mapping
 from .parsing import ParsedMail
 
 OUTGOING_ID_PREFIX = "confluo."
+HASHED_OUTGOING_ID_PREFIX = "confluo-h."
+MAX_ENCODED_THREAD_ID_LENGTH = 200
 THREAD_ID_PATTERN = re.compile(r"[!-~]+")
 
 
-def _thread_token(thread_id: str) -> str:
-    return base64.b32encode(thread_id.encode()).decode().rstrip("=").lower()
+def _thread_hash(thread_id: str) -> str:
+    return hashlib.sha256(thread_id.encode()).hexdigest()[:32]
+
+
+def _thread_marker(thread_id: str) -> str:
+    if len(thread_id) > MAX_ENCODED_THREAD_ID_LENGTH:
+        return f"{HASHED_OUTGOING_ID_PREFIX}{_thread_hash(thread_id)}"
+    token = base64.b32encode(thread_id.encode()).decode().rstrip("=").lower()
+    return f"{OUTGOING_ID_PREFIX}{token}"
 
 
 def outgoing_message_id(thread_id: str, domain: str) -> str:
-    """Unique Message-ID whose local part encodes thread_id, so replies to it find the thread."""
-    return f"<{OUTGOING_ID_PREFIX}{_thread_token(thread_id)}.{secrets.token_hex(8)}@{domain}>"
+    """Unique Message-ID that carries thread_id (or its hash when too long), so replies find the thread."""
+    return f"<{_thread_marker(thread_id)}.{secrets.token_hex(8)}@{domain}>"
 
 
 def outgoing_id_needle(thread_id: str) -> str:
     """Substring shared by every Message-ID generated for thread_id."""
-    return f"{OUTGOING_ID_PREFIX}{_thread_token(thread_id)}."
+    return f"{_thread_marker(thread_id)}."
 
 
 def thread_of_outgoing_id(message_id: str) -> str | None:
@@ -39,10 +49,25 @@ def thread_of_outgoing_id(message_id: str) -> str | None:
     return thread_id if THREAD_ID_PATTERN.fullmatch(thread_id) else None
 
 
+def _thread_of_hashed_id(message_id: str, known_threads: Mapping[str, str]) -> str | None:
+    local_part = message_id.strip("<>").rpartition("@")[0]
+    if not local_part.startswith(HASHED_OUTGOING_ID_PREFIX):
+        return None
+    digest = local_part[len(HASHED_OUTGOING_ID_PREFIX):].partition(".")[0]
+    return next(
+        (thread_id for thread_id in set(known_threads.values()) if _thread_hash(thread_id) == digest),
+        None,
+    )
+
+
 def resolve_thread(mail: ParsedMail, known_threads: Mapping[str, str]) -> str:
     """Thread of a mail: via a referenced id we sent, then an already-bridged id, else its root."""
     for referenced_id in mail.references:
-        thread_id = thread_of_outgoing_id(referenced_id) or known_threads.get(referenced_id)
+        thread_id = (
+            thread_of_outgoing_id(referenced_id)
+            or known_threads.get(referenced_id)
+            or _thread_of_hashed_id(referenced_id, known_threads)
+        )
         if thread_id:
             return thread_id
     return mail.root_id
