@@ -130,4 +130,38 @@ class ContactBookTest {
 
         assertSame(empty, empty.createContactWithRooms("Anna", emptyList()))
     }
+
+    @Test
+    fun linkRoomsLinksEveryRoomToTheContact() {
+        val book = bookWithAnna().linkRooms("anna", listOf("!tg", "!sig"))
+
+        assertEquals(listOf("!wa", "!tg", "!sig"), book.contactById("anna")?.roomIds)
+    }
+
+    @Test
+    fun mergedRoomResolvesTheContactLinkedToAnyOfItsMemberRooms() {
+        val merged = testRoom("merged", mergedRooms = listOf(testRoom("!tg"), testRoom("!wa")))
+
+        assertEquals("anna", bookWithAnna().contactFor(merged)?.id)
+    }
+
+    @Test
+    fun mergedRoomHasNoContactWhenNoMemberRoomIsLinked() {
+        val merged = testRoom("merged", mergedRooms = listOf(testRoom("!tg"), testRoom("!sig")))
+
+        assertNull(bookWithAnna().contactFor(merged))
+    }
+
+    @Test
+    fun singleRoomResolvesItsOwnContact() {
+        assertEquals("anna", bookWithAnna().contactFor(testRoom("!wa"))?.id)
+    }
+
+    @Test
+    fun contactRoomIdsOfAMergedRoomAreItsMemberRoomIds() {
+        val merged = testRoom("merged", mergedRooms = listOf(testRoom("!tg"), testRoom("!wa")))
+
+        assertEquals(listOf("!tg", "!wa"), merged.contactRoomIds())
+        assertEquals(listOf("!wa"), testRoom("!wa").contactRoomIds())
+    }
 }

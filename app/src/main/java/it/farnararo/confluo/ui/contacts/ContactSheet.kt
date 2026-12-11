@@ -36,7 +36,7 @@ fun ContactSheet(
     onDismiss: () -> Unit,
 ) {
     val book = remember(contacts) { ContactBook(contacts) }
-    val contact = book.contactForRoom(room.id)
+    val contact = book.contactFor(room)
     val suggestions = remember(book, room, allRooms) { book.suggestedRoomsFor(room, allRooms) }
 
     ModalBottomSheet(
@@ -115,7 +115,7 @@ private fun LinkedContactContent(
         suggestions.forEach { suggestion ->
             SuggestedRoomRow(
                 room = suggestion,
-                onLink = { callbacks.onLinkToContact(contact.id, suggestion.id) },
+                onLink = { callbacks.onLinkToContact(contact.id, listOf(suggestion.id)) },
                 onLoadAvatar = onLoadAvatar,
             )
         }

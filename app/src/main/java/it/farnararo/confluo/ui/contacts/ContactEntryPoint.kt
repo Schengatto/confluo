@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import it.farnararo.confluo.model.ChatRoomSummary
 import it.farnararo.confluo.model.ContactBook
 import it.farnararo.confluo.model.UnifiedContact
+import it.farnararo.confluo.model.contactRoomIds
 
 @Composable
 fun ContactEntryPoint(
@@ -15,7 +16,7 @@ fun ContactEntryPoint(
     onLoadAvatar: suspend (String) -> ByteArray?,
     onDismiss: () -> Unit,
 ) {
-    val isLinked = ContactBook(contacts).contactForRoom(room.id) != null
+    val isLinked = ContactBook(contacts).contactFor(room) != null
     if (isLinked) {
         ContactSheet(
             room = room,
@@ -32,11 +33,11 @@ fun ContactEntryPoint(
         room = room,
         contacts = contacts,
         onCreateContact = { name ->
-            callbacks.onLinkToNewContact(name, room.id)
+            callbacks.onLinkRoomsToNewContact(name, room.contactRoomIds())
             onDismiss()
         },
         onSelectContact = { contactId ->
-            callbacks.onLinkToContact(contactId, room.id)
+            callbacks.onLinkToContact(contactId, room.contactRoomIds())
             onDismiss()
         },
         onDismiss = onDismiss,

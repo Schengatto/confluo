@@ -11,20 +11,7 @@ class ContactBookSuggestionsTest {
         name: String,
         network: BridgeNetwork = BridgeNetwork.MATRIX,
         bot: Boolean = false,
-    ) = ChatRoomSummary(
-        id = id,
-        displayName = name,
-        lastMessage = "",
-        lastTimestampMs = 0L,
-        unreadCount = 0,
-        isEncrypted = false,
-        isDirect = true,
-        isPinned = false,
-        isLowPriority = false,
-        network = network,
-        avatarUrl = null,
-        isBridgeBotRoom = bot,
-    )
+    ) = testRoom(id, name, network, bot)
 
     private fun bookWithAnna(): ContactBook =
         ContactBook().createContact("Anna", "!wa", contactId = "anna")
@@ -92,5 +79,17 @@ class ContactBookSuggestionsTest {
         val rooms = listOf(current, room("!tg", "", BridgeNetwork.TELEGRAM))
 
         assertTrue(ContactBook().suggestedRoomsFor(current, rooms).isEmpty())
+    }
+
+    @Test
+    fun suggestionsForAMergedRoomExcludeItsOwnMemberRooms() {
+        val whatsApp = room("!wa", "Anna", BridgeNetwork.WHATSAPP)
+        val telegram = room("!tg", "Anna", BridgeNetwork.TELEGRAM)
+        val signal = room("!sig", "Anna", BridgeNetwork.SIGNAL)
+        val merged = testRoom("merged", "Anna", BridgeNetwork.WHATSAPP, mergedRooms = listOf(whatsApp, telegram))
+
+        val suggestions = ContactBook().suggestedRoomsFor(merged, listOf(whatsApp, telegram, signal))
+
+        assertEquals(listOf(signal), suggestions)
     }
 }

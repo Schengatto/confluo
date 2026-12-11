@@ -11,14 +11,11 @@ class ContactActions(
     private val scope: CoroutineScope,
     private val currentUserId: StateFlow<String?>,
 ) {
-    fun linkRoomToNewContact(name: String, roomId: String) =
-        edit { it.createContact(name, roomId) }
-
     fun linkRoomsToNewContact(name: String, roomIds: List<String>) =
         edit { book -> book.createContactWithRooms(name, roomIds) }
 
-    fun linkRoomToContact(contactId: String, roomId: String) =
-        edit { it.linkRoom(contactId, roomId) }
+    fun linkRoomsToContact(contactId: String, roomIds: List<String>) =
+        edit { it.linkRooms(contactId, roomIds) }
 
     fun unlinkRoom(roomId: String) =
         edit { it.unlinkRoom(roomId) }
@@ -30,9 +27,8 @@ class ContactActions(
         edit { it.renameContact(contactId, name) }
 
     fun callbacks() = ContactCallbacks(
-        onLinkToNewContact = ::linkRoomToNewContact,
         onLinkRoomsToNewContact = ::linkRoomsToNewContact,
-        onLinkToContact = ::linkRoomToContact,
+        onLinkToContact = ::linkRoomsToContact,
         onUnlinkRoom = ::unlinkRoom,
         onRenameContact = ::renameContact,
         onSetNotes = ::setContactNotes,

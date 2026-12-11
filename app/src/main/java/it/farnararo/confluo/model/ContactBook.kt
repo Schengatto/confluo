@@ -10,6 +10,9 @@ data class ContactBook(val contacts: List<UnifiedContact> = emptyList()) {
     fun contactForRoom(roomId: String): UnifiedContact? =
         contacts.firstOrNull { roomId in it.roomIds }
 
+    fun contactFor(room: ChatRoomSummary): UnifiedContact? =
+        contactForRoom(room.id) ?: room.mergedRooms.firstNotNullOfOrNull { contactForRoom(it.id) }
+
     fun createContact(
         name: String,
         roomId: String,
@@ -27,10 +30,11 @@ data class ContactBook(val contacts: List<UnifiedContact> = emptyList()) {
         contactId: String = UUID.randomUUID().toString(),
     ): ContactBook {
         val firstRoomId = roomIds.firstOrNull() ?: return this
-        return roomIds.drop(1).fold(createContact(name, firstRoomId, contactId)) { book, roomId ->
-            book.linkRoom(contactId, roomId)
-        }
+        return createContact(name, firstRoomId, contactId).linkRooms(contactId, roomIds.drop(1))
     }
+
+    fun linkRooms(contactId: String, roomIds: List<String>): ContactBook =
+        roomIds.fold(this) { book, roomId -> book.linkRoom(contactId, roomId) }
 
     fun linkRoom(contactId: String, roomId: String): ContactBook {
         if (roomId.isBlank() || contactById(contactId) == null) return this
@@ -56,8 +60,10 @@ data class ContactBook(val contacts: List<UnifiedContact> = emptyList()) {
     fun suggestedRoomsFor(room: ChatRoomSummary, allRooms: List<ChatRoomSummary>): List<ChatRoomSummary> {
         val wantedName = normalizeName(room.displayName)
         if (wantedName.isEmpty() || !isSuggestable(room.network)) return emptyList()
+        val ownRoomIds = room.contactRoomIds()
         return allRooms.filter { candidate ->
-            candidate.network != room.network &&
+            candidate.id !in ownRoomIds &&
+                candidate.network != room.network &&
                 isSuggestable(candidate.network) &&
                 !candidate.isBridgeBotRoom &&
                 normalizeName(candidate.displayName) == wantedName &&
@@ -77,6 +83,9 @@ data class ContactBook(val contacts: List<UnifiedContact> = emptyList()) {
 
     private fun isSuggestable(network: BridgeNetwork): Boolean = isNetworkNameSuggestable(network.name)
 }
+
+internal fun ChatRoomSummary.contactRoomIds(): List<String> =
+    if (isMerged) mergedRooms.map { it.id } else listOf(id)
 
 private const val EMAIL_NETWORK_NAME = "EMAIL"
 

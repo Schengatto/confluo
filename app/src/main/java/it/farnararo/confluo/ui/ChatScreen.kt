@@ -464,7 +464,7 @@ fun ChatScreen(
                     }
                 },
                 actions = {
-                    if (room != null && room.isConversation && !room.isMerged) {
+                    if (room != null && room.isConversation) {
                         IconButton(onClick = { showContactSheet = true }) {
                             Icon(
                                 imageVector = Icons.Default.Person,

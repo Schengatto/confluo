@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import it.farnararo.confluo.model.ChatRoomSummary
 import it.farnararo.confluo.model.UnifiedContact
+import it.farnararo.confluo.model.contactRoomIds
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
 
 @Composable
@@ -28,6 +29,7 @@ internal fun UnlinkedContactContent(
 ) {
     var newContactName by remember(room.id) { mutableStateOf(room.displayName) }
     var showExistingContacts by remember(room.id) { mutableStateOf(false) }
+    val roomIds = remember(room) { room.contactRoomIds() }
 
     SheetHeadline("Contatto")
     OutlinedTextField(
@@ -39,7 +41,7 @@ internal fun UnlinkedContactContent(
     )
     Spacer(modifier = Modifier.height(8.dp))
     Button(
-        onClick = { callbacks.onLinkToNewContact(newContactName, room.id) },
+        onClick = { callbacks.onLinkRoomsToNewContact(newContactName, roomIds) },
         enabled = newContactName.isNotBlank(),
     ) {
         Text("Crea contatto")
@@ -50,7 +52,7 @@ internal fun UnlinkedContactContent(
             SuggestedRoomRow(
                 room = suggestion,
                 onLink = {
-                    callbacks.onLinkRoomsToNewContact(newContactName, listOf(room.id, suggestion.id))
+                    callbacks.onLinkRoomsToNewContact(newContactName, roomIds + suggestion.id)
                 },
                 onLoadAvatar = onLoadAvatar,
             )
@@ -63,7 +65,7 @@ internal fun UnlinkedContactContent(
         if (showExistingContacts) {
             ExistingContactList(
                 contacts = contacts,
-                onSelectContact = { callbacks.onLinkToContact(it, room.id) },
+                onSelectContact = { callbacks.onLinkToContact(it, roomIds) },
             )
         }
     }

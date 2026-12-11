@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import it.farnararo.confluo.model.BookmarkedMessage
 import it.farnararo.confluo.model.BridgeNetwork
 import it.farnararo.confluo.model.ChatRoomSummary
+import it.farnararo.confluo.model.ContactBook
 import it.farnararo.confluo.model.InboxTab
 import it.farnararo.confluo.model.InitialSyncState
 import it.farnararo.confluo.model.MergeSuggestion
@@ -89,6 +90,7 @@ import it.farnararo.confluo.model.RoomDraft
 import it.farnararo.confluo.model.SyncStatus
 import it.farnararo.confluo.model.UnifiedContact
 import it.farnararo.confluo.model.UserSearchHit
+import it.farnararo.confluo.model.contactRoomIds
 import it.farnararo.confluo.ui.components.AvatarWithNetworkBadge
 import it.farnararo.confluo.ui.components.MergeChatsDialog
 import it.farnararo.confluo.ui.components.NetworkPill
@@ -161,7 +163,7 @@ fun InboxScreen(
     var showBookmarksDialog by remember { mutableStateOf(false) }
     var reminderRoom by remember { mutableStateOf<ChatRoomSummary?>(null) }
     var contactRoom by remember { mutableStateOf<ChatRoomSummary?>(null) }
-    val linkedRoomIds = remember(contacts) { contacts.flatMap { it.roomIds }.toSet() }
+    val contactBook = remember(contacts) { ContactBook(contacts) }
     var mergeInitialRoomIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editingGroup by remember { mutableStateOf<MergedChatGroup?>(null) }
     var unmergeTargetGroupId by remember { mutableStateOf<String?>(null) }
@@ -428,13 +430,13 @@ fun InboxScreen(
                             },
                             onToggleIncognito = { onToggleIncognito(room.id) },
                             onRemindMe = { reminderRoom = room },
-                            onManageContact = if (room.isConversation && !room.isMerged) {
+                            onManageContact = if (room.isConversation) {
                                 { contactRoom = room }
                             } else {
                                 null
                             },
-                            onUnlinkContact = if (room.id in linkedRoomIds) {
-                                { contactCallbacks.onUnlinkRoom(room.id) }
+                            onUnlinkContact = if (contactBook.contactFor(room) != null) {
+                                { room.contactRoomIds().forEach(contactCallbacks.onUnlinkRoom) }
                             } else {
                                 null
                             },
