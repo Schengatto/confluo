@@ -152,18 +152,34 @@ public struct SettingsView: View {
                         pairingStatusText = "Effettua prima l'accesso."
                         return
                     }
-                    do {
-                        let uri = try PairingUri.build(
-                            homeserver: creds.homeserverURL,
-                            username: creds.userId,
-                            pushUrl: pushGatewayURL.isEmpty ? nil : pushGatewayURL
-                        )
-                        generatedPairingUri = uri
-                        generatedPairingQR = renderQRCodeImage(from: uri)
-                        copyToClipboard(uri)
-                        pairingStatusText = "QR generato e link copiato negli appunti (valido 5 minuti)."
-                    } catch {
-                        pairingStatusText = error.localizedDescription
+                    pairingStatusText = "Generazione QR in corso..."
+                    Task {
+                        let tokenResult = await store.requestLoginToken()
+                        let ttl: Int64
+                        if let ms = tokenResult?.expiresInMs {
+                            ttl = Int64(min(max(ms / 1000, 60), 600))
+                        } else {
+                            ttl = PairingUri.defaultTTLSeconds
+                        }
+                        do {
+                            let uri = try PairingUri.build(
+                                homeserver: creds.homeserverURL,
+                                username: creds.userId,
+                                loginToken: tokenResult?.token,
+                                pushUrl: pushGatewayURL.isEmpty ? nil : pushGatewayURL,
+                                ttlSeconds: ttl
+                            )
+                            generatedPairingUri = uri
+                            generatedPairingQR = renderQRCodeImage(from: uri)
+                            copyToClipboard(uri)
+                            if tokenResult != nil {
+                                pairingStatusText = "QR monouso generato (accesso diretto senza password, valido \(max(Int(ttl / 60), 1)) min)."
+                            } else {
+                                pairingStatusText = "QR generato e link copiato negli appunti (richiederà la password)."
+                            }
+                        } catch {
+                            pairingStatusText = error.localizedDescription
+                        }
                     }
                 }
                 .buttonStyle(.borderedProminent)

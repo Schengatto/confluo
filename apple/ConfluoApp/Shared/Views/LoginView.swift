@@ -301,7 +301,17 @@ public struct LoginView: View {
             let payload = try PairingUri.parse(raw)
             homeserver = payload.homeserver
             username = payload.username
-            pairingMessage = "Server precompilato dal link di pairing. Inserisci la password per accedere."
+            if let token = payload.loginToken, !token.isEmpty {
+                pairingMessage = "QR riconosciuto, accesso automatico in corso..."
+                Task {
+                    await store.loginWithToken(homeserver: payload.homeserver, loginToken: token)
+                    if store.errorMessage != nil {
+                        pairingMessage = "Token QR scaduto o non valido: inserisci la password oppure genera un nuovo QR."
+                    }
+                }
+            } else {
+                pairingMessage = "Server precompilato dal link di pairing. Inserisci la password per accedere."
+            }
         } catch {
             pairingMessage = error.localizedDescription
         }

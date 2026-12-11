@@ -407,6 +407,19 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
         return true;
     }
 
+    public async Task<(string Token, long ExpiresInMs)?> RequestLoginTokenAsync(
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await _matrixClient.RequestLoginTokenAsync(cancellationToken);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public async Task<bool> LoginAsync(
         string homeserverInput,
         string username,

@@ -353,6 +353,26 @@ public final class ConfluoStore {
         }
     }
 
+    public func loginWithToken(homeserver: String, loginToken: String) async {
+        guard !isLoggingIn else { return }
+        isLoggingIn = true
+        errorMessage = nil
+        defer { isLoggingIn = false }
+
+        do {
+            let creds = try await client.login(homeserver: homeserver, loginToken: loginToken)
+            try credentialStore.save(creds)
+            self.credentials = creds
+            startSyncLoop()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    public func requestLoginToken() async -> (token: String, expiresInMs: Int)? {
+        try? await client.requestLoginToken()
+    }
+
     public func logout() async {
         stopSyncLoop()
         try? await client.logout()

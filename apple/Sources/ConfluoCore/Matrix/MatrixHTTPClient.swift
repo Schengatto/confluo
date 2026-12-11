@@ -60,6 +60,58 @@ public actor MatrixHTTPClient: MatrixSessionProtocol {
         return creds
     }
 
+    public func login(homeserver: String, loginToken: String) async throws -> SessionCredentials {
+        guard let initialURL = Self.normalizeHomeserverInput(homeserver) else {
+            throw MatrixError.invalidHomeserver
+        }
+
+        let resolvedBase = await discoverHomeserver(from: initialURL) ?? initialURL
+        let loginURL = resolvedBase.appendingPathComponent("_matrix/client/v3/login")
+
+        let trimmedToken = loginToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedToken.isEmpty else {
+            throw MatrixError.unauthorized
+        }
+
+        let payload: [String: Any] = [
+            "type": "m.login.token",
+            "token": trimmedToken,
+            "initial_device_display_name": "Confluo Apple",
+        ]
+
+        let data = try await performJSONRequest(url: loginURL, method: "POST", body: payload, authenticated: false)
+
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let userId = json["user_id"] as? String,
+              let accessToken = json["access_token"] as? String else {
+            throw MatrixError.decodingFailed("risposta login incompleta")
+        }
+
+        let deviceId = (json["device_id"] as? String) ?? UUID().uuidString
+        let creds = SessionCredentials(
+            homeserverURL: resolvedBase.absoluteString,
+            userId: userId,
+            accessToken: accessToken,
+            deviceId: deviceId
+        )
+        self.activeCredentials = creds
+        self.baseURL = resolvedBase
+        return creds
+    }
+
+    public func requestLoginToken() async throws -> (token: String, expiresInMs: Int) {
+        let (base, _) = try requireSession()
+        let url = base.appendingPathComponent("_matrix/client/v1/login/get_token")
+        let data = try await performJSONRequest(url: url, method: "POST", body: [:], authenticated: true)
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let token = (json["login_token"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty else {
+            throw MatrixError.decodingFailed("login_token mancante")
+        }
+        let expiresInMs = (json["expires_in_ms"] as? Int) ?? 300_000
+        return (token, expiresInMs)
+    }
+
     public func logout() async throws {
         defer {
             self.activeCredentials = nil

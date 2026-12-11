@@ -213,8 +213,18 @@ public sealed partial class SettingsView : UserControl
 
         try
         {
-            var uri = PairingUri.Build(_viewModel.HomeserverUrl, _viewModel.CurrentUserId);
-            PairingUriBox.Text = uri;
+            var tokenResult = await _viewModel.RequestLoginTokenAsync();
+            var ttlSeconds = tokenResult is { } tok
+                ? Math.Clamp(tok.ExpiresInMs / 1000L, 60L, 600L)
+                : PairingUri.DefaultTtlSeconds;
+            var uri = PairingUri.Build(
+                _viewModel.HomeserverUrl,
+                _viewModel.CurrentUserId,
+                loginToken: tokenResult?.Token,
+                ttlSeconds: ttlSeconds);
+            PairingUriBox.Text = tokenResult is not null
+                ? "Accesso diretto senza password attivo (token monouso copiato negli appunti)"
+                : uri;
             var pkg = new DataPackage();
             pkg.SetText(uri);
             Clipboard.SetContent(pkg);
@@ -229,8 +239,12 @@ public sealed partial class SettingsView : UserControl
             PairingQrBorder.Visibility = Visibility.Visible;
 
             PairingInfoBar.Severity = InfoBarSeverity.Success;
-            PairingInfoBar.Title = "QR generato e link copiato";
-            PairingInfoBar.Message = "Scansiona il QR da Confluo su Android/iOS (valido 5 minuti).";
+            PairingInfoBar.Title = tokenResult is not null
+                ? "QR monouso generato (senza password)"
+                : "QR generato e link copiato";
+            PairingInfoBar.Message = tokenResult is not null
+                ? $"Scansiona il QR da Confluo su Android/iOS per accedere senza password (valido {Math.Max(ttlSeconds / 60L, 1L)} min)."
+                : "Scansiona il QR da Confluo su Android/iOS (richiederà la password).";
             PairingInfoBar.IsOpen = true;
         }
         catch (Exception ex)

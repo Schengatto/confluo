@@ -127,6 +127,67 @@ public sealed class MatrixHttpClient : IMatrixClient
         return _session;
     }
 
+    public async Task<SessionCredentials> LoginWithTokenAsync(
+        string homeserverInput,
+        string loginToken,
+        string deviceDisplayName = "Confluo Windows",
+        CancellationToken cancellationToken = default)
+    {
+        var baseUrl = await ResolveHomeserverUrlAsync(homeserverInput, cancellationToken);
+        var trimmedToken = loginToken.Trim();
+        if (string.IsNullOrEmpty(trimmedToken))
+        {
+            throw new ArgumentException("Token di accesso mancante.", nameof(loginToken));
+        }
+
+        var payload = new Dictionary<string, object?>
+        {
+            ["type"] = "m.login.token",
+            ["token"] = trimmedToken,
+            ["initial_device_display_name"] = deviceDisplayName,
+        };
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/_matrix/client/v3/login")
+        {
+            Content = CreateJsonContent(payload),
+        };
+
+        using var response = await _http.SendAsync(request, cancellationToken);
+        var raw = await response.Content.ReadAsStringAsync(cancellationToken);
+        EnsureMatrixSuccess(response, raw);
+
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        var userId = root.GetProperty("user_id").GetString() ?? throw new InvalidOperationException("Missing user_id");
+        var accessToken = root.GetProperty("access_token").GetString() ?? throw new InvalidOperationException("Missing access_token");
+        var deviceId = root.TryGetProperty("device_id", out var devEl) ? devEl.GetString() ?? string.Empty : string.Empty;
+
+        _session = new SessionCredentials(baseUrl, userId, accessToken, deviceId);
+        return _session;
+    }
+
+    public async Task<(string Token, long ExpiresInMs)> RequestLoginTokenAsync(
+        CancellationToken cancellationToken = default)
+    {
+        _ = RequireSession();
+        using var request = CreateAuthedRequest(HttpMethod.Post, "/_matrix/client/v1/login/get_token", new { });
+        using var response = await _http.SendAsync(request, cancellationToken);
+        var raw = await response.Content.ReadAsStringAsync(cancellationToken);
+        EnsureMatrixSuccess(response, raw);
+
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        var token = root.TryGetProperty("login_token", out var tokEl) ? tokEl.GetString()?.Trim() : null;
+        if (string.IsNullOrEmpty(token))
+        {
+            throw new InvalidOperationException("login_token mancante nella risposta del server.");
+        }
+        var expiresInMs = root.TryGetProperty("expires_in_ms", out var expEl) && expEl.TryGetInt64(out var parsed)
+            ? parsed
+            : 300_000L;
+        return (token, expiresInMs);
+    }
+
     public void RestoreSession(SessionCredentials credentials)
     {
         _session = credentials;

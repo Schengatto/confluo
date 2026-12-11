@@ -19,6 +19,17 @@ public interface IMatrixClient : IDisposable
         string deviceDisplayName = "Confluo Windows",
         CancellationToken cancellationToken = default);
 
+    Task<SessionCredentials> LoginWithTokenAsync(
+        string homeserverInput,
+        string loginToken,
+        string deviceDisplayName = "Confluo Windows",
+        CancellationToken cancellationToken = default) =>
+        Task.FromException<SessionCredentials>(new NotSupportedException("Login con token non supportato."));
+
+    Task<(string Token, long ExpiresInMs)> RequestLoginTokenAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.FromException<(string, long)>(new NotSupportedException("Generazione token QR non supportata."));
+
     void RestoreSession(SessionCredentials credentials);
 
     Task LogoutAsync(CancellationToken cancellationToken = default);
