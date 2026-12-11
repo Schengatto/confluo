@@ -53,10 +53,12 @@ import it.farnararo.confluo.BuildConfig
 import it.farnararo.confluo.data.AppLockSettings
 import it.farnararo.confluo.data.AppLockTimeout
 import it.farnararo.confluo.data.PushSettings
+import it.farnararo.confluo.data.ThemeMode
 import it.farnararo.confluo.model.AutoArchiveRule
 import it.farnararo.confluo.model.SyncStatus
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoError
+import it.farnararo.confluo.ui.theme.ConfluoOnPrimary
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
 import it.farnararo.confluo.ui.theme.ConfluoSuccess
 import it.farnararo.confluo.ui.theme.ConfluoSurface
@@ -133,6 +135,8 @@ fun SettingsScreen(
     onToggleAutoMerge: (Boolean) -> Unit = {},
     autoArchiveRule: AutoArchiveRule = AutoArchiveRule.OFF,
     onSelectAutoArchiveRule: (AutoArchiveRule) -> Unit = {},
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onSelectThemeMode: (ThemeMode) -> Unit = {},
     onRecoverEncryption: (String, (Result<Unit>) -> Unit) -> Unit,
     onSavePushSettings: (enabled: Boolean, gatewayUrl: String) -> Unit,
     onToggleAlwaysConnected: (Boolean) -> Unit = {},
@@ -204,6 +208,42 @@ fun SettingsScreen(
                         color = ConfluoTextSecondary,
                         fontSize = 12.sp,
                     )
+                }
+            }
+
+            Surface(
+                color = ConfluoSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("Tema", color = ConfluoTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Scegli il tema dell'app o segui quello di sistema",
+                        color = ConfluoTextSecondary,
+                        fontSize = 12.sp,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ThemeMode.entries.forEach { mode ->
+                            val selected = mode == themeMode
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectThemeMode(mode) },
+                                label = { Text(mode.label, fontSize = 13.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = ConfluoPrimary,
+                                    selectedLabelColor = ConfluoOnPrimary,
+                                    containerColor = ConfluoSurface,
+                                    labelColor = ConfluoTextPrimary,
+                                ),
+                            )
+                        }
+                    }
                 }
             }
 

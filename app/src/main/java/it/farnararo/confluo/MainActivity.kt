@@ -85,12 +85,10 @@ class MainActivity : FragmentActivity() {
         pendingDeepLinkRoomId = intent?.getStringExtra(NotificationHelper.EXTRA_ROOM_ID)
         enableEdgeToEdge()
         setContent {
-            ConfluoTheme {
-                ConfluoRoot(
-                    deepLinkRoomId = pendingDeepLinkRoomId,
-                    onConsumeDeepLink = { pendingDeepLinkRoomId = null },
-                )
-            }
+            ConfluoRoot(
+                deepLinkRoomId = pendingDeepLinkRoomId,
+                onConsumeDeepLink = { pendingDeepLinkRoomId = null },
+            )
         }
     }
 
@@ -115,6 +113,37 @@ private fun ConfluoRoot(
     val loginError by vm.loginError.collectAsState()
     val showOnboarding by vm.showOnboarding.collectAsState()
     val appLockSettings by vm.appLockSettings.collectAsState()
+    val themeMode by vm.themeMode.collectAsState()
+
+    ConfluoTheme(themeMode = themeMode) {
+        ConfluoRootContent(
+            deepLinkRoomId = deepLinkRoomId,
+            onConsumeDeepLink = onConsumeDeepLink,
+            vm = vm,
+            isRestoring = isRestoring,
+            isLoggedIn = isLoggedIn,
+            isLoggingIn = isLoggingIn,
+            loginError = loginError,
+            showOnboarding = showOnboarding,
+            appLockSettings = appLockSettings,
+            themeMode = themeMode,
+        )
+    }
+}
+
+@Composable
+private fun ConfluoRootContent(
+    deepLinkRoomId: String?,
+    onConsumeDeepLink: () -> Unit,
+    vm: ConfluoViewModel,
+    isRestoring: Boolean,
+    isLoggedIn: Boolean,
+    isLoggingIn: Boolean,
+    loginError: String?,
+    showOnboarding: Boolean,
+    appLockSettings: it.farnararo.confluo.data.AppLockSettings,
+    themeMode: it.farnararo.confluo.data.ThemeMode,
+) {
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -669,6 +698,8 @@ private fun ConfluoRoot(
                 onToggleAutoMerge = vm::setAutoMergeEnabled,
                 autoArchiveRule = autoArchiveRule,
                 onSelectAutoArchiveRule = vm::setAutoArchiveRule,
+                themeMode = themeMode,
+                onSelectThemeMode = vm::setThemeMode,
                 onRecoverEncryption = vm::recoverEncryption,
                 onSavePushSettings = vm::savePushSettings,
                 onToggleAlwaysConnected = vm::setAlwaysConnected,
