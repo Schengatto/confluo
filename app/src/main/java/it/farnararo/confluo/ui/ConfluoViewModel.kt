@@ -198,9 +198,9 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     private val _transcriptionErrors = MutableStateFlow<Map<String, String>>(emptyMap())
     val transcriptionErrors: StateFlow<Map<String, String>> = _transcriptionErrors.asStateFlow()
 
-    val contacts: StateFlow<List<UnifiedContact>> = app.contactStore.contactsFlow
+    val contacts: StateFlow<List<UnifiedContact>> = app.contactStore.contactsFlow(currentUserId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val contactActions = ContactActions(app.contactStore, viewModelScope)
+    val contactActions = ContactActions(app.contactStore, viewModelScope, currentUserId)
 
     private val uiPrefs = application.getSharedPreferences(UI_PREFS_NAME, android.content.Context.MODE_PRIVATE)
     private val autoArchiveTracker = AutoArchiveTracker(loadRestoredFromArchive())

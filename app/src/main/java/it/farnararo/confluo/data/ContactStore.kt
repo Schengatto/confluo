@@ -8,7 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import it.farnararo.confluo.model.UnifiedContact
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
@@ -18,13 +18,15 @@ class ContactStore(private val dataStore: DataStore<Preferences>) {
 
     constructor(context: Context) : this(context.contactDataStore)
 
-    val contactsFlow: Flow<List<UnifiedContact>> = dataStore.data.map { preferences ->
-        decode(preferences[CONTACTS_KEY])
-    }
+    fun contactsFlow(userIdFlow: Flow<String?>): Flow<List<UnifiedContact>> =
+        combine(dataStore.data, userIdFlow) { preferences, userId ->
+            if (userId == null) emptyList() else decode(preferences[contactsKey(userId)])
+        }
 
-    suspend fun update(transform: (List<UnifiedContact>) -> List<UnifiedContact>) {
+    suspend fun update(userId: String, transform: (List<UnifiedContact>) -> List<UnifiedContact>) {
+        val key = contactsKey(userId)
         dataStore.edit { preferences ->
-            preferences[CONTACTS_KEY] = encode(transform(decode(preferences[CONTACTS_KEY])))
+            preferences[key] = encode(transform(decode(preferences[key])))
         }
     }
 
@@ -38,7 +40,7 @@ class ContactStore(private val dataStore: DataStore<Preferences>) {
         jsonCodec.encodeToString(contactListSerializer, contacts)
 
     internal companion object {
-        val CONTACTS_KEY = stringPreferencesKey("unified_contacts_json")
+        fun contactsKey(userId: String) = stringPreferencesKey("unified_contacts_json:$userId")
         private val jsonCodec = Json { ignoreUnknownKeys = true }
         private val contactListSerializer = ListSerializer(UnifiedContact.serializer())
     }

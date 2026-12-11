@@ -12,6 +12,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -51,60 +52,91 @@ class ContactStoreTest {
     private val anna = UnifiedContact("anna", "Anna", "likes tea", listOf("!wa", "!tg"))
     private val bruno = UnifiedContact("bruno", "Bruno", "", listOf("!sig"))
 
+    private val accountA = "@alice:example.org"
+    private val accountB = "@bob:example.org"
+
+    private suspend fun ContactStore.contactsOf(userId: String?) = contactsFlow(flowOf(userId)).first()
+
     @Test
     fun contactsFlowIsEmptyWhenNothingWasStored() = runTest {
         val store = ContactStore(openDataStore())
 
-        assertTrue(store.contactsFlow.first().isEmpty())
+        assertTrue(store.contactsOf(accountA).isEmpty())
     }
 
     @Test
     fun updatedContactsRoundTripThroughTheFlow() = runTest {
         val store = ContactStore(openDataStore())
 
-        store.update { listOf(anna, bruno) }
+        store.update(accountA) { listOf(anna, bruno) }
 
-        assertEquals(listOf(anna, bruno), store.contactsFlow.first())
+        assertEquals(listOf(anna, bruno), store.contactsOf(accountA))
     }
 
     @Test
     fun updateReceivesTheCurrentContactsAndReplacesThem() = runTest {
         val store = ContactStore(InMemoryPreferencesDataStore())
-        store.update { listOf(anna) }
+        store.update(accountA) { listOf(anna) }
 
-        store.update { current -> current.map { it.copy(notes = "new") } + bruno }
+        store.update(accountA) { current -> current.map { it.copy(notes = "new") } + bruno }
 
-        assertEquals(listOf(anna.copy(notes = "new"), bruno), store.contactsFlow.first())
+        assertEquals(listOf(anna.copy(notes = "new"), bruno), store.contactsOf(accountA))
     }
 
     @Test
     fun notesSurviveRecreatingTheStoreOnTheSameFile() = runTest {
-        ContactStore(openDataStore()).update { listOf(anna) }
+        ContactStore(openDataStore()).update(accountA) { listOf(anna) }
         closeOpenDataStores()
 
         val reopened = ContactStore(openDataStore())
 
-        assertEquals(listOf(anna), reopened.contactsFlow.first())
-        assertEquals("likes tea", reopened.contactsFlow.first().single().notes)
+        assertEquals(listOf(anna), reopened.contactsOf(accountA))
+        assertEquals("likes tea", reopened.contactsOf(accountA).single().notes)
     }
 
     @Test
     fun corruptJsonYieldsAnEmptyList() = runTest {
         val dataStore = openDataStore()
-        dataStore.edit { it[ContactStore.CONTACTS_KEY] = "{not valid json" }
+        dataStore.edit { it[ContactStore.contactsKey(accountA)] = "{not valid json" }
 
-        assertTrue(ContactStore(dataStore).contactsFlow.first().isEmpty())
+        assertTrue(ContactStore(dataStore).contactsOf(accountA).isEmpty())
     }
 
     @Test
     fun updateRecoversFromCorruptJsonUsingAnEmptyList() = runTest {
         val dataStore = InMemoryPreferencesDataStore()
-        dataStore.edit { it[ContactStore.CONTACTS_KEY] = "[[[" }
+        dataStore.edit { it[ContactStore.contactsKey(accountA)] = "[[[" }
         val store = ContactStore(dataStore)
 
-        store.update { current -> current + bruno }
+        store.update(accountA) { current -> current + bruno }
 
-        assertEquals(listOf(bruno), store.contactsFlow.first())
+        assertEquals(listOf(bruno), store.contactsOf(accountA))
+    }
+
+    @Test
+    fun contactsAreEmptyWhenNoSessionIsActive() = runTest {
+        val store = ContactStore(InMemoryPreferencesDataStore())
+        store.update(accountA) { listOf(anna) }
+
+        assertTrue(store.contactsOf(null).isEmpty())
+    }
+
+    @Test
+    fun contactsOfOneAccountAreInvisibleToAnotherAndReturnAfterSwitchingBack() = runTest {
+        val store = ContactStore(InMemoryPreferencesDataStore())
+        store.update(accountA) { listOf(anna) }
+        val activeUserId = MutableStateFlow<String?>(accountA)
+        val contacts = store.contactsFlow(activeUserId)
+
+        assertEquals(listOf(anna), contacts.first())
+
+        activeUserId.value = accountB
+        assertTrue(contacts.first().isEmpty())
+        store.update(accountB) { listOf(bruno) }
+        assertEquals(listOf(bruno), contacts.first())
+
+        activeUserId.value = accountA
+        assertEquals(listOf(anna), contacts.first())
     }
 }
 
