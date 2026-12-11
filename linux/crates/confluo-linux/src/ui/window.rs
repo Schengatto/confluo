@@ -13,7 +13,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::secret_store::SecretStore;
-use crate::state::{AppContext, ComposerMode, UiEvent};
+use crate::state::{AppContext, ComposerMode, PendingAttachment, UiEvent};
 use crate::ui::bridges::BridgesView;
 use crate::ui::login::LoginView;
 use crate::ui::settings::SettingsView;
@@ -47,6 +47,11 @@ pub struct MainWindow {
     bot_commands_bar: gtk4::Box,
     context_banner: gtk4::Box,
     context_banner_label: gtk4::Label,
+    attachment_banner: gtk4::Box,
+    attachment_preview_box: gtk4::Box,
+    attachment_title_label: gtk4::Label,
+    attachment_meta_label: gtk4::Label,
+    pending_attachment: Rc<RefCell<Option<PendingAttachment>>>,
     composer_view: gtk4::TextView,
     search_results_list: Rc<RefCell<Option<gtk4::ListBox>>>,
     ctx: AppContext,
@@ -330,6 +335,35 @@ impl MainWindow {
         context_banner.append(&cancel_context_btn);
         chat_content_box.append(&context_banner);
 
+        // Pending attachment preview banner (Ctrl+V / drag & drop / file picker)
+        let attachment_banner = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+        attachment_banner.add_css_class("confluo-context-banner");
+        attachment_banner.set_margin_top(6);
+        attachment_banner.set_visible(false);
+        let attachment_preview_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        attachment_preview_box.set_valign(gtk4::Align::Center);
+        let attachment_info_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        attachment_info_box.set_hexpand(true);
+        attachment_info_box.set_valign(gtk4::Align::Center);
+        let attachment_title_label = gtk4::Label::new(None);
+        attachment_title_label.set_halign(gtk4::Align::Start);
+        attachment_title_label.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+        attachment_title_label.add_css_class("heading");
+        let attachment_meta_label = gtk4::Label::new(None);
+        attachment_meta_label.set_halign(gtk4::Align::Start);
+        attachment_meta_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        attachment_meta_label.add_css_class("confluo-caption");
+        attachment_info_box.append(&attachment_title_label);
+        attachment_info_box.append(&attachment_meta_label);
+        let cancel_attachment_btn = gtk4::Button::from_icon_name("window-close-symbolic");
+        cancel_attachment_btn.set_tooltip_text(Some("Rimuovi allegato (Esc)"));
+        cancel_attachment_btn.add_css_class("flat");
+        cancel_attachment_btn.set_valign(gtk4::Align::Center);
+        attachment_banner.append(&attachment_preview_box);
+        attachment_banner.append(&attachment_info_box);
+        attachment_banner.append(&cancel_attachment_btn);
+        chat_content_box.append(&attachment_banner);
+
         // Floating composer shell
         let composer_shell = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         composer_shell.add_css_class("confluo-composer-shell");
@@ -413,6 +447,11 @@ impl MainWindow {
             bot_commands_bar: bot_commands_bar.clone(),
             context_banner: context_banner.clone(),
             context_banner_label,
+            attachment_banner: attachment_banner.clone(),
+            attachment_preview_box,
+            attachment_title_label,
+            attachment_meta_label,
+            pending_attachment: Rc::new(RefCell::new(None)),
             composer_view: composer_view.clone(),
             search_results_list: Rc::new(RefCell::new(None)),
             ctx: ctx.clone(),
@@ -534,7 +573,12 @@ impl MainWindow {
             });
         }
 
-        // Send button & Enter / Shift+Enter / Ctrl+V media paste in composer
+        {
+            let mw_ref = mw.clone();
+            cancel_attachment_btn.connect_clicked(move |_| mw_ref.clear_pending_attachment());
+        }
+
+        // Send button & Enter / Shift+Enter / Esc / Ctrl+V media paste in composer
         {
             let mw_ref = mw.clone();
             send_btn.connect_clicked(move |_| mw_ref.submit_composer());
@@ -548,6 +592,20 @@ impl MainWindow {
                 {
                     mw_ref.submit_composer();
                     return gtk4::glib::Propagation::Stop;
+                }
+                if key == gdk::Key::Escape {
+                    if mw_ref.pending_attachment.borrow().is_some() {
+                        mw_ref.clear_pending_attachment();
+                        return gtk4::glib::Propagation::Stop;
+                    }
+                    let in_special_mode = !matches!(
+                        mw_ref.ctx.data.lock().unwrap().composer_mode,
+                        ComposerMode::Normal
+                    );
+                    if in_special_mode {
+                        mw_ref.set_composer_mode(ComposerMode::Normal);
+                        return gtk4::glib::Propagation::Stop;
+                    }
                 }
                 if state.contains(gdk::ModifierType::CONTROL_MASK)
                     && (key == gdk::Key::v || key == gdk::Key::V)
@@ -572,12 +630,19 @@ impl MainWindow {
             let mw_ref = mw.clone();
             drop_target.connect_drop(move |_target, value, _x, _y| {
                 if let Ok(file_list) = value.get::<gdk::FileList>() {
+                    let paths: Vec<std::path::PathBuf> = file_list
+                        .files()
+                        .into_iter()
+                        .filter_map(|f| f.path())
+                        .collect();
+                    if paths.len() == 1 {
+                        mw_ref.stage_file_path(paths[0].clone());
+                        return true;
+                    }
                     let mut sent_any = false;
-                    for file in file_list.files() {
-                        if let Some(path) = file.path() {
-                            mw_ref.send_file_path(path);
-                            sent_any = true;
-                        }
+                    for path in paths {
+                        mw_ref.send_file_path(path);
+                        sent_any = true;
                     }
                     return sent_any;
                 }
@@ -687,6 +752,9 @@ impl MainWindow {
                 let toast = adw::Toast::new(&msg);
                 self.toast_overlay.add_toast(toast);
             }
+            UiEvent::StageAttachment(att) => {
+                self.stage_pending_attachment(att);
+            }
             UiEvent::LoggedOut => {
                 {
                     let mut data = self.ctx.data.lock().unwrap();
@@ -700,6 +768,7 @@ impl MainWindow {
                     data.sync_status = SyncStatus::Disconnected;
                 }
                 self.context_banner.set_visible(false);
+                self.clear_pending_attachment();
                 self.login_view.reset_loading();
                 self.render_room_list();
                 self.chat_stack.set_visible_child_name("empty");
@@ -1008,6 +1077,7 @@ impl MainWindow {
                 .and_then(|m| m.event_id.clone());
             (last_ev, data.credentials.clone())
         };
+        self.clear_pending_attachment();
 
         self.context_banner.set_visible(false);
         self.render_room_list();
@@ -1347,12 +1417,76 @@ impl MainWindow {
         self.ctx.data.lock().unwrap().composer_mode = mode;
     }
 
+    fn stage_pending_attachment(&self, att: PendingAttachment) {
+        while let Some(child) = self.attachment_preview_box.first_child() {
+            self.attachment_preview_box.remove(&child);
+        }
+        if att.mime.starts_with("image/") {
+            let gbytes = gtk4::glib::Bytes::from(&att.bytes);
+            if let Ok(texture) = gdk::Texture::from_bytes(&gbytes) {
+                let pic = gtk4::Picture::for_paintable(&texture);
+                pic.set_size_request(48, 48);
+                pic.set_can_shrink(true);
+                pic.set_content_fit(gtk4::ContentFit::Cover);
+                self.attachment_preview_box.append(&pic);
+            } else {
+                let icon = gtk4::Image::from_icon_name("image-x-generic-symbolic");
+                icon.set_pixel_size(32);
+                self.attachment_preview_box.append(&icon);
+            }
+        } else {
+            let icon_name = if att.mime.starts_with("video/") {
+                "video-x-generic-symbolic"
+            } else if att.mime.starts_with("audio/") {
+                "audio-x-generic-symbolic"
+            } else {
+                "mail-attachment-symbolic"
+            };
+            let icon = gtk4::Image::from_icon_name(icon_name);
+            icon.set_pixel_size(32);
+            self.attachment_preview_box.append(&icon);
+        }
+
+        self.attachment_title_label.set_text(&att.filename);
+        let size_label = format_file_size(att.bytes.len());
+        self.attachment_meta_label.set_text(&format!(
+            "{} • {} • Invio per spedire, Esc per annullare",
+            att.mime, size_label
+        ));
+        *self.pending_attachment.borrow_mut() = Some(att);
+        self.attachment_banner.set_visible(true);
+        self.composer_view.grab_focus();
+    }
+
+    fn clear_pending_attachment(&self) {
+        *self.pending_attachment.borrow_mut() = None;
+        while let Some(child) = self.attachment_preview_box.first_child() {
+            self.attachment_preview_box.remove(&child);
+        }
+        self.attachment_banner.set_visible(false);
+    }
+
     fn submit_composer(&self) {
         let buffer = self.composer_view.buffer();
         let text = buffer
             .text(&buffer.start_iter(), &buffer.end_iter(), false)
             .to_string();
         let trimmed = text.trim().to_string();
+        let pending = self.pending_attachment.borrow_mut().take();
+        if pending.is_some() {
+            while let Some(child) = self.attachment_preview_box.first_child() {
+                self.attachment_preview_box.remove(&child);
+            }
+            self.attachment_banner.set_visible(false);
+        }
+
+        if let Some(att) = pending {
+            Self::send_media_bytes_with_ctx(self.ctx.clone(), att.filename, att.mime, att.bytes);
+            if trimmed.is_empty() {
+                return;
+            }
+        }
+
         if trimmed.is_empty() {
             return;
         }
@@ -1426,8 +1560,15 @@ impl MainWindow {
                 move |res| {
                     if let Ok(value) = res {
                         if let Ok(file_list) = value.get::<gdk::FileList>() {
-                            for file in file_list.files() {
-                                if let Some(path) = file.path() {
+                            let paths: Vec<std::path::PathBuf> = file_list
+                                .files()
+                                .into_iter()
+                                .filter_map(|f| f.path())
+                                .collect();
+                            if paths.len() == 1 {
+                                Self::stage_file_path_with_ctx(ctx.clone(), paths[0].clone());
+                            } else {
+                                for path in paths {
                                     Self::send_file_path_with_ctx(ctx.clone(), path);
                                 }
                             }
@@ -1451,12 +1592,11 @@ impl MainWindow {
                         let png_bytes = texture.save_to_png_bytes();
                         let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
                         let filename = format!("immagine-{ts}.png");
-                        Self::send_media_bytes_with_ctx(
-                            ctx.clone(),
+                        ctx.emit(UiEvent::StageAttachment(PendingAttachment {
                             filename,
-                            "image/png".to_string(),
-                            png_bytes.to_vec(),
-                        );
+                            mime: "image/png".to_string(),
+                            bytes: png_bytes.to_vec(),
+                        }));
                     }
                     Ok(None) => {}
                     Err(err) => {
@@ -1470,6 +1610,41 @@ impl MainWindow {
         }
 
         false
+    }
+
+    fn stage_file_path(&self, path: std::path::PathBuf) {
+        Self::stage_file_path_with_ctx(self.ctx.clone(), path);
+    }
+
+    fn stage_file_path_with_ctx(ctx: AppContext, path: std::path::PathBuf) {
+        let has_session = {
+            let data = ctx.data.lock().unwrap();
+            data.credentials.is_some() && data.selected_room_id.is_some()
+        };
+        if !has_session {
+            return;
+        }
+        let ctx_bg = ctx.clone();
+        ctx.runtime.spawn(async move {
+            match tokio::fs::read(&path).await {
+                Ok(bytes) => {
+                    let filename = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("allegato")
+                        .to_string();
+                    let mime = guess_mime(&filename).to_string();
+                    ctx_bg.emit(UiEvent::StageAttachment(PendingAttachment {
+                        filename,
+                        mime,
+                        bytes,
+                    }));
+                }
+                Err(err) => ctx_bg.emit(UiEvent::ErrorToast(format!(
+                    "Impossibile leggere il file: {err}"
+                ))),
+            }
+        });
     }
 
     fn send_file_path(&self, path: std::path::PathBuf) {
@@ -1551,7 +1726,7 @@ impl MainWindow {
             let Some(path) = file.path() else {
                 return;
             };
-            Self::send_file_path_with_ctx(ctx, path);
+            Self::stage_file_path_with_ctx(ctx, path);
         });
     }
 
@@ -1741,6 +1916,16 @@ fn make_filter_chip(net: Option<BridgeNetwork>, active: bool) -> gtk4::Button {
     }
     btn.set_child(Some(&hbox));
     btn
+}
+
+fn format_file_size(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
 }
 
 fn guess_mime(filename: &str) -> &'static str {
