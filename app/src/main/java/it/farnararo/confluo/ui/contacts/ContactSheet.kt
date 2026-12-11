@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.sp
 import it.farnararo.confluo.model.ChatRoomSummary
 import it.farnararo.confluo.model.ContactBook
 import it.farnararo.confluo.model.UnifiedContact
+import it.farnararo.confluo.model.contactRoomIds
 import it.farnararo.confluo.ui.theme.ConfluoSurface
 import it.farnararo.confluo.ui.theme.ConfluoTextPrimary
 import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
@@ -28,6 +29,7 @@ import it.farnararo.confluo.ui.theme.ConfluoTextSecondary
 @Composable
 fun ContactSheet(
     room: ChatRoomSummary,
+    currentRoom: ChatRoomSummary?,
     allRooms: List<ChatRoomSummary>,
     contacts: List<UnifiedContact>,
     callbacks: ContactCallbacks,
@@ -61,7 +63,7 @@ fun ContactSheet(
             } else {
                 LinkedContactContent(
                     contact = contact,
-                    currentRoom = room,
+                    currentRoomIds = openRoomIds(currentRoom),
                     allRooms = allRooms,
                     suggestions = suggestions,
                     callbacks = callbacks,
@@ -80,7 +82,7 @@ fun ContactSheet(
 @Composable
 private fun LinkedContactContent(
     contact: UnifiedContact,
-    currentRoom: ChatRoomSummary,
+    currentRoomIds: Set<String>,
     allRooms: List<ChatRoomSummary>,
     suggestions: List<ChatRoomSummary>,
     callbacks: ContactCallbacks,
@@ -104,7 +106,7 @@ private fun LinkedContactContent(
         }
         LinkedRoomRow(
             room = linkedRoom,
-            isCurrent = linkedRoomId == currentRoom.id,
+            isCurrent = linkedRoomId in currentRoomIds,
             onClick = { onOpenLinkedRoom(linkedRoomId) },
             onUnlink = { callbacks.onUnlinkRoom(linkedRoomId) },
             onLoadAvatar = onLoadAvatar,
@@ -130,6 +132,9 @@ private fun LinkedContactContent(
         onSave = { callbacks.onSetNotes(contact.id, it) },
     )
 }
+
+internal fun openRoomIds(currentRoom: ChatRoomSummary?): Set<String> =
+    currentRoom?.contactRoomIds()?.toSet().orEmpty()
 
 @Composable
 internal fun SectionTitle(text: String) {

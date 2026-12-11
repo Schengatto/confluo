@@ -20,6 +20,7 @@ fun ContactEntryPoint(
     if (isLinked) {
         ContactSheet(
             room = room,
+            currentRoom = null,
             allRooms = allRooms,
             contacts = contacts,
             callbacks = callbacks,

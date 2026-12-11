@@ -52,7 +52,10 @@ internal fun UnlinkedContactContent(
             SuggestedRoomRow(
                 room = suggestion,
                 onLink = {
-                    callbacks.onLinkRoomsToNewContact(newContactName, roomIds + suggestion.id)
+                    callbacks.onLinkRoomsToNewContact(
+                        nameForNewContact(newContactName, room),
+                        roomIds + suggestion.id,
+                    )
                 },
                 onLoadAvatar = onLoadAvatar,
             )
@@ -70,3 +73,6 @@ internal fun UnlinkedContactContent(
         }
     }
 }
+
+internal fun nameForNewContact(typedName: String, room: ChatRoomSummary): String =
+    typedName.ifBlank { room.displayName }

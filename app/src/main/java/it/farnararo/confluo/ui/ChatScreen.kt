@@ -927,6 +927,7 @@ fun ChatScreen(
     if (showContactSheet && room != null) {
         ContactSheet(
             room = room,
+            currentRoom = room,
             allRooms = allRooms,
             contacts = contacts,
             callbacks = contactCallbacks,
