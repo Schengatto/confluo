@@ -103,6 +103,21 @@ Per ogni bridge:
 
 Una volta collegato, apri **Aggiungi Account & Bridge** nell'app Confluo e premi **Connetti** per avviare la chat col bot (es. `@whatsappbot:example.com`) e fare il login (QR / codice).
 
+### Credenziali API per Telegram (passo passo)
+Per il solo bridge **Telegram**, Telegram richiede che ogni server self-hosted usi una propria app su `my.telegram.org` (è gratuito e si fa una sola volta):
+
+1. Apri [https://my.telegram.org/apps](https://my.telegram.org/apps) dal browser.
+2. Inserisci il tuo numero di telefono Telegram con prefisso internazionale (es. `+39...`) e clicca **Next**.
+3. Apri l'app Telegram sul telefono o desktop, copia il codice di conferma inviato dal canale ufficiale **Telegram** e incollalo nel browser.
+4. Clicca su **API development tools**.
+5. Compila il modulo **Create new application**:
+   - **App title**: un nome a scelta (es. `Confluo`).
+   - **Short name**: un nome breve senza spazi (es. `confluo`).
+   - **URL**: puoi lasciarlo vuoto.
+   - **Platform**: `Desktop`.
+   - Clicca **Create application**. *(Se compare un generico `ERROR`, disattiva temporaneamente eventuali VPN o ad-blocker e riprova.)*
+6. Copia **App api_id** (un numero) e **App api_hash** (stringa esadecimale) e inseriscili durante `./setup.sh` (oppure passali con `--telegram-api-id <ID> --telegram-api-hash <HASH>`, o impostali sotto `telegram.api_id` / `telegram.api_hash` in `./data/bridges/telegram/config.yaml` e riavvia `mautrix-telegram`).
+
 ## 5. Notifiche push istantanee
 Non serve alcun container aggiuntivo nel tuo stack: l'app Confluo registra automaticamente un pusher Matrix (`event_id_only`) verso il gateway Sygnal (`https://push.getconfluo.it/_matrix/push/v1/notify`), che invia solo sveglie vuote senza contenuto dei messaggi. Senza servizi push sul dispositivo resta attivo il controllo periodico ogni 15 minuti.
 

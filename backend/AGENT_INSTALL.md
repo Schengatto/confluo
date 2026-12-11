@@ -19,7 +19,12 @@ Before running any installation commands, ask the user for the following (in a s
    - Homeserver subdomain (e.g. `matrix.example.com`)
 2. **Initial Matrix admin username** (e.g. `alice`). Federation is **disabled by default** (`federation_domain_whitelist: []`, as `confluo_setup.py` configures it); only ask whether the user explicitly wants to enable it.
 3. **Bridges to enable** from `docker-compose.yml` profiles: `whatsapp`, `telegram`, `signal`, `meta` (Messenger), `instagram` (Instagram DM), `discord`.
-   - If `telegram` is selected, the user will need a Telegram `api_id` and `api_hash` from <https://my.telegram.org>.
+   - If `telegram` is selected, the user will need their own Telegram `api_id` and `api_hash` (free, one-time setup). Walk them through:
+     1. Open <https://my.telegram.org/apps> in a browser.
+     2. Sign in with their Telegram phone number (with country code, e.g. `+39...`) and enter the confirmation code received inside the Telegram app.
+     3. Click **API development tools**.
+     4. Fill in **App title** (e.g. `Confluo`), **Short name** (e.g. `confluo`, alphanumeric), select **Desktop** as Platform, leave URL empty, and click **Create application**. (If Telegram shows a generic `ERROR`, ask the user to temporarily disable VPNs/ad-blockers and retry.)
+     5. Copy **App api_id** (number) and **App api_hash** (hex string) and pass them via `--telegram-api-id` / `--telegram-api-hash` (or set `telegram.api_id` and `telegram.api_hash` in `data/bridges/telegram/config.yaml`).
 4. **AI Assistants** (`ai` profile): which bots to enable (`claudebot`, `chatgptbot`, `grokbot`, `musebot`) and their API keys or local OpenAI-compatible URL (e.g. Ollama).
 5. **Marketplace bridges** (`custom` profile, alias `subito`): whether to enable the custom bridge for Subito.it, Vinted and eBay.
 6. **Voice message transcription** (`stt` profile): whether to enable `confluo-stt` and which upstream engine to use (`STT_URL` for `whisper.cpp` `/inference` or an OpenAI-compatible `/v1/audio/transcriptions` endpoint, plus optional `STT_API_KEY`).

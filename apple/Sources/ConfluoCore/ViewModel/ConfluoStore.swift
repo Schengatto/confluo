@@ -84,6 +84,9 @@ public final class ConfluoStore {
     private var wizardRetriedMgmt: Bool = false
     private var wizardRetriedCancel: Bool = false
     private var wizardIgnoredMsgIds: Set<String> = []
+    private var disconnectedNetworks: Set<BridgeNetwork> = []
+    private var hiddenLeavingRoomIdsByNetwork: [BridgeNetwork: Set<String>] = [:]
+    private var cleanupTasksByNetwork: [BridgeNetwork: Task<Void, Never>] = [:]
 
     /// Optional callback invoked when a new incoming message arrives during live sync.
     public var onNewIncomingMessage: (@MainActor (ChatRoomSummary, ChatMessage) -> Void)?
@@ -290,12 +293,31 @@ public final class ConfluoStore {
             .map { network in
                 let botLocalpart = network.primaryBotLocalpart ?? "\(network.rawValue.lowercased())bot"
                 let botUserId = "@\(botLocalpart):\(domain)"
-                let botRoom = rooms.first { room in
-                    room.isBridgeBotRoom && room.network == network
-                }
-                let hasBridgedChats = rooms.contains { $0.isConversation && $0.network == network }
+                let botRoom = rooms
+                    .filter { $0.isBridgeBotRoom && $0.network == network }
+                    .max { lhs, rhs in
+                        let lHasMsg = !lhs.lastMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        let rHasMsg = !rhs.lastMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        if lHasMsg != rHasMsg { return !lHasMsg && rHasMsg }
+                        return lhs.lastTimestampMs < rhs.lastTimestampMs
+                    }
                 let botMsgLower = botRoom?.lastMessage.lowercased() ?? ""
-                let hasConfirmedLogin = botMsgLower.contains("successfully logged in") || botMsgLower.contains("logged in as")
+                let hasConfirmedLogout = botMsgLower.contains("successfully logged out")
+                    || botMsgLower.contains("you have been logged out")
+                    || botMsgLower.contains("logout successful")
+                    || botMsgLower.contains("logged out")
+                    || botMsgLower.contains("deleted login")
+                    || botMsgLower.contains("removed login")
+                    || botMsgLower.contains("not logged in")
+                    || botMsgLower.contains("no logins")
+                    || botMsgLower.contains("no active logins")
+                    || botMsgLower.contains("don't have any logins")
+                    || botMsgLower.contains("have no logins")
+                let isExplicitlyDisconnected = hasConfirmedLogout || disconnectedNetworks.contains(network)
+                let hasBridgedChats = !isExplicitlyDisconnected
+                    && rooms.contains { $0.isConversation && $0.network == network }
+                let hasConfirmedLogin = !isExplicitlyDisconnected
+                    && (botMsgLower.contains("successfully logged in") || botMsgLower.contains("logged in as"))
                 let isConnected = network.category == .ai
                     ? (botRoom != nil || hasBridgedChats)
                     : (hasBridgedChats || hasConfirmedLogin)
@@ -394,6 +416,12 @@ public final class ConfluoStore {
         transcribingEventIds = []
         transcriptionErrorsByEventId = [:]
         directRoomIds = []
+        for task in cleanupTasksByNetwork.values {
+            task.cancel()
+        }
+        cleanupTasksByNetwork = [:]
+        disconnectedNetworks = []
+        hiddenLeavingRoomIdsByNetwork = [:]
         nextBatchToken = nil
         replyingTo = nil
         editingMessage = nil
@@ -455,6 +483,12 @@ public final class ConfluoStore {
         if !batch.leftRoomIds.isEmpty {
             let leftSet = Set(batch.leftRoomIds)
             rooms.removeAll { leftSet.contains($0.id) }
+            for net in Array(hiddenLeavingRoomIdsByNetwork.keys) {
+                hiddenLeavingRoomIdsByNetwork[net]?.subtract(leftSet)
+                if hiddenLeavingRoomIdsByNetwork[net]?.isEmpty == true {
+                    hiddenLeavingRoomIdsByNetwork.removeValue(forKey: net)
+                }
+            }
             if let activeRoomId, leftSet.contains(activeRoomId) {
                 self.activeRoomId = nil
             }
@@ -464,6 +498,9 @@ public final class ConfluoStore {
 
         var pendingNotifications: [(String, ChatMessage)] = []
         for update in batch.joinedRooms {
+            if isRoomHiddenLeaving(update.roomId) {
+                continue
+            }
             if let topic = update.topic {
                 roomTopics[update.roomId] = topic
             }
@@ -575,6 +612,24 @@ public final class ConfluoStore {
                 isDirect: isDirect,
                 joinedMembersCount: joinedCount
             )
+            if isBotRoom && !isInitialSync {
+                let hasNewLogin = newIncoming.contains { msg in
+                    let lower = msg.body.lowercased()
+                    return lower.contains("successfully logged in") || lower.contains("logged in as")
+                }
+                if hasNewLogin {
+                    markNetworkReconnected(network)
+                }
+            }
+            if !isBotRoom && network != .matrix && disconnectedNetworks.contains(network) {
+                messagesByRoom.removeValue(forKey: update.roomId)
+                typingUsersByRoom.removeValue(forKey: update.roomId)
+                prevBatchByRoom.removeValue(forKey: update.roomId)
+                roomTopics.removeValue(forKey: update.roomId)
+                roomAliases.removeValue(forKey: update.roomId)
+                memberNamesByRoom.removeValue(forKey: update.roomId)
+                continue
+            }
             let isWAStatus = BridgeNetworkDetector.isWhatsAppStatusRoom(
                 rawName: update.name ?? computedName,
                 topic: topic,
@@ -629,6 +684,11 @@ public final class ConfluoStore {
         }
 
         refreshOwnBridgeGhosts()
+
+        for net in networksWithOrphanedLogoutChats() {
+            disconnectedNetworks.insert(net)
+            clearNetworkChats(for: net)
+        }
 
         for idx in rooms.indices {
             if rooms[idx].unreadCount > 0,
@@ -1253,9 +1313,12 @@ public final class ConfluoStore {
             }
         case .loginSuccess(let accountLabel):
             wizardIgnoredMsgIds.insert(latest.id)
+            markNetworkReconnected(current.network)
             sourceWizardState?.step = .success(accountLabel: accountLabel)
         case .logoutSuccess:
             wizardIgnoredMsgIds.insert(latest.id)
+            disconnectedNetworks.insert(current.network)
+            clearNetworkChats(for: current.network)
             sourceWizardState?.step = .disconnectSuccess
         case .selectLogoutLogin(let logins):
             wizardIgnoredMsgIds.insert(latest.id)
@@ -1286,6 +1349,102 @@ public final class ConfluoStore {
     }
 
     // MARK: - Bridges & New Chat
+
+    private func isBotLogoutMessage(_ msg: String) -> Bool {
+        let lower = msg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.contains("successfully logged out")
+            || lower.contains("you have been logged out")
+            || lower.contains("logout successful")
+            || lower == "logged out"
+            || lower.hasPrefix("logged out ")
+            || lower.contains("deleted login")
+            || lower.contains("removed login")
+    }
+
+    private func networksWithOrphanedLogoutChats() -> [BridgeNetwork] {
+        let loggedOutNets = Set(
+            rooms
+                .filter { $0.isBridgeBotRoom && $0.network != .matrix && $0.network.category != .ai && isBotLogoutMessage($0.lastMessage) }
+                .map(\.network)
+        )
+        guard !loggedOutNets.isEmpty else { return [] }
+        return loggedOutNets.filter { net in
+            rooms.contains { $0.network == net && !$0.isBridgeBotRoom }
+        }
+    }
+
+    private func isRoomHiddenLeaving(_ roomId: String) -> Bool {
+        hiddenLeavingRoomIdsByNetwork.values.contains { $0.contains(roomId) }
+    }
+
+    private func markNetworkReconnected(_ network: BridgeNetwork) {
+        disconnectedNetworks.remove(network)
+        hiddenLeavingRoomIdsByNetwork.removeValue(forKey: network)
+        cleanupTasksByNetwork.removeValue(forKey: network)?.cancel()
+    }
+
+    /// Immediately hides all chats of a disconnected bridge (keeping the management bot room
+    /// for non-AI bridges) and leaves + forgets them on the homeserver in the background.
+    public func clearNetworkChats(for network: BridgeNetwork) {
+        cleanupTasksByNetwork.removeValue(forKey: network)?.cancel()
+
+        let toRemove = rooms
+            .filter { room in
+                room.network == network && (network.category == .ai || !room.isBridgeBotRoom)
+            }
+            .map(\.id)
+
+        guard !toRemove.isEmpty else {
+            if selectedNetwork == network {
+                selectedNetwork = nil
+            }
+            return
+        }
+
+        let removeSet = Set(toRemove)
+        hiddenLeavingRoomIdsByNetwork[network, default: []].formUnion(removeSet)
+        rooms.removeAll { removeSet.contains($0.id) }
+        for rid in toRemove {
+            messagesByRoom.removeValue(forKey: rid)
+            typingUsersByRoom.removeValue(forKey: rid)
+            prevBatchByRoom.removeValue(forKey: rid)
+            roomTopics.removeValue(forKey: rid)
+            roomAliases.removeValue(forKey: rid)
+            memberNamesByRoom.removeValue(forKey: rid)
+            optimisticReadTracker.clear(roomId: rid)
+        }
+        if let activeRoomId, removeSet.contains(activeRoomId) {
+            self.activeRoomId = nil
+        }
+        if selectedNetwork == network {
+            selectedNetwork = nil
+        }
+
+        let matrixClient = self.client
+        cleanupTasksByNetwork[network] = Task {
+            for rid in toRemove {
+                guard !Task.isCancelled else { break }
+                var leftOk = false
+                for attempt in 0..<2 {
+                    guard !Task.isCancelled else { break }
+                    do {
+                        try await matrixClient.leaveRoom(roomId: rid)
+                        leftOk = true
+                        break
+                    } catch MatrixError.httpError(let status, _) where status == 429 && attempt == 0 {
+                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    } catch {
+                        break
+                    }
+                }
+                guard !Task.isCancelled else { break }
+                if leftOk {
+                    try? await matrixClient.forgetRoom(roomId: rid)
+                }
+                try? await Task.sleep(nanoseconds: 350_000_000)
+            }
+        }
+    }
 
     public func openBridgeBotChat(for network: BridgeNetwork) async -> String? {
         if let existing = rooms.first(where: { $0.isBridgeBotRoom && $0.network == network }) {

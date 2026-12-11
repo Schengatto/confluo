@@ -33,6 +33,9 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     private readonly object _ownGhostLock = new();
     private HashSet<string> _ownBridgeGhostIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> _confirmedOwnCustomGhosts = new(StringComparer.Ordinal);
+    private readonly HashSet<BridgeNetwork> _disconnectedNetworks = new();
+    private readonly Dictionary<BridgeNetwork, HashSet<string>> _hiddenLeavingRoomIdsByNetwork = new();
+    private readonly Dictionary<BridgeNetwork, CancellationTokenSource> _cleanupCtsByNetwork = new();
 
     private CancellationTokenSource? _syncCts;
     private Task? _syncTask;
@@ -501,6 +504,9 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
         _prevBatchByRoom.Clear();
         _typingByRoom.Clear();
         _localMarkedUnread.Clear();
+        CancelAllBridgeCleanups();
+        _disconnectedNetworks.Clear();
+        _hiddenLeavingRoomIdsByNetwork.Clear();
         _optimisticReadTracker.ClearAll();
         lock (_ownGhostLock)
         {
@@ -618,11 +624,41 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
             _messagesByRoom.Remove(leftId);
             _prevBatchByRoom.Remove(leftId);
             _typingByRoom.Remove(leftId);
+            foreach (var hiddenSet in _hiddenLeavingRoomIdsByNetwork.Values)
+            {
+                hiddenSet.Remove(leftId);
+            }
+            if (ActiveRoom?.Id == leftId)
+            {
+                ActiveRoom = null;
+                ActiveMessages.Clear();
+            }
         }
 
         foreach (var update in result.JoinedRooms)
         {
             var incoming = update.Summary;
+            if (IsRoomHiddenLeaving(incoming.Id))
+            {
+                continue;
+            }
+            if (incoming.IsBridgeBotRoom && _hasCompletedInitialSync)
+            {
+                var hasNewLogin = update.TimelineMessages.Any(m =>
+                    !m.IsOwn &&
+                    (m.Body.Contains("successfully logged in", StringComparison.OrdinalIgnoreCase) ||
+                     m.Body.Contains("logged in as", StringComparison.OrdinalIgnoreCase)));
+                if (hasNewLogin)
+                {
+                    MarkNetworkReconnected(incoming.Network);
+                }
+            }
+            if (!incoming.IsBridgeBotRoom &&
+                incoming.Network != BridgeNetwork.Matrix &&
+                _disconnectedNetworks.Contains(incoming.Network))
+            {
+                continue;
+            }
             if (_roomsById.TryGetValue(incoming.Id, out var existing))
             {
                 var mergedMembers = existing.MemberUserIds
@@ -739,6 +775,12 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
 
         RunOnUi(() =>
         {
+            foreach (var net in GetNetworksWithOrphanedLogoutChats())
+            {
+                _disconnectedNetworks.Add(net);
+                ClearNetworkChats(net);
+            }
+
             RebuildFilteredRooms();
             RebuildBridges();
             OnPropertyChanged(nameof(TotalUnreadCount));
@@ -1691,6 +1733,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
 
             case SourceWizardReplyKind.LoginSuccess:
                 _wizardIgnoredMsgIds.Add(latest.Id);
+                MarkNetworkReconnected(current.Network);
                 ActiveSourceWizard = current with
                 {
                     Step = SourceWizardStepKind.Success,
@@ -1701,6 +1744,8 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
 
             case SourceWizardReplyKind.LogoutSuccess:
                 _wizardIgnoredMsgIds.Add(latest.Id);
+                _disconnectedNetworks.Add(current.Network);
+                ClearNetworkChats(current.Network);
                 ActiveSourceWizard = current with { Step = SourceWizardStepKind.DisconnectSuccess };
                 RebuildBridges();
                 break;
@@ -1874,6 +1919,173 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
         }
     }
 
+    private static bool IsBotLogoutMessage(string? message)
+    {
+        var lower = (message ?? string.Empty).Trim().ToLowerInvariant();
+        return lower.Contains("successfully logged out", StringComparison.Ordinal) ||
+            lower.Contains("you have been logged out", StringComparison.Ordinal) ||
+            lower.Contains("logout successful", StringComparison.Ordinal) ||
+            lower == "logged out" ||
+            lower.StartsWith("logged out ", StringComparison.Ordinal) ||
+            lower.Contains("deleted login", StringComparison.Ordinal) ||
+            lower.Contains("removed login", StringComparison.Ordinal);
+    }
+
+    private List<BridgeNetwork> GetNetworksWithOrphanedLogoutChats()
+    {
+        var loggedOutNets = new HashSet<BridgeNetwork>();
+        foreach (var room in _roomsById.Values)
+        {
+            if (room.IsBridgeBotRoom &&
+                room.Network != BridgeNetwork.Matrix &&
+                BridgeNetworkCatalog.Get(room.Network).Category != BridgeCategory.Ai &&
+                IsBotLogoutMessage(room.LastMessage))
+            {
+                loggedOutNets.Add(room.Network);
+            }
+        }
+        if (loggedOutNets.Count == 0)
+        {
+            return new List<BridgeNetwork>();
+        }
+        return loggedOutNets
+            .Where(net => _roomsById.Values.Any(r => r.Network == net && !r.IsBridgeBotRoom))
+            .ToList();
+    }
+
+    private bool IsRoomHiddenLeaving(string roomId) =>
+        _hiddenLeavingRoomIdsByNetwork.Values.Any(set => set.Contains(roomId));
+
+    private void CancelBridgeCleanup(BridgeNetwork network)
+    {
+        if (_cleanupCtsByNetwork.Remove(network, out var cts))
+        {
+            try { cts.Cancel(); } catch { /* ignore */ }
+            cts.Dispose();
+        }
+    }
+
+    private void CancelAllBridgeCleanups()
+    {
+        foreach (var cts in _cleanupCtsByNetwork.Values)
+        {
+            try { cts.Cancel(); } catch { /* ignore */ }
+            cts.Dispose();
+        }
+        _cleanupCtsByNetwork.Clear();
+    }
+
+    private void MarkNetworkReconnected(BridgeNetwork network)
+    {
+        _disconnectedNetworks.Remove(network);
+        _hiddenLeavingRoomIdsByNetwork.Remove(network);
+        CancelBridgeCleanup(network);
+    }
+
+    /// <summary>
+    /// Immediately hides all chats of a disconnected bridge (keeping the management bot room
+    /// for non-AI bridges) and leaves + forgets them on the homeserver in the background.
+    /// </summary>
+    public void ClearNetworkChats(BridgeNetwork network)
+    {
+        RunOnUi(() =>
+        {
+            CancelBridgeCleanup(network);
+
+            var info = BridgeNetworkCatalog.Get(network);
+            var toRemove = _roomsById.Values
+                .Where(r => r.Network == network && (info.Category == BridgeCategory.Ai || !r.IsBridgeBotRoom))
+                .Select(r => r.Id)
+                .ToList();
+
+            if (!_hiddenLeavingRoomIdsByNetwork.TryGetValue(network, out var hiddenSet))
+            {
+                hiddenSet = new HashSet<string>(StringComparer.Ordinal);
+                _hiddenLeavingRoomIdsByNetwork[network] = hiddenSet;
+            }
+
+            foreach (var rid in toRemove)
+            {
+                _roomsById.Remove(rid);
+                _messagesByRoom.Remove(rid);
+                _prevBatchByRoom.Remove(rid);
+                _typingByRoom.Remove(rid);
+                _localMarkedUnread.Remove(rid);
+                _optimisticReadTracker.Clear(rid);
+                hiddenSet.Add(rid);
+            }
+
+            if (ActiveRoom is not null && toRemove.Contains(ActiveRoom.Id))
+            {
+                ActiveRoom = null;
+                ActiveMessages.Clear();
+            }
+
+            if (SelectedNetworkFilter == network)
+            {
+                SelectedNetworkFilter = null;
+            }
+
+            RebuildFilteredRooms();
+            OnPropertyChanged(nameof(ActiveNetworks));
+            OnPropertyChanged(nameof(TotalUnreadCount));
+
+            if (toRemove.Count > 0)
+            {
+                var cts = new CancellationTokenSource();
+                _cleanupCtsByNetwork[network] = cts;
+                var ct = cts.Token;
+                _ = Task.Run(async () =>
+                {
+                    foreach (var rid in toRemove)
+                    {
+                        if (ct.IsCancellationRequested)
+                        {
+                            break;
+                        }
+
+                        var leftOk = false;
+                        for (var attempt = 0; attempt < 2 && !ct.IsCancellationRequested; attempt++)
+                        {
+                            try
+                            {
+                                await _matrixClient.LeaveRoomAsync(rid, ct);
+                                leftOk = true;
+                                break;
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                return;
+                            }
+                            catch (Exception ex) when (attempt == 0 && ex.Message.Contains("429", StringComparison.Ordinal))
+                            {
+                                try { await Task.Delay(2500, ct); } catch (OperationCanceledException) { return; }
+                            }
+                            catch
+                            {
+                                break;
+                            }
+                        }
+
+                        if (ct.IsCancellationRequested)
+                        {
+                            break;
+                        }
+
+                        if (leftOk)
+                        {
+                            try { await _matrixClient.ForgetRoomAsync(rid, ct); }
+                            catch (OperationCanceledException) { return; }
+                            catch { /* best effort */ }
+                        }
+
+                        try { await Task.Delay(350, ct); } catch (OperationCanceledException) { return; }
+                    }
+                }, ct);
+            }
+        });
+    }
+
     private void RebuildBridges()
     {
         var domain = _matrixClient.CurrentSession?.HomeserverDomain ?? string.Empty;
@@ -1889,9 +2101,30 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
             var primaryPrefix = info.BotLocalpartPrefixes.FirstOrDefault() ?? $"{info.Network.ToString().ToLowerInvariant()}bot";
             var botUserId = string.IsNullOrEmpty(domain) ? $"@{primaryPrefix}" : $"@{primaryPrefix}:{domain}";
 
-            var botRoom = _roomsById.Values.FirstOrDefault(r => r.IsBridgeBotRoom && r.Network == info.Network);
-            var hasNetworkChats = _roomsById.Values.Any(r => r.IsConversation && r.Network == info.Network);
-            var hasConfirmedLogin = botRoom?.LastMessage.Contains("logged in", StringComparison.OrdinalIgnoreCase) ?? false;
+            var botRoom = _roomsById.Values
+                .Where(r => r.IsBridgeBotRoom && r.Network == info.Network)
+                .OrderByDescending(r => !string.IsNullOrWhiteSpace(r.LastMessage))
+                .ThenByDescending(r => r.LastTimestampMs)
+                .FirstOrDefault();
+            var botMsg = botRoom?.LastMessage ?? string.Empty;
+            var hasConfirmedLogout =
+                botMsg.Contains("successfully logged out", StringComparison.OrdinalIgnoreCase) ||
+                botMsg.Contains("you have been logged out", StringComparison.OrdinalIgnoreCase) ||
+                botMsg.Contains("logout successful", StringComparison.OrdinalIgnoreCase) ||
+                botMsg.Contains("logged out", StringComparison.OrdinalIgnoreCase) ||
+                botMsg.Contains("deleted login", StringComparison.OrdinalIgnoreCase) ||
+                botMsg.Contains("removed login", StringComparison.OrdinalIgnoreCase) ||
+                botMsg.Contains("not logged in", StringComparison.OrdinalIgnoreCase) ||
+                botMsg.Contains("no logins", StringComparison.OrdinalIgnoreCase) ||
+                botMsg.Contains("no active logins", StringComparison.OrdinalIgnoreCase) ||
+                botMsg.Contains("don't have any logins", StringComparison.OrdinalIgnoreCase) ||
+                botMsg.Contains("have no logins", StringComparison.OrdinalIgnoreCase);
+            var isExplicitlyDisconnected = hasConfirmedLogout || _disconnectedNetworks.Contains(info.Network);
+            var hasNetworkChats = !isExplicitlyDisconnected &&
+                _roomsById.Values.Any(r => r.IsConversation && r.Network == info.Network);
+            var hasConfirmedLogin = !isExplicitlyDisconnected &&
+                (botMsg.Contains("successfully logged in", StringComparison.OrdinalIgnoreCase) ||
+                 botMsg.Contains("logged in as", StringComparison.OrdinalIgnoreCase));
             var isConnected = info.Category == BridgeCategory.Ai
                 ? (botRoom is not null || hasNetworkChats)
                 : (hasNetworkChats || hasConfirmedLogin);
@@ -2110,6 +2343,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         StopSyncLoop();
+        CancelAllBridgeCleanups();
         _sttClient.Dispose();
         _sttConcurrency.Dispose();
         _matrixClient.Dispose();

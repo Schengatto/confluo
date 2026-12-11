@@ -118,6 +118,12 @@ public sealed class ConfluoViewModelTests
         public Task JoinRoomAsync(string roomIdOrAlias, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
 
+        public Task LeaveRoomAsync(string roomId, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task ForgetRoomAsync(string roomId, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
         public void Dispose()
         {
         }

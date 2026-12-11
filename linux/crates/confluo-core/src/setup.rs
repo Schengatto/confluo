@@ -189,11 +189,28 @@ pub fn is_local_backend_configured(script_path: &Path) -> bool {
 }
 
 pub fn build_add_profile_argv(target: &SetupTarget, profile: &str) -> (String, Vec<String>) {
-    let py_args = vec![
+    build_add_profile_argv_with_telegram(target, profile, None, None)
+}
+
+pub fn build_add_profile_argv_with_telegram(
+    target: &SetupTarget,
+    profile: &str,
+    telegram_api_id: Option<&str>,
+    telegram_api_hash: Option<&str>,
+) -> (String, Vec<String>) {
+    let mut py_args = vec![
         "--add-profile".to_string(),
         profile.trim().to_ascii_lowercase(),
         "--json-events".to_string(),
     ];
+    if let Some(id) = telegram_api_id.map(str::trim).filter(|s| !s.is_empty()) {
+        py_args.push("--telegram-api-id".to_string());
+        py_args.push(id.to_string());
+    }
+    if let Some(hash) = telegram_api_hash.map(str::trim).filter(|s| !s.is_empty()) {
+        py_args.push("--telegram-api-hash".to_string());
+        py_args.push(hash.to_string());
+    }
     match target {
         SetupTarget::LocalDocker { script_path } => {
             let mut argv = vec![script_path.to_string_lossy().into_owned()];
@@ -311,6 +328,27 @@ where
     run_setup_command(program, argv, Some(format!("{new_password}\n")), on_event).await
 }
 
+pub fn validate_telegram_credentials(
+    api_id: &str,
+    api_hash: &str,
+) -> Result<(String, String), &'static str> {
+    let id = api_id.trim();
+    let hash = api_hash.trim();
+    if id.is_empty() {
+        return Err("Inserisci l'App api_id ottenuto da my.telegram.org/apps.");
+    }
+    if !id.chars().all(|c| c.is_ascii_digit()) {
+        return Err("L'App api_id deve contenere solo cifre.");
+    }
+    if hash.is_empty() {
+        return Err("Inserisci l'App api_hash ottenuto da my.telegram.org/apps.");
+    }
+    if hash.chars().any(char::is_whitespace) {
+        return Err("L'App api_hash non deve contenere spazi.");
+    }
+    Ok((id.to_string(), hash.to_string()))
+}
+
 pub async fn run_add_profile<F>(
     target: &SetupTarget,
     profile: &str,
@@ -319,7 +357,21 @@ pub async fn run_add_profile<F>(
 where
     F: FnMut(SetupEvent) + Send + 'static,
 {
-    let (program, argv) = build_add_profile_argv(target, profile);
+    run_add_profile_with_telegram(target, profile, None, None, on_event).await
+}
+
+pub async fn run_add_profile_with_telegram<F>(
+    target: &SetupTarget,
+    profile: &str,
+    telegram_api_id: Option<&str>,
+    telegram_api_hash: Option<&str>,
+    on_event: F,
+) -> Result<(), String>
+where
+    F: FnMut(SetupEvent) + Send + 'static,
+{
+    let (program, argv) =
+        build_add_profile_argv_with_telegram(target, profile, telegram_api_id, telegram_api_hash);
     run_setup_command(program, argv, None, on_event).await
 }
 
@@ -512,5 +564,30 @@ mod tests {
         );
         assert_eq!(ssh.0, "ssh");
         assert!(ssh.1[4].contains("'--add-profile' 'instagram'"));
+
+        let tg = build_add_profile_argv_with_telegram(
+            &SetupTarget::LocalDocker {
+                script_path: PathBuf::from("/opt/confluo/backend/confluo_setup.py"),
+            },
+            "telegram",
+            Some("123456"),
+            Some("abcdef1234"),
+        );
+        assert!(tg.1.contains(&"--telegram-api-id".to_string()));
+        assert!(tg.1.contains(&"123456".to_string()));
+        assert!(tg.1.contains(&"--telegram-api-hash".to_string()));
+        assert!(tg.1.contains(&"abcdef1234".to_string()));
+    }
+
+    #[test]
+    fn validates_telegram_api_credentials() {
+        assert!(validate_telegram_credentials("", "abc").is_err());
+        assert!(validate_telegram_credentials("12a4", "abc").is_err());
+        assert!(validate_telegram_credentials("12345", "").is_err());
+        assert!(validate_telegram_credentials("12345", "ab cd").is_err());
+        assert_eq!(
+            validate_telegram_credentials(" 12345 ", " deadbeef ").unwrap(),
+            ("12345".to_string(), "deadbeef".to_string())
+        );
     }
 }

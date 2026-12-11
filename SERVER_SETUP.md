@@ -49,6 +49,12 @@ Per **Reddit**, **Tumblr**, **LINE**, **Viber**, **Snapchat**, **WeChat**, **Gro
 ### Provisioning da app
 Nella schermata **Aggiungi Account & Bridge** di Confluo, premendo **Connetti** viene aperta una DM con il bot del bridge (es. `@whatsappbot:example.com`) e nella chat compaiono i comandi rapidi (`help`, `login`, `login-qr`, `list-logins`, `ping`).
 
+### Credenziali API per Telegram
+Per attivare `mautrix-telegram` ogni utente deve creare una propria app gratuita su [https://my.telegram.org/apps](https://my.telegram.org/apps) (una sola volta):
+1. Accedi su `my.telegram.org/apps` col tuo numero Telegram (con prefisso, es. `+39...`) e inserisci il codice ricevuto nell'app Telegram.
+2. Apri **API development tools**, inserisci **App title** (es. `Confluo`), **Short name** (es. `confluo`), seleziona **Platform: Desktop** e premi **Create application** (se compare `ERROR`, disattiva temporaneamente eventuali VPN/ad-blocker).
+3. Copia **App api_id** e **App api_hash** nella configurazione del bridge (wizard desktop, `./setup.sh`, add-on Home Assistant o `data/bridges/telegram/config.yaml`).
+
 ---
 
 ## 3. Notifiche push istantanee (FCM / APNs via Sygnal)

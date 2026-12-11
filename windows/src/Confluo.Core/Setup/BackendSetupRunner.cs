@@ -143,12 +143,49 @@ public static class BackendSetupRunner
             && File.Exists(Path.Combine(dir, "data", "synapse", "homeserver.yaml"));
     }
 
+    public static string? ValidateTelegramCredentials(string? apiId, string? apiHash)
+    {
+        var id = (apiId ?? string.Empty).Trim();
+        var hash = (apiHash ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(id))
+        {
+            return "Inserisci l'App api_id ottenuto da my.telegram.org/apps.";
+        }
+        if (!id.All(char.IsAsciiDigit))
+        {
+            return "L'App api_id deve contenere solo cifre.";
+        }
+        if (string.IsNullOrEmpty(hash))
+        {
+            return "Inserisci l'App api_hash ottenuto da my.telegram.org/apps.";
+        }
+        if (hash.Any(char.IsWhiteSpace))
+        {
+            return "L'App api_hash non deve contenere spazi.";
+        }
+        return null;
+    }
+
     public static (string FileName, IReadOnlyList<string> Arguments) BuildAddProfileCommand(
         bool isSshRemote,
         string scriptOrRemoteTarget,
-        string profile)
+        string profile,
+        string? telegramApiId = null,
+        string? telegramApiHash = null)
     {
-        var pyArgs = new[] { "--add-profile", profile.Trim().ToLowerInvariant(), "--json-events" };
+        var pyArgs = new List<string> { "--add-profile", profile.Trim().ToLowerInvariant(), "--json-events" };
+        var id = (telegramApiId ?? string.Empty).Trim();
+        var hash = (telegramApiHash ?? string.Empty).Trim();
+        if (!string.IsNullOrEmpty(id))
+        {
+            pyArgs.Add("--telegram-api-id");
+            pyArgs.Add(id);
+        }
+        if (!string.IsNullOrEmpty(hash))
+        {
+            pyArgs.Add("--telegram-api-hash");
+            pyArgs.Add(hash);
+        }
         if (!isSshRemote)
         {
             var args = new List<string> { scriptOrRemoteTarget };
@@ -166,9 +203,16 @@ public static class BackendSetupRunner
         string scriptOrRemoteTarget,
         string profile,
         Action<BackendSetupEvent> onEvent,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? telegramApiId = null,
+        string? telegramApiHash = null)
     {
-        var (fileName, arguments) = BuildAddProfileCommand(isSshRemote, scriptOrRemoteTarget, profile);
+        var (fileName, arguments) = BuildAddProfileCommand(
+            isSshRemote,
+            scriptOrRemoteTarget,
+            profile,
+            telegramApiId,
+            telegramApiHash);
         return RunProcessAsync(isSshRemote, fileName, arguments, onEvent, ct);
     }
 

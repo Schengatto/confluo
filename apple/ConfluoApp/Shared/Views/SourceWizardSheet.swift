@@ -246,6 +246,33 @@ public struct SourceWizardSheet: View {
                         Task { await store.sendSourceWizardCommand("login qr") }
                     }
                 }
+                if state.network == .telegram {
+                    DisclosureGroup("Prerequisito sul server: api_id e api_hash Telegram") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(
+                                "Se il bridge Telegram non risponde, crea la tua app gratuita una sola volta:\n" +
+                                "1. Apri my.telegram.org/apps nel browser.\n" +
+                                "2. Accedi col tuo numero Telegram (es. +39...) e conferma col codice ricevuto in Telegram.\n" +
+                                "3. Clicca \"API development tools\".\n" +
+                                "4. Compila App title (es. Confluo), Short name (es. confluo), Platform: Desktop e premi \"Create application\" (se compare ERROR disattiva VPN/ad-blocker).\n" +
+                                "5. Inserisci api_id e api_hash nel server (Docker o add-on Home Assistant) e riavvia il bridge."
+                            )
+                            .font(.caption)
+                            .foregroundStyle(ConfluoColors.textSecondary)
+                            Link("Apri my.telegram.org/apps", destination: URL(string: "https://my.telegram.org/apps")!)
+                                .font(.caption.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 6)
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(ConfluoColors.textSecondary)
+                    .padding(10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(ConfluoColors.surface)
+                    )
+                }
             } else if state.network == .instagram {
                 primaryButton("Accedi con email e password", systemImage: "person.badge.key.fill") {
                     Task { await store.sendSourceWizardCommand("login android") }

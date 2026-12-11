@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -784,6 +785,58 @@ private fun BridgeWizardDialog(
                                     color = ConfluoTextSecondary,
                                     fontSize = 12.sp,
                                 )
+                            }
+                            if (network == BridgeNetwork.TELEGRAM) {
+                                var showTelegramGuide by remember { mutableStateOf(false) }
+                                val uriHandler = LocalUriHandler.current
+                                Surface(
+                                    color = ConfluoSurfaceElevated,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { showTelegramGuide = !showTelegramGuide }
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = if (showTelegramGuide) {
+                                                "▾ Prerequisito sul server: api_id e api_hash Telegram"
+                                            } else {
+                                                "▸ Prerequisito sul server: api_id e api_hash Telegram"
+                                            },
+                                            color = ConfluoTextSecondary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        if (showTelegramGuide) {
+                                            Text(
+                                                text = "Se il bridge Telegram non risponde, crea la tua app gratuita una sola volta:\n" +
+                                                    "1. Apri my.telegram.org/apps nel browser.\n" +
+                                                    "2. Accedi col tuo numero Telegram (es. +39...) e conferma col codice ricevuto in Telegram.\n" +
+                                                    "3. Clicca \"API development tools\".\n" +
+                                                    "4. Compila App title (es. Confluo), Short name (es. confluo), Platform: Desktop e premi \"Create application\" (se compare ERROR disattiva VPN/ad-blocker).\n" +
+                                                    "5. Inserisci api_id e api_hash nel server (Docker o add-on Home Assistant) e riavvia il bridge.",
+                                                color = ConfluoTextSecondary,
+                                                fontSize = 11.sp,
+                                                lineHeight = 16.sp,
+                                            )
+                                            TextButton(
+                                                onClick = { uriHandler.openUri("https://my.telegram.org/apps") },
+                                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                                            ) {
+                                                Text(
+                                                    text = "Apri my.telegram.org/apps",
+                                                    color = ConfluoPrimary,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         } else if (network == BridgeNetwork.INSTAGRAM) {
                             Button(

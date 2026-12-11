@@ -520,6 +520,55 @@ def ensure_double_puppet_appservice(appservices_dir: Path, domain: str) -> tuple
     return "/data/appservices/doublepuppet.yaml", as_tok
 
 
+def _patch_cleanup_on_logout(text: str) -> str:
+    """Abilita cleanup_on_logout.manual (delete/kick) nei bridge mautrix v2 senza toccare bad_credentials."""
+    lines = text.splitlines(keepends=True)
+    in_cleanup = False
+    cleanup_indent = 0
+    in_manual = False
+    manual_indent = 0
+    manual_actions = {
+        "private": "delete",
+        "relayed": "delete",
+        "shared_no_users": "delete",
+        "shared_has_users": "kick",
+    }
+    out: list[str] = []
+    for line in lines:
+        stripped = line.lstrip(" \t")
+        indent = len(line) - len(stripped)
+        if not in_cleanup:
+            if stripped.startswith("cleanup_on_logout:"):
+                in_cleanup = True
+                cleanup_indent = indent
+                in_manual = False
+            out.append(line)
+            continue
+
+        # Fine sezione cleanup_on_logout se troviamo una chiave allo stesso livello o meno indentata
+        if stripped and not stripped.startswith("#") and indent <= cleanup_indent:
+            in_cleanup = False
+            in_manual = False
+            out.append(line)
+            continue
+
+        if stripped and not stripped.startswith("#"):
+            if in_manual and indent <= manual_indent:
+                in_manual = False
+            if stripped.startswith("enabled:"):
+                line = re.sub(r"(enabled:\s*)false\b", r"\1true", line, count=1)
+            elif stripped.startswith("manual:"):
+                in_manual = True
+                manual_indent = indent
+            elif in_manual:
+                for key, target_val in manual_actions.items():
+                    if stripped.startswith(f"{key}:"):
+                        line = re.sub(rf"({key}:\s*)nothing\b", rf"\1{target_val}", line, count=1)
+                        break
+        out.append(line)
+    return "".join(out)
+
+
 def patch_mautrix_config(
     content: str,
     domain: str,
@@ -620,6 +669,8 @@ def patch_mautrix_config(
         count=1,
         flags=re.MULTILINE,
     )
+    # Su logout manuale, rimuove i portali di quel login lato server (lasciando bad_credentials intatto).
+    text = _patch_cleanup_on_logout(text)
     if double_puppet_token and "double_puppet:" in text:
         dp_entry = f"        {domain}: as_token:{double_puppet_token}"
         if re.search(rf"^[ \t]*{re.escape(domain)}:\s*as_token:.*$", text, re.MULTILINE):
@@ -768,7 +819,13 @@ def prompt_interactive(detected_ts_domain: str | None) -> SetupConfig:
     tg_id = ""
     tg_hash = ""
     if "telegram" in profiles:
-        print("\nPer Telegram servono api_id e api_hash da https://my.telegram.org (opzionale ora):")
+        print("\nPer Telegram servono api_id e api_hash personali (gratuiti, 1 minuto):")
+        print("  1. Apri https://my.telegram.org/apps nel browser.")
+        print("  2. Inserisci il tuo numero Telegram con prefisso internazionale (es. +39...) e conferma col codice ricevuto nell'app Telegram.")
+        print("  3. Clicca su 'API development tools'.")
+        print("  4. Compila 'App title' (es. Confluo) e 'Short name' (es. confluo, solo lettere/numeri), scegli Platform 'Desktop' e premi 'Create application'.")
+        print("     (Se Telegram risponde 'ERROR', disattiva temporaneamente eventuali VPN/ad-blocker e riprova.)")
+        print("  5. Copia 'App api_id' (numero) e 'App api_hash' (stringa esadecimale) qui sotto (opzionale ora):")
         tg_id = input("  Telegram api_id (invio per saltare): ").strip()
         if tg_id:
             tg_hash = input("  Telegram api_hash: ").strip()

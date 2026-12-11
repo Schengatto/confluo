@@ -109,8 +109,9 @@ impl OptimisticReadTracker {
 }
 
 use confluo_core::{
-    BridgeNetwork, BridgeNetworkDetector, ChatMessage, ChatRoomSummary, InboxTab, MatrixHttpClient,
-    SessionCredentials, SttClient, SyncBatch, SyncStatus, UserSearchHit, UserSettings,
+    BridgeCategory, BridgeNetwork, BridgeNetworkDetector, ChatMessage, ChatRoomSummary, InboxTab,
+    MatrixHttpClient, SessionCredentials, SttClient, SyncBatch, SyncStatus, UserSearchHit,
+    UserSettings,
 };
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -160,6 +161,7 @@ pub enum UiEvent {
         network: BridgeNetwork,
         message: String,
     },
+    NetworkChatsCleared,
     LoggedOut,
 }
 
@@ -198,6 +200,8 @@ pub struct AppData {
     pub own_bridge_ghost_ids: HashSet<String>,
     pub confirmed_own_custom_ghosts: HashSet<String>,
     pub disconnected_networks: HashSet<BridgeNetwork>,
+    pub hidden_leaving_room_ids: HashMap<BridgeNetwork, HashSet<String>>,
+    pub bridge_cleanup_generation: HashMap<BridgeNetwork, u64>,
     pub has_completed_initial_sync: bool,
     pub bridge_sync_started: HashMap<BridgeNetwork, Instant>,
     pub bridge_last_room_at: HashMap<BridgeNetwork, Instant>,
@@ -226,6 +230,8 @@ impl Default for AppData {
             own_bridge_ghost_ids: HashSet::new(),
             confirmed_own_custom_ghosts: HashSet::new(),
             disconnected_networks: HashSet::new(),
+            hidden_leaving_room_ids: HashMap::new(),
+            bridge_cleanup_generation: HashMap::new(),
             has_completed_initial_sync: false,
             bridge_sync_started: HashMap::new(),
             bridge_last_room_at: HashMap::new(),
@@ -400,8 +406,114 @@ impl AppData {
         out
     }
 
+    pub fn is_bot_logout_message(msg: &str) -> bool {
+        let lower = msg.trim().to_lowercase();
+        lower.contains("successfully logged out")
+            || lower.contains("you have been logged out")
+            || lower.contains("logout successful")
+            || lower == "logged out"
+            || lower.starts_with("logged out ")
+            || lower.contains("deleted login")
+            || lower.contains("removed login")
+    }
+
+    /// Returns non-AI bridge networks whose management bot room confirms a logout
+    /// while orphaned portal chats still exist in `self.rooms`.
+    pub fn networks_with_orphaned_logout_chats(&self) -> Vec<BridgeNetwork> {
+        let mut logged_out_nets: HashSet<BridgeNetwork> = HashSet::new();
+        for room in self.rooms.values() {
+            if room.is_bridge_bot_room
+                && room.network != BridgeNetwork::Matrix
+                && room.network.category() != BridgeCategory::Ai
+                && Self::is_bot_logout_message(&room.last_message)
+            {
+                logged_out_nets.insert(room.network);
+            }
+        }
+        if logged_out_nets.is_empty() {
+            return Vec::new();
+        }
+        logged_out_nets
+            .into_iter()
+            .filter(|&net| {
+                self.rooms
+                    .values()
+                    .any(|r| r.network == net && !r.is_bridge_bot_room)
+            })
+            .collect()
+    }
+
+    pub fn is_room_hidden_leaving(&self, room_id: &str) -> bool {
+        self.hidden_leaving_room_ids
+            .values()
+            .any(|set| set.contains(room_id))
+    }
+
+    pub fn mark_network_reconnected(&mut self, network: BridgeNetwork) {
+        self.disconnected_networks.remove(&network);
+        self.hidden_leaving_room_ids.remove(&network);
+        let gen = self.bridge_cleanup_generation.entry(network).or_insert(0);
+        *gen = gen.wrapping_add(1);
+    }
+
+    /// Immediately removes all chats belonging to a disconnected bridge from local state
+    /// (keeping the management bot room for non-AI bridges so re-linking works) and returns
+    /// `(room_ids, cleanup_generation)` so the caller can leave & forget them on the homeserver
+    /// in the background and abort cleanly if the bridge is re-linked.
+    pub fn clear_network_chats(&mut self, network: BridgeNetwork) -> (Vec<String>, u64) {
+        let cleanup_gen = {
+            let gen = self.bridge_cleanup_generation.entry(network).or_insert(0);
+            *gen = gen.wrapping_add(1);
+            *gen
+        };
+        let to_remove: Vec<String> = self
+            .rooms
+            .values()
+            .filter(|r| {
+                r.network == network
+                    && (network.category() == BridgeCategory::Ai || !r.is_bridge_bot_room)
+            })
+            .map(|r| r.id.clone())
+            .collect();
+
+        let hidden_set = self.hidden_leaving_room_ids.entry(network).or_default();
+        for rid in &to_remove {
+            self.rooms.remove(rid);
+            self.timelines.remove(rid);
+            self.prev_batches.remove(rid);
+            self.typing_users.remove(rid);
+            self.optimistic_reads.clear(rid);
+            hidden_set.insert(rid.clone());
+        }
+        if let Some(ref sel) = self.selected_room_id {
+            if to_remove.iter().any(|r| r == sel) {
+                self.selected_room_id = None;
+            }
+        }
+        if self.active_network_filter == Some(network) {
+            self.active_network_filter = None;
+        }
+        self.bridge_sync_started.remove(&network);
+        self.bridge_last_room_at.remove(&network);
+        (to_remove, cleanup_gen)
+    }
+
     /// Merge an incoming `/sync` delta into the in-memory room & timeline store.
     pub fn apply_sync_batch(&mut self, batch: SyncBatch) -> Vec<(String, String, String)> {
+        for left_id in &batch.left_room_ids {
+            self.rooms.remove(left_id);
+            self.timelines.remove(left_id);
+            self.prev_batches.remove(left_id);
+            self.typing_users.remove(left_id);
+            self.optimistic_reads.clear(left_id);
+            for set in self.hidden_leaving_room_ids.values_mut() {
+                set.remove(left_id);
+            }
+            if self.selected_room_id.as_deref() == Some(left_id.as_str()) {
+                self.selected_room_id = None;
+            }
+        }
+
         let is_initial = !self.has_completed_initial_sync;
         let now_instant = Instant::now();
         let now_ms = SystemTime::now()
@@ -443,8 +555,17 @@ impl AppData {
         }
 
         let mut notifications = Vec::new();
+        let mut skipped_room_ids: HashSet<String> = HashSet::new();
         for mut incoming in batch.rooms {
             let room_id = incoming.id.clone();
+            if self.is_room_hidden_leaving(&room_id)
+                || (!incoming.is_bridge_bot_room
+                    && incoming.network != BridgeNetwork::Matrix
+                    && self.disconnected_networks.contains(&incoming.network))
+            {
+                skipped_room_ids.insert(room_id);
+                continue;
+            }
             let was_new_room = !self.rooms.contains_key(&room_id);
             let prev_unread = self.rooms.get(&room_id).map(|r| r.unread_count).unwrap_or(0);
             let existing_ts = self
@@ -541,6 +662,9 @@ impl AppData {
         }
 
         for (room_id, mut new_msgs) in batch.timelines {
+            if skipped_room_ids.contains(&room_id) || self.is_room_hidden_leaving(&room_id) {
+                continue;
+            }
             let bot_room_network = self
                 .rooms
                 .get(&room_id)
@@ -548,15 +672,15 @@ impl AppData {
                 .map(|r| r.network);
             if let Some(net) = bot_room_network {
                 if !is_initial {
-                    for msg in &new_msgs {
-                        if !msg.is_own {
-                            let lower = msg.body.to_lowercase();
-                            if lower.contains("successfully logged in")
-                                || lower.contains("logged in as")
-                            {
-                                self.disconnected_networks.remove(&net);
-                            }
+                    let has_login = new_msgs.iter().any(|msg| {
+                        if msg.is_own {
+                            return false;
                         }
+                        let lower = msg.body.to_lowercase();
+                        lower.contains("successfully logged in") || lower.contains("logged in as")
+                    });
+                    if has_login {
+                        self.mark_network_reconnected(net);
                     }
                 }
             }
@@ -764,5 +888,37 @@ mod tests {
         });
         assert_eq!(burst_notifs.len(), 1);
         assert_eq!(burst_notifs[0].0, "confluo-batch");
+    }
+
+    #[test]
+    fn clear_network_chats_hides_bridge_rooms_and_keeps_bot_room() {
+        let mut data = AppData::default();
+        let mut wa_bot = sample_room("!wa_bot", BridgeNetwork::WhatsApp, 0, 1000);
+        wa_bot.is_bridge_bot_room = true;
+        let wa_chat = sample_room("!wa_chat", BridgeNetwork::WhatsApp, 1, 2000);
+        let tg_chat = sample_room("!tg_chat", BridgeNetwork::Telegram, 1, 2000);
+
+        data.apply_sync_batch(SyncBatch {
+            rooms: vec![wa_bot, wa_chat.clone(), tg_chat],
+            ..Default::default()
+        });
+        data.selected_room_id = Some("!wa_chat".into());
+        data.active_network_filter = Some(BridgeNetwork::WhatsApp);
+        data.disconnected_networks.insert(BridgeNetwork::WhatsApp);
+
+        let (removed, _) = data.clear_network_chats(BridgeNetwork::WhatsApp);
+        assert_eq!(removed, vec!["!wa_chat".to_string()]);
+        assert!(!data.rooms.contains_key("!wa_chat"));
+        assert!(data.rooms.contains_key("!wa_bot"));
+        assert!(data.rooms.contains_key("!tg_chat"));
+        assert_eq!(data.selected_room_id, None);
+        assert_eq!(data.active_network_filter, None);
+
+        // In-flight sync re-delivering the leaving room must not resurrect it.
+        data.apply_sync_batch(SyncBatch {
+            rooms: vec![wa_chat],
+            ..Default::default()
+        });
+        assert!(!data.rooms.contains_key("!wa_chat"));
     }
 }

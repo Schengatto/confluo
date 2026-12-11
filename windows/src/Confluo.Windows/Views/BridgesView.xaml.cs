@@ -390,6 +390,19 @@ public sealed partial class BridgesView : UserControl
             target = script;
         }
 
+        string? telegramApiId = null;
+        string? telegramApiHash = null;
+        if (bridge.Network == BridgeNetwork.Telegram)
+        {
+            var creds = await PromptTelegramApiCredentialsAsync();
+            if (creds is null)
+            {
+                return false;
+            }
+            telegramApiId = creds.Value.ApiId;
+            telegramApiHash = creds.Value.ApiHash;
+        }
+
         var displayName = bridge.Network.GetInfo().DisplayName;
         var statusText = new TextBlock
         {
@@ -433,7 +446,7 @@ public sealed partial class BridgesView : UserControl
                         : ev.Message;
                     DispatcherQueue.TryEnqueue(() => statusText.Text = label);
                 }
-            });
+            }, telegramApiId: telegramApiId, telegramApiHash: telegramApiHash);
             progressDialog.Hide();
             try { await showTask; } catch { }
             return true;
@@ -456,6 +469,86 @@ public sealed partial class BridgesView : UserControl
             await errorDialog.ShowAsync();
             return false;
         }
+    }
+
+    private async Task<(string ApiId, string ApiHash)?> PromptTelegramApiCredentialsAsync()
+    {
+        var idBox = new TextBox
+        {
+            Header = "App api_id",
+            PlaceholderText = "es. 12345678",
+        };
+        var hashBox = new PasswordBox
+        {
+            Header = "App api_hash",
+            PlaceholderText = "stringa esadecimale",
+        };
+        var errorText = new TextBlock
+        {
+            Foreground = new SolidColorBrush(Colors.IndianRed),
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed,
+        };
+
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Telegram richiede che ogni server self-hosted usi una propria app gratuita (si crea una sola volta in 1 minuto):",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "1. Apri my.telegram.org/apps nel browser.\n" +
+                   "2. Accedi col tuo numero Telegram (con prefisso, es. +39...) e inserisci il codice ricevuto nell'app Telegram.\n" +
+                   "3. Clicca su \"API development tools\".\n" +
+                   "4. Compila App title (es. Confluo), Short name (es. confluo), lascia URL vuoto, scegli Platform: Desktop e premi \"Create application\".\n" +
+                   "5. Copia App api_id e App api_hash nei campi qui sotto.\n" +
+                   "(Se Telegram risponde \"ERROR\", disattiva temporaneamente eventuali VPN/ad-blocker e riprova.)",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (Brush)Application.Current.Resources["ConfluoTextSecondaryBrush"],
+        });
+        panel.Children.Add(new HyperlinkButton
+        {
+            Content = "Apri my.telegram.org/apps nel browser",
+            NavigateUri = new Uri("https://my.telegram.org/apps"),
+            Padding = new Thickness(0),
+        });
+        panel.Children.Add(idBox);
+        panel.Children.Add(hashBox);
+        panel.Children.Add(errorText);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Credenziali API Telegram",
+            Content = new ScrollViewer
+            {
+                Content = panel,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                MaxHeight = 460,
+            },
+            PrimaryButtonText = "Attiva bridge Telegram",
+            CloseButtonText = "Annulla",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            var err = BackendSetupRunner.ValidateTelegramCredentials(idBox.Text, hashBox.Password);
+            if (err is not null)
+            {
+                errorText.Text = err;
+                errorText.Visibility = Visibility.Visible;
+                args.Cancel = true;
+            }
+        };
+
+        var result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary)
+        {
+            return null;
+        }
+        return (idBox.Text.Trim(), hashBox.Password.Trim());
     }
 
     private void ViewModel_SourceWizardChanged(SourceWizardState? state)
@@ -550,6 +643,36 @@ public sealed partial class BridgesView : UserControl
                     var phoneBtn = MakeSecondaryButton("Collega con numero di telefono");
                     phoneBtn.Click += async (_, _) => await _viewModel.SendSourceWizardCommandAsync("login phone");
                     _wizardBody.Children.Add(phoneBtn);
+
+                    if (state.Network == BridgeNetwork.Telegram)
+                    {
+                        var hintStack = new StackPanel { Spacing = 6 };
+                        hintStack.Children.Add(new TextBlock
+                        {
+                            Text = "Se il bridge Telegram non risponde, crea la tua app gratuita una sola volta:\n" +
+                                   "1. Apri my.telegram.org/apps nel browser.\n" +
+                                   "2. Accedi col tuo numero Telegram (es. +39...) e conferma col codice ricevuto in Telegram.\n" +
+                                   "3. Clicca \"API development tools\".\n" +
+                                   "4. Compila App title (es. Confluo), Short name (es. confluo), Platform: Desktop e premi \"Create application\" (se compare ERROR disattiva VPN/ad-blocker).\n" +
+                                   "5. Inserisci api_id e api_hash nel server (Docker o add-on Home Assistant) e riavvia il bridge.",
+                            FontSize = 12,
+                            TextWrapping = TextWrapping.Wrap,
+                            Foreground = (Brush)Application.Current.Resources["ConfluoTextSecondaryBrush"],
+                        });
+                        hintStack.Children.Add(new HyperlinkButton
+                        {
+                            Content = "Apri my.telegram.org/apps",
+                            NavigateUri = new Uri("https://my.telegram.org/apps"),
+                            Padding = new Thickness(0),
+                        });
+                        _wizardBody.Children.Add(new Expander
+                        {
+                            Header = "Prerequisito sul server: api_id e api_hash Telegram",
+                            Content = hintStack,
+                            HorizontalAlignment = HorizontalAlignment.Stretch,
+                            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                        });
+                    }
                 }
                 else if (state.Network == BridgeNetwork.Instagram)
                 {

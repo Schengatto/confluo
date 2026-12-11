@@ -501,6 +501,24 @@ public actor MatrixHTTPClient: MatrixSessionProtocol {
         return roomId
     }
 
+    public func leaveRoom(roomId: String) async throws {
+        let (base, _) = try requireSession()
+        let encoded = encodePathSegment(roomId)
+        guard let url = URL(string: "\(base.absoluteString)/_matrix/client/v3/rooms/\(encoded)/leave") else {
+            throw MatrixError.invalidHomeserver
+        }
+        _ = try await performJSONRequest(url: url, method: "POST", body: [:], authenticated: true)
+    }
+
+    public func forgetRoom(roomId: String) async throws {
+        let (base, _) = try requireSession()
+        let encoded = encodePathSegment(roomId)
+        guard let url = URL(string: "\(base.absoluteString)/_matrix/client/v3/rooms/\(encoded)/forget") else {
+            throw MatrixError.invalidHomeserver
+        }
+        _ = try await performJSONRequest(url: url, method: "POST", body: [:], authenticated: true)
+    }
+
     // MARK: - Pure Static Helpers (Unit-Testable)
 
     /// Normalizes a user-entered homeserver string (bare domain or full URL) into a clean base URL.
@@ -598,6 +616,7 @@ public actor MatrixHTTPClient: MatrixSessionProtocol {
             var canonicalAlias: String?
             var avatarMxcUrl: String?
             var isEncrypted = false
+            var isSpace = false
             var memberUserIds: [String] = []
             var memberDisplayNames: [String: String] = [:]
             var memberAvatarUrls: [String: String] = [:]
@@ -611,6 +630,12 @@ public actor MatrixHTTPClient: MatrixSessionProtocol {
                 guard let type = event["type"] as? String else { continue }
                 let content = event["content"] as? [String: Any] ?? [:]
                 switch type {
+                case "m.room.create":
+                    if (content["type"] as? String) == "m.space" {
+                        isSpace = true
+                    }
+                case "m.space.child":
+                    isSpace = true
                 case "m.room.name":
                     if let n = content["name"] as? String, !n.isEmpty {
                         name = n
@@ -647,6 +672,10 @@ public actor MatrixHTTPClient: MatrixSessionProtocol {
                 default:
                     break
                 }
+            }
+
+            if isSpace {
+                continue
             }
 
             // Room account_data tags (`m.favourite`, `m.lowpriority`)
@@ -717,10 +746,23 @@ public actor MatrixHTTPClient: MatrixSessionProtocol {
             )
         }
 
+        let filteredInviteIds: [String] = inviteMap.compactMap { roomId, value in
+            guard let inviteDict = value as? [String: Any],
+                  let inviteState = inviteDict["invite_state"] as? [String: Any],
+                  let events = inviteState["events"] as? [[String: Any]] else {
+                return roomId
+            }
+            let isSpaceInvite = events.contains { ev in
+                (ev["type"] as? String) == "m.room.create"
+                    && ((ev["content"] as? [String: Any])?["type"] as? String) == "m.space"
+            }
+            return isSpaceInvite ? nil : roomId
+        }
+
         return SyncBatch(
             nextBatch: nextBatch,
             joinedRooms: joinedRooms,
-            invitedRoomIds: Array(inviteMap.keys),
+            invitedRoomIds: filteredInviteIds,
             leftRoomIds: Array(leaveMap.keys),
             directRoomIds: directRoomIds
         )

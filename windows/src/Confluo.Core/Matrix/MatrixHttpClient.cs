@@ -703,6 +703,24 @@ public sealed class MatrixHttpClient : IMatrixClient
         EnsureMatrixSuccess(response, raw);
     }
 
+    public async Task LeaveRoomAsync(string roomId, CancellationToken cancellationToken = default)
+    {
+        var escaped = Uri.EscapeDataString(roomId);
+        using var request = CreateAuthedRequest(HttpMethod.Post, $"/_matrix/client/v3/rooms/{escaped}/leave", new { });
+        using var response = await _http.SendAsync(request, cancellationToken);
+        var raw = await response.Content.ReadAsStringAsync(cancellationToken);
+        EnsureMatrixSuccess(response, raw);
+    }
+
+    public async Task ForgetRoomAsync(string roomId, CancellationToken cancellationToken = default)
+    {
+        var escaped = Uri.EscapeDataString(roomId);
+        using var request = CreateAuthedRequest(HttpMethod.Post, $"/_matrix/client/v3/rooms/{escaped}/forget", new { });
+        using var response = await _http.SendAsync(request, cancellationToken);
+        var raw = await response.Content.ReadAsStringAsync(cancellationToken);
+        EnsureMatrixSuccess(response, raw);
+    }
+
     public static SyncResult ParseSyncResponse(
         string json,
         string currentUserId,
@@ -758,7 +776,10 @@ public sealed class MatrixHttpClient : IMatrixClient
                         currentUserId,
                         directRoomIds.Contains(roomProp.Name),
                         mxcResolver);
-                    joinedRooms.Add(roomUpdate);
+                    if (roomUpdate is not null)
+                    {
+                        joinedRooms.Add(roomUpdate);
+                    }
                 }
             }
 
@@ -766,7 +787,10 @@ public sealed class MatrixHttpClient : IMatrixClient
             {
                 foreach (var inviteProp in inviteEl.EnumerateObject())
                 {
-                    invitedRoomIds.Add(inviteProp.Name);
+                    if (!IsSpaceInvite(inviteProp.Value))
+                    {
+                        invitedRoomIds.Add(inviteProp.Name);
+                    }
                 }
             }
 
@@ -782,7 +806,28 @@ public sealed class MatrixHttpClient : IMatrixClient
         return new SyncResult(nextBatch, joinedRooms, invitedRoomIds, leftRoomIds);
     }
 
-    private static RoomSyncUpdate ParseJoinedRoom(
+    private static bool IsSpaceInvite(JsonElement inviteEl)
+    {
+        if (inviteEl.TryGetProperty("invite_state", out var stateEl) &&
+            stateEl.TryGetProperty("events", out var eventsEl) &&
+            eventsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var ev in eventsEl.EnumerateArray())
+            {
+                if (ev.TryGetProperty("type", out var typeEl) &&
+                    typeEl.GetString() == "m.room.create" &&
+                    ev.TryGetProperty("content", out var content) &&
+                    content.TryGetProperty("type", out var roomType) &&
+                    roomType.GetString() == "m.space")
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static RoomSyncUpdate? ParseJoinedRoom(
         string roomId,
         JsonElement roomEl,
         string currentUserId,
@@ -794,6 +839,7 @@ public sealed class MatrixHttpClient : IMatrixClient
         string? canonicalAlias = null;
         string? roomAvatarMxc = null;
         var isEncrypted = false;
+        var isSpace = false;
         var isPinned = false;
         var isLowPriority = false;
         var isMarkedUnread = false;
@@ -813,6 +859,15 @@ public sealed class MatrixHttpClient : IMatrixClient
             var type = typeEl.GetString();
             switch (type)
             {
+                case "m.room.create":
+                    if (content.TryGetProperty("type", out var createTypeEl) && createTypeEl.GetString() == "m.space")
+                    {
+                        isSpace = true;
+                    }
+                    break;
+                case "m.space.child":
+                    isSpace = true;
+                    break;
                 case "m.room.name":
                     if (content.TryGetProperty("name", out var nameEl) && nameEl.GetString() is { Length: > 0 } n)
                     {
@@ -891,6 +946,11 @@ public sealed class MatrixHttpClient : IMatrixClient
                     rawTimelineEvents.Add(ev);
                 }
             }
+        }
+
+        if (isSpace)
+        {
+            return null;
         }
 
         var joinedMembersCount = memberIds.Count;

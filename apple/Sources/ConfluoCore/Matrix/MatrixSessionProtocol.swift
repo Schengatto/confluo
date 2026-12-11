@@ -189,6 +189,8 @@ public protocol MatrixSessionProtocol: Sendable {
     func searchUsers(query: String, limit: Int) async throws -> [UserSearchHit]
     func createDirectRoom(with userId: String) async throws -> String
     func joinRoom(roomIdOrAlias: String) async throws -> String
+    func leaveRoom(roomId: String) async throws
+    func forgetRoom(roomId: String) async throws
     func mxcThumbnailURL(mxcUrl: String?, width: Int, height: Int) async -> URL?
 }
 
@@ -200,4 +202,7 @@ public extension MatrixSessionProtocol {
     func requestLoginToken() async throws -> (token: String, expiresInMs: Int) {
         throw MatrixError.httpError(statusCode: 501, message: "Generazione token QR non supportata")
     }
+
+    func leaveRoom(roomId: String) async throws {}
+    func forgetRoom(roomId: String) async throws {}
 }

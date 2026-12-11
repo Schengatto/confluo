@@ -78,5 +78,26 @@ public class PairingAndSetupTests
         Assert.Equal("ssh", sshBin);
         Assert.Contains("user@nas", sshArgs);
         Assert.Contains("'--add-profile' 'instagram'", sshArgs[^1]);
+
+        var (_, tgArgs) = BackendSetupRunner.BuildAddProfileCommand(
+            false,
+            "backend/confluo_setup.py",
+            "telegram",
+            telegramApiId: "123456",
+            telegramApiHash: "abcdef1234");
+        Assert.Contains("--telegram-api-id", tgArgs);
+        Assert.Contains("123456", tgArgs);
+        Assert.Contains("--telegram-api-hash", tgArgs);
+        Assert.Contains("abcdef1234", tgArgs);
+    }
+
+    [Fact]
+    public void BackendSetupRunner_ValidatesTelegramCredentials()
+    {
+        Assert.NotNull(BackendSetupRunner.ValidateTelegramCredentials("", "abc"));
+        Assert.NotNull(BackendSetupRunner.ValidateTelegramCredentials("12a4", "abc"));
+        Assert.NotNull(BackendSetupRunner.ValidateTelegramCredentials("12345", ""));
+        Assert.NotNull(BackendSetupRunner.ValidateTelegramCredentials("12345", "ab cd"));
+        Assert.Null(BackendSetupRunner.ValidateTelegramCredentials(" 12345 ", " deadbeef "));
     }
 }

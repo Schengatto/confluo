@@ -109,11 +109,39 @@ public enum BackendSetupRunner {
         }
     }
 
+    public static func validateTelegramCredentials(apiId: String, apiHash: String) -> String? {
+        let id = apiId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hash = apiHash.trimmingCharacters(in: .whitespacesAndNewlines)
+        if id.isEmpty {
+            return "Inserisci l'App api_id ottenuto da my.telegram.org/apps."
+        }
+        if !id.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            return "L'App api_id deve contenere solo cifre."
+        }
+        if hash.isEmpty {
+            return "Inserisci l'App api_hash ottenuto da my.telegram.org/apps."
+        }
+        if hash.contains(where: \.isWhitespace) {
+            return "L'App api_hash non deve contenere spazi."
+        }
+        return nil
+    }
+
     public static func buildAddProfileCommand(
         target: BackendSetupTarget,
-        profile: String
+        profile: String,
+        telegramApiId: String = "",
+        telegramApiHash: String = ""
     ) -> (executable: String, arguments: [String]) {
-        let pyArgs = ["--add-profile", profile.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), "--json-events"]
+        var pyArgs = ["--add-profile", profile.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), "--json-events"]
+        let id = telegramApiId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hash = telegramApiHash.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !id.isEmpty {
+            pyArgs += ["--telegram-api-id", id]
+        }
+        if !hash.isEmpty {
+            pyArgs += ["--telegram-api-hash", hash]
+        }
         switch target {
         case .localDocker(let scriptPath):
             return ("/usr/bin/env", ["python3", scriptPath] + pyArgs)
@@ -162,9 +190,16 @@ public enum BackendSetupRunner {
     public static func addProfile(
         target: BackendSetupTarget,
         profile: String,
+        telegramApiId: String = "",
+        telegramApiHash: String = "",
         onEvent: @escaping @MainActor (BackendSetupEvent) -> Void
     ) async throws {
-        let cmd = buildAddProfileCommand(target: target, profile: profile)
+        let cmd = buildAddProfileCommand(
+            target: target,
+            profile: profile,
+            telegramApiId: telegramApiId,
+            telegramApiHash: telegramApiHash
+        )
         try await Task.detached(priority: .userInitiated) {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: cmd.executable)

@@ -23,9 +23,10 @@ pub use policy::{UrlParts, WebViewHostPolicy};
 pub use recovery::{format_recovery_key, validate_recovery_key, RecoveryKeyError};
 pub use settings::{ThemeMode, UserSettings};
 pub use setup::{
-    build_add_profile_argv, build_reset_password_argv, build_setup_argv, docker_profile_for,
-    is_local_backend_configured, locate_local_setup_script, parse_setup_event_line,
-    run_add_profile, run_backend_setup, run_reset_password, validate_admin_password, AccessMode,
+    build_add_profile_argv, build_add_profile_argv_with_telegram, build_reset_password_argv,
+    build_setup_argv, docker_profile_for, is_local_backend_configured, locate_local_setup_script,
+    parse_setup_event_line, run_add_profile, run_add_profile_with_telegram, run_backend_setup,
+    run_reset_password, validate_admin_password, validate_telegram_credentials, AccessMode,
     BackendSetupRequest, SetupEvent, SetupTarget, MIN_ADMIN_PASSWORD_LEN,
 };
 pub use source_wizard::{

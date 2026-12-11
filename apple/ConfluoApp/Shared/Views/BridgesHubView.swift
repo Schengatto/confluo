@@ -11,6 +11,12 @@ public struct BridgesHubView: View {
     @State private var installingSourceName: String? = nil
     @State private var installingStatusMessage: String = ""
     @State private var installErrorMessage: String? = nil
+    #if os(macOS)
+    @State private var pendingTelegramInstall: (status: BridgeStatus, scriptPath: String)? = nil
+    @State private var telegramApiId: String = ""
+    @State private var telegramApiHash: String = ""
+    @State private var telegramCredsError: String? = nil
+    #endif
 
     private let displayCategories: [BridgeCategory] = [.messaging, .social, .marketplace, .ai]
 
@@ -171,7 +177,116 @@ public struct BridgesHubView: View {
         } message: {
             Text(installErrorMessage ?? "")
         }
+        #if os(macOS)
+        .sheet(isPresented: Binding(
+            get: { pendingTelegramInstall != nil },
+            set: { if !$0 { pendingTelegramInstall = nil } }
+        )) {
+            telegramCredentialsSheet
+        }
+        #endif
     }
+
+    #if os(macOS)
+    private var telegramCredentialsSheet: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Credenziali API Telegram")
+                .font(.title3.bold())
+            Text("Telegram richiede che ogni server self-hosted usi una propria app gratuita (si crea una sola volta in 1 minuto):")
+                .font(.subheadline)
+            Text(
+                "1. Apri my.telegram.org/apps nel browser.\n" +
+                "2. Accedi col tuo numero Telegram (con prefisso, es. +39...) e inserisci il codice ricevuto nell'app Telegram.\n" +
+                "3. Clicca su \"API development tools\".\n" +
+                "4. Compila App title (es. Confluo), Short name (es. confluo), lascia URL vuoto, scegli Platform: Desktop e premi \"Create application\".\n" +
+                "5. Copia App api_id e App api_hash nei campi qui sotto.\n" +
+                "(Se Telegram risponde \"ERROR\", disattiva temporaneamente eventuali VPN/ad-blocker e riprova.)"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+            Link("Apri my.telegram.org/apps nel browser", destination: URL(string: "https://my.telegram.org/apps")!)
+                .font(.subheadline.weight(.medium))
+
+            TextField("App api_id (es. 12345678)", text: $telegramApiId)
+                .textFieldStyle(.roundedBorder)
+            SecureField("App api_hash (stringa esadecimale)", text: $telegramApiHash)
+                .textFieldStyle(.roundedBorder)
+
+            if let err = telegramCredsError {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(ConfluoColors.error)
+            }
+
+            HStack {
+                Spacer()
+                Button("Annulla") {
+                    pendingTelegramInstall = nil
+                    telegramCredsError = nil
+                }
+                Button("Attiva bridge Telegram") {
+                    if let err = BackendSetupRunner.validateTelegramCredentials(
+                        apiId: telegramApiId,
+                        apiHash: telegramApiHash
+                    ) {
+                        telegramCredsError = err
+                        return
+                    }
+                    guard let pending = pendingTelegramInstall else { return }
+                    let id = telegramApiId.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let hash = telegramApiHash.trimmingCharacters(in: .whitespacesAndNewlines)
+                    pendingTelegramInstall = nil
+                    telegramCredsError = nil
+                    installLocalProfile(
+                        status: pending.status,
+                        scriptPath: pending.scriptPath,
+                        profile: "telegram",
+                        telegramApiId: id,
+                        telegramApiHash: hash
+                    )
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+
+    private func installLocalProfile(
+        status: BridgeStatus,
+        scriptPath: String,
+        profile: String,
+        telegramApiId: String = "",
+        telegramApiHash: String = ""
+    ) {
+        installingSourceName = status.network.displayName
+        installingStatusMessage = "Preparazione container \(status.network.displayName) in corso…"
+        Task { @MainActor in
+            do {
+                try await BackendSetupRunner.addProfile(
+                    target: .localDocker(scriptPath: scriptPath),
+                    profile: profile,
+                    telegramApiId: telegramApiId,
+                    telegramApiHash: telegramApiHash
+                ) { ev in
+                    if ev.event == "step", let msg = ev.message, !msg.isEmpty {
+                        if let step = ev.step, let total = ev.total {
+                            installingStatusMessage = "(\(step)/\(total)) \(msg)"
+                        } else {
+                            installingStatusMessage = msg
+                        }
+                    }
+                }
+                installingSourceName = nil
+                proceedOpenSource(status)
+            } catch {
+                installingSourceName = nil
+                installErrorMessage = error.localizedDescription
+            }
+        }
+    }
+    #endif
 
     private func handleSourceTap(_ status: BridgeStatus) {
         #if os(macOS)
@@ -181,28 +296,11 @@ public struct BridgesHubView: View {
            let profile = BackendSetupRunner.dockerProfile(for: status.network),
            let scriptPath = BackendSetupRunner.locateLocalSetupScript(),
            BackendSetupRunner.isLocalBackendConfigured(scriptPath: scriptPath) {
-            installingSourceName = status.network.displayName
-            installingStatusMessage = "Preparazione container \(status.network.displayName) in corso…"
-            Task { @MainActor in
-                do {
-                    try await BackendSetupRunner.addProfile(
-                        target: .localDocker(scriptPath: scriptPath),
-                        profile: profile
-                    ) { ev in
-                        if ev.event == "step", let msg = ev.message, !msg.isEmpty {
-                            if let step = ev.step, let total = ev.total {
-                                installingStatusMessage = "(\(step)/\(total)) \(msg)"
-                            } else {
-                                installingStatusMessage = msg
-                            }
-                        }
-                    }
-                    installingSourceName = nil
-                    proceedOpenSource(status)
-                } catch {
-                    installingSourceName = nil
-                    installErrorMessage = error.localizedDescription
-                }
+            if status.network == .telegram {
+                telegramCredsError = nil
+                pendingTelegramInstall = (status: status, scriptPath: scriptPath)
+            } else {
+                installLocalProfile(status: status, scriptPath: scriptPath, profile: profile)
             }
             return
         }

@@ -39,6 +39,7 @@ pub struct SyncBatch {
     pub prev_batches: HashMap<String, String>,
     pub typing_users: HashMap<String, Vec<String>>,
     pub invited_room_ids: Vec<String>,
+    pub left_room_ids: Vec<String>,
 }
 
 /// Normalize a user-supplied homeserver input into a clean `http://` or `https://` base URL.
@@ -211,6 +212,16 @@ pub trait MatrixSession: Send + Sync {
         creds: &SessionCredentials,
         room_id_or_alias: &str,
     ) -> Result<String, MatrixError>;
+    async fn leave_room(
+        &self,
+        creds: &SessionCredentials,
+        room_id: &str,
+    ) -> Result<(), MatrixError>;
+    async fn forget_room(
+        &self,
+        creds: &SessionCredentials,
+        room_id: &str,
+    ) -> Result<(), MatrixError>;
 }
 
 #[derive(Clone)]
@@ -1020,6 +1031,36 @@ impl MatrixSession for MatrixHttpClient {
             .unwrap_or(room_id_or_alias)
             .to_string())
     }
+
+    async fn leave_room(
+        &self,
+        creds: &SessionCredentials,
+        room_id: &str,
+    ) -> Result<(), MatrixError> {
+        let base = normalize_homeserver_url(&creds.homeserver)?;
+        let url = format!(
+            "{base}/_matrix/client/v3/rooms/{}/leave",
+            encode_segment(room_id)
+        );
+        self.send_json_with_rate_limit_retry(reqwest::Method::POST, &url, creds, &json!({}))
+            .await?;
+        Ok(())
+    }
+
+    async fn forget_room(
+        &self,
+        creds: &SessionCredentials,
+        room_id: &str,
+    ) -> Result<(), MatrixError> {
+        let base = normalize_homeserver_url(&creds.homeserver)?;
+        let url = format!(
+            "{base}/_matrix/client/v3/rooms/{}/forget",
+            encode_segment(room_id)
+        );
+        self.send_json_with_rate_limit_retry(reqwest::Method::POST, &url, creds, &json!({}))
+            .await?;
+        Ok(())
+    }
 }
 
 /// Pure `/sync` JSON parser (unit-testable without network I/O).
@@ -1081,6 +1122,14 @@ pub fn parse_sync_response(data: &Value, self_user_id: &str) -> Result<SyncBatch
             })
             .map(|(rid, _)| rid.clone())
             .collect();
+    }
+
+    if let Some(leaves) = data
+        .get("rooms")
+        .and_then(|r| r.get("leave"))
+        .and_then(|l| l.as_object())
+    {
+        batch.left_room_ids = leaves.keys().cloned().collect();
     }
 
     let Some(joined) = data

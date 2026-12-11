@@ -92,6 +92,7 @@ impl MainWindow {
         let toast_overlay = adw::ToastOverlay::new();
         let root_stack = gtk4::Stack::new();
         root_stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
+        root_stack.set_hhomogeneous(false);
         root_stack.add_css_class("confluo-root");
 
         // 1. Login page
@@ -137,6 +138,7 @@ impl MainWindow {
         // --- Section Stack (Inbox+Chat | Bridges | Settings) ---
         let section_stack = gtk4::Stack::new();
         section_stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
+        section_stack.set_hhomogeneous(false);
         section_stack.set_hexpand(true);
         section_stack.set_vexpand(true);
 
@@ -767,11 +769,48 @@ impl MainWindow {
                 self.settings_view.refresh(&self.ctx);
             }
             UiEvent::SyncBatchReceived(batch) => {
-                let (notifications, notify_enabled) = {
+                let (notifications, notify_enabled, orphan_cleanups) = {
                     let mut data = self.ctx.data.lock().unwrap();
                     let notifs = data.apply_sync_batch(batch);
-                    (notifs, data.settings.notifications_enabled)
+                    let mut cleanups = Vec::new();
+                    for net in data.networks_with_orphaned_logout_chats() {
+                        data.disconnected_networks.insert(net);
+                        let (to_leave, cleanup_gen) = data.clear_network_chats(net);
+                        if !to_leave.is_empty() {
+                            if let Some(creds) = data.credentials.clone() {
+                                cleanups.push((net, to_leave, cleanup_gen, creds, data.sync_generation));
+                            }
+                        }
+                    }
+                    (notifs, data.settings.notifications_enabled, cleanups)
                 };
+                for (net, rooms_to_leave, cleanup_gen, creds, gen) in orphan_cleanups {
+                    let ctx_bg = self.ctx.clone();
+                    self.ctx.runtime.spawn(async move {
+                        for rid in rooms_to_leave {
+                            {
+                                let data = ctx_bg.data.lock().unwrap();
+                                if data.sync_generation != gen
+                                    || data.bridge_cleanup_generation.get(&net).copied()
+                                        != Some(cleanup_gen)
+                                {
+                                    break;
+                                }
+                            }
+                            match ctx_bg.matrix.leave_room(&creds, &rid).await {
+                                Ok(()) => {
+                                    if let Err(err) = ctx_bg.matrix.forget_room(&creds, &rid).await {
+                                        tracing::debug!("forget_room failed for {rid}: {err}");
+                                    }
+                                }
+                                Err(err) => {
+                                    tracing::debug!("leave_room failed for {rid}: {err}");
+                                }
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        }
+                    });
+                }
                 self.render_room_list();
                 self.render_active_chat();
                 self.bridges_view.on_sync_updated();
@@ -852,6 +891,11 @@ impl MainWindow {
             UiEvent::SourceWizardError { network, message } => {
                 self.bridges_view.on_wizard_error(network, message);
             }
+            UiEvent::NetworkChatsCleared => {
+                self.render_room_list();
+                self.render_active_chat();
+                self.update_sync_banner();
+            }
             UiEvent::LoggedOut => {
                 {
                     let mut data = self.ctx.data.lock().unwrap();
@@ -867,6 +911,8 @@ impl MainWindow {
                     data.own_bridge_ghost_ids.clear();
                     data.confirmed_own_custom_ghosts.clear();
                     data.disconnected_networks.clear();
+                    data.hidden_leaving_room_ids.clear();
+                    data.bridge_cleanup_generation.clear();
                     data.has_completed_initial_sync = false;
                     data.bridge_sync_started.clear();
                     data.bridge_last_room_at.clear();

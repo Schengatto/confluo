@@ -640,6 +640,47 @@ class TestConfluoSetup(unittest.TestCase):
         self.assertEqual(len(posted), 1)
         self.assertEqual(posted[0]["signature"], "sig-hex")
 
+    def test_patch_mautrix_config_enables_cleanup_on_logout_manual_only(self) -> None:
+        sample = """homeserver:
+    address: http://localhost:8008
+    domain: example.com
+bridge:
+    cleanup_on_logout:
+        enabled: false
+        manual:
+            private: nothing
+            relayed: nothing
+            shared_no_users: nothing
+            shared_has_users: nothing
+        bad_credentials:
+            private: nothing
+            relayed: nothing
+            shared_no_users: nothing
+            shared_has_users: nothing
+    relay:
+        enabled: false
+"""
+        patched = setup.patch_mautrix_config(
+            sample,
+            domain="confluo.local",
+            admin_mxid="@admin:confluo.local",
+        )
+        self.assertIn("    cleanup_on_logout:\n        enabled: true\n", patched)
+        self.assertIn("            private: delete\n", patched)
+        self.assertIn("            relayed: delete\n", patched)
+        self.assertIn("            shared_no_users: delete\n", patched)
+        self.assertIn("            shared_has_users: kick\n", patched)
+        # bad_credentials deve restare nothing e relay.enabled deve restare false
+        self.assertIn(
+            "        bad_credentials:\n"
+            "            private: nothing\n"
+            "            relayed: nothing\n"
+            "            shared_no_users: nothing\n"
+            "            shared_has_users: nothing\n",
+            patched,
+        )
+        self.assertIn("    relay:\n        enabled: false\n", patched)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,9 +5,9 @@ use std::rc::Rc;
 use confluo_core::{
     bridge_command_prefix, classify_bot_message, compose_phone_number,
     desktop_immediate_start_command, docker_profile_for, is_local_backend_configured,
-    locate_local_setup_script, run_add_profile, supports_qr_and_phone, BridgeCategory,
-    BridgeNetwork, LogoutLoginEntry, MatrixSession, SetupEvent, SetupTarget, WizardPrompt,
-    WizardReplyAction, COMMON_DIAL_CODES,
+    locate_local_setup_script, run_add_profile_with_telegram, supports_qr_and_phone,
+    validate_telegram_credentials, BridgeCategory, BridgeNetwork, LogoutLoginEntry, MatrixSession,
+    SetupEvent, SetupTarget, WizardPrompt, WizardReplyAction, COMMON_DIAL_CODES,
 };
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -58,17 +58,19 @@ pub struct BridgesView {
 impl BridgesView {
     pub fn new(ctx: AppContext) -> Self {
         let scrolled = gtk4::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .hscrollbar_policy(gtk4::PolicyType::Automatic)
+            .propagate_natural_width(false)
             .vexpand(true)
             .hexpand(true)
             .build();
 
         let clamp = adw::Clamp::new();
         clamp.set_maximum_size(1020);
-        clamp.set_margin_top(20);
+        clamp.set_tightening_threshold(320);
+        clamp.set_margin_top(16);
         clamp.set_margin_bottom(28);
-        clamp.set_margin_start(20);
-        clamp.set_margin_end(20);
+        clamp.set_margin_start(14);
+        clamp.set_margin_end(14);
 
         let content_box = gtk4::Box::new(gtk4::Orientation::Vertical, 18);
         clamp.set_child(Some(&content_box));
@@ -107,6 +109,8 @@ impl BridgesView {
         let title = gtk4::Label::new(Some("Sorgenti"));
         title.add_css_class("title-1");
         title.set_halign(gtk4::Align::Start);
+        title.set_wrap(true);
+        title.set_xalign(0.0);
         title_row.append(&title);
 
         let counter = gtk4::Label::new(Some(&format!("{connected_count} collegate")));
@@ -120,6 +124,8 @@ impl BridgesView {
         ));
         subtitle.add_css_class("confluo-muted");
         subtitle.set_halign(gtk4::Align::Start);
+        subtitle.set_wrap(true);
+        subtitle.set_xalign(0.0);
         header.append(&title_row);
         header.append(&subtitle);
         self.content_box.append(&header);
@@ -290,6 +296,7 @@ impl BridgesView {
         name.add_css_class("heading");
         name.set_hexpand(true);
         name.set_halign(gtk4::Align::Start);
+        name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
 
         let (is_syncing, chat_count) = {
             let data = self.ctx.data.lock().unwrap();
@@ -394,7 +401,22 @@ impl BridgesView {
         if !is_connected && bot_room_id.is_none() {
             if let Some(profile) = docker_profile_for(network) {
                 if let Some(target) = self.resolve_manageable_backend_target() {
-                    self.install_profile_then_open(network, profile, target, is_connected, bot_room_id);
+                    if network == BridgeNetwork::Telegram {
+                        self.prompt_telegram_credentials_then_install(
+                            target,
+                            is_connected,
+                            bot_room_id,
+                        );
+                    } else {
+                        self.install_profile_then_open(
+                            network,
+                            profile,
+                            target,
+                            is_connected,
+                            bot_room_id,
+                            None,
+                        );
+                    }
                     return;
                 }
             }
@@ -423,6 +445,111 @@ impl BridgesView {
         None
     }
 
+    fn prompt_telegram_credentials_then_install(
+        &self,
+        target: SetupTarget,
+        is_connected: bool,
+        bot_room_id: Option<String>,
+    ) {
+        let dialog = adw::Dialog::builder()
+            .title("Credenziali API Telegram")
+            .content_width(460)
+            .build();
+
+        let body = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        body.set_margin_top(18);
+        body.set_margin_bottom(18);
+        body.set_margin_start(18);
+        body.set_margin_end(18);
+
+        let intro = gtk4::Label::new(Some(
+            "Telegram richiede che ogni server self-hosted usi una propria app gratuita (si crea una sola volta in 1 minuto):",
+        ));
+        intro.set_wrap(true);
+        intro.set_xalign(0.0);
+        body.append(&intro);
+
+        let steps = gtk4::Label::new(Some(
+            "1. Apri my.telegram.org/apps nel browser.\n\
+             2. Accedi col tuo numero Telegram (con prefisso, es. +39...) e inserisci il codice ricevuto nell'app Telegram.\n\
+             3. Clicca su \"API development tools\".\n\
+             4. Compila App title (es. Confluo), Short name (es. confluo), lascia URL vuoto, scegli Platform: Desktop e premi \"Create application\".\n\
+             5. Copia App api_id e App api_hash nei campi qui sotto.\n\
+             (Se Telegram risponde \"ERROR\", disattiva temporaneamente eventuali VPN/ad-blocker e riprova.)",
+        ));
+        steps.set_wrap(true);
+        steps.set_xalign(0.0);
+        steps.add_css_class("dim-label");
+        body.append(&steps);
+
+        let link_btn = gtk4::LinkButton::with_label(
+            "https://my.telegram.org/apps",
+            "Apri my.telegram.org/apps nel browser",
+        );
+        link_btn.set_halign(gtk4::Align::Start);
+        body.append(&link_btn);
+
+        let id_entry = gtk4::Entry::builder()
+            .placeholder_text("App api_id (es. 12345678)")
+            .build();
+        let hash_entry = gtk4::PasswordEntry::builder()
+            .placeholder_text("App api_hash (stringa esadecimale)")
+            .show_peek_icon(true)
+            .build();
+        body.append(&id_entry);
+        body.append(&hash_entry);
+
+        let err_label = gtk4::Label::new(None);
+        err_label.set_wrap(true);
+        err_label.set_xalign(0.0);
+        err_label.add_css_class("error");
+        err_label.set_visible(false);
+        body.append(&err_label);
+
+        let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        actions.set_halign(gtk4::Align::End);
+        let cancel_btn = gtk4::Button::with_label("Annulla");
+        let submit_btn = gtk4::Button::with_label("Attiva bridge Telegram");
+        submit_btn.add_css_class("suggested-action");
+        actions.append(&cancel_btn);
+        actions.append(&submit_btn);
+        body.append(&actions);
+
+        let dlg_cancel = dialog.clone();
+        cancel_btn.connect_clicked(move |_| {
+            dlg_cancel.close();
+        });
+
+        let view_clone = self.clone_handle();
+        let dlg_submit = dialog.clone();
+        let id_ref = id_entry.clone();
+        let hash_ref = hash_entry.clone();
+        let err_ref = err_label.clone();
+        submit_btn.connect_clicked(move |_| {
+            match validate_telegram_credentials(id_ref.text().as_str(), hash_ref.text().as_str()) {
+                Ok((api_id, api_hash)) => {
+                    err_ref.set_visible(false);
+                    dlg_submit.close();
+                    view_clone.install_profile_then_open(
+                        BridgeNetwork::Telegram,
+                        "telegram",
+                        target.clone(),
+                        is_connected,
+                        bot_room_id.clone(),
+                        Some((api_id, api_hash)),
+                    );
+                }
+                Err(msg) => {
+                    err_ref.set_text(msg);
+                    err_ref.set_visible(true);
+                }
+            }
+        });
+
+        dialog.set_child(Some(&body));
+        dialog.present(Some(&self.root));
+    }
+
     fn install_profile_then_open(
         &self,
         network: BridgeNetwork,
@@ -430,6 +557,7 @@ impl BridgesView {
         target: SetupTarget,
         is_connected: bool,
         bot_room_id: Option<String>,
+        telegram_credentials: Option<(String, String)>,
     ) {
         let dialog = adw::Dialog::builder()
             .title(&format!("Attivazione {}", network.display_name()))
@@ -461,7 +589,11 @@ impl BridgesView {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<SetupEvent, String>>();
         self.ctx.runtime.spawn(async move {
             let tx_ev = tx.clone();
-            let res = run_add_profile(&target, profile, move |ev| {
+            let (tg_id, tg_hash) = match telegram_credentials.as_ref() {
+                Some((id, hash)) => (Some(id.as_str()), Some(hash.as_str())),
+                None => (None, None),
+            };
+            let res = run_add_profile_with_telegram(&target, profile, tg_id, tg_hash, move |ev| {
                 let _ = tx_ev.send(Ok(ev));
             })
             .await;
@@ -904,7 +1036,7 @@ impl BridgesView {
             WizardReplyAction::LoginSuccess { account_label } => {
                 {
                     let mut data = self.ctx.data.lock().unwrap();
-                    data.disconnected_networks.remove(&network);
+                    data.mark_network_reconnected(network);
                     data.mark_bridge_syncing(network);
                 }
                 {
@@ -918,17 +1050,56 @@ impl BridgesView {
                 self.rebuild_list();
             }
             WizardReplyAction::LogoutSuccess => {
-                {
+                let (rooms_to_leave, cleanup_gen, creds, gen) = {
                     let mut data = self.ctx.data.lock().unwrap();
                     data.disconnected_networks.insert(network);
-                    data.bridge_sync_started.remove(&network);
-                    data.bridge_last_room_at.remove(&network);
-                }
+                    let (to_leave, cleanup_gen) = data.clear_network_chats(network);
+                    (
+                        to_leave,
+                        cleanup_gen,
+                        data.credentials.clone(),
+                        data.sync_generation,
+                    )
+                };
                 {
                     let mut guard = self.wizard.borrow_mut();
                     if let Some(ref mut w) = *guard {
                         w.ignored_msg_ids.insert(msg.id.clone());
                         w.step = WizardStep::DisconnectSuccess;
+                    }
+                }
+                self.ctx.emit(UiEvent::NetworkChatsCleared);
+                if let Some(creds) = creds {
+                    if !rooms_to_leave.is_empty() {
+                        let ctx_bg = self.ctx.clone();
+                        self.ctx.runtime.spawn(async move {
+                            for rid in rooms_to_leave {
+                                {
+                                    let data = ctx_bg.data.lock().unwrap();
+                                    if data.sync_generation != gen
+                                        || data.bridge_cleanup_generation.get(&network).copied()
+                                            != Some(cleanup_gen)
+                                    {
+                                        break;
+                                    }
+                                }
+                                match ctx_bg.matrix.leave_room(&creds, &rid).await {
+                                    Ok(()) => {
+                                        if let Err(err) =
+                                            ctx_bg.matrix.forget_room(&creds, &rid).await
+                                        {
+                                            tracing::debug!(
+                                                "forget_room failed for {rid}: {err}"
+                                            );
+                                        }
+                                    }
+                                    Err(err) => {
+                                        tracing::debug!("leave_room failed for {rid}: {err}");
+                                    }
+                                }
+                                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            }
+                        });
                     }
                 }
                 self.render_wizard();
@@ -1177,6 +1348,34 @@ impl BridgesView {
                     let v2 = self.clone_handle();
                     phone_btn.connect_clicked(move |_| v2.send_wizard_command("login phone"));
                     body_box.append(&phone_btn);
+
+                    if network == BridgeNetwork::Telegram {
+                        let expander = gtk4::Expander::new(Some(
+                            "Prerequisito sul server: api_id e api_hash Telegram",
+                        ));
+                        let hint_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+                        hint_box.set_margin_top(6);
+                        let hint_lbl = gtk4::Label::new(Some(
+                            "Se il bridge Telegram non risponde, crea la tua app gratuita una sola volta:\n\
+                             1. Apri my.telegram.org/apps nel browser.\n\
+                             2. Accedi col tuo numero Telegram (es. +39...) e conferma col codice ricevuto in Telegram.\n\
+                             3. Clicca \"API development tools\".\n\
+                             4. Compila App title (es. Confluo), Short name (es. confluo), Platform: Desktop e premi \"Create application\" (se compare ERROR disattiva VPN/ad-blocker).\n\
+                             5. Inserisci api_id e api_hash nel server (Docker o add-on Home Assistant) e riavvia il bridge.",
+                        ));
+                        hint_lbl.set_wrap(true);
+                        hint_lbl.set_xalign(0.0);
+                        hint_lbl.add_css_class("dim-label");
+                        let link = gtk4::LinkButton::with_label(
+                            "https://my.telegram.org/apps",
+                            "Apri my.telegram.org/apps",
+                        );
+                        link.set_halign(gtk4::Align::Start);
+                        hint_box.append(&hint_lbl);
+                        hint_box.append(&link);
+                        expander.set_child(Some(&hint_box));
+                        body_box.append(&expander);
+                    }
                 } else if network == BridgeNetwork::Instagram {
                     let cred_btn = gtk4::Button::with_label("Accedi con email e password");
                     cred_btn.add_css_class("suggested-action");

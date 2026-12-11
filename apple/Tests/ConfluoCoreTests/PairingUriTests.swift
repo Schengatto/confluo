@@ -65,5 +65,24 @@ final class PairingUriTests: XCTestCase {
         )
         XCTAssertEqual(ssh.executable, "/usr/bin/ssh")
         XCTAssertTrue(ssh.arguments.last?.contains("'--add-profile' 'instagram'") == true)
+
+        let tg = BackendSetupRunner.buildAddProfileCommand(
+            target: .localDocker(scriptPath: "backend/confluo_setup.py"),
+            profile: "telegram",
+            telegramApiId: "123456",
+            telegramApiHash: "abcdef1234"
+        )
+        XCTAssertTrue(tg.arguments.contains("--telegram-api-id"))
+        XCTAssertTrue(tg.arguments.contains("123456"))
+        XCTAssertTrue(tg.arguments.contains("--telegram-api-hash"))
+        XCTAssertTrue(tg.arguments.contains("abcdef1234"))
+    }
+
+    func testValidatesTelegramApiCredentials() {
+        XCTAssertNotNil(BackendSetupRunner.validateTelegramCredentials(apiId: "", apiHash: "abc"))
+        XCTAssertNotNil(BackendSetupRunner.validateTelegramCredentials(apiId: "12a4", apiHash: "abc"))
+        XCTAssertNotNil(BackendSetupRunner.validateTelegramCredentials(apiId: "12345", apiHash: ""))
+        XCTAssertNotNil(BackendSetupRunner.validateTelegramCredentials(apiId: "12345", apiHash: "ab cd"))
+        XCTAssertNil(BackendSetupRunner.validateTelegramCredentials(apiId: " 12345 ", apiHash: " deadbeef "))
     }
 }

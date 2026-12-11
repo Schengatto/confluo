@@ -126,4 +126,12 @@ public interface IMatrixClient : IDisposable
     Task JoinRoomAsync(
         string roomIdOrAlias,
         CancellationToken cancellationToken = default);
+
+    Task LeaveRoomAsync(
+        string roomId,
+        CancellationToken cancellationToken = default);
+
+    Task ForgetRoomAsync(
+        string roomId,
+        CancellationToken cancellationToken = default);
 }
