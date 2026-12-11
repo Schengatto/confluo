@@ -916,7 +916,12 @@ impl BridgesView {
             .wizard
             .borrow()
             .as_ref()
-            .map(|w| matches!(w.step, WizardStep::Success { .. }))
+            .map(|w| {
+                matches!(
+                    w.step,
+                    WizardStep::Success { .. } | WizardStep::DisconnectSuccess
+                )
+            })
             .unwrap_or(false);
         if is_success_step {
             self.render_wizard();
@@ -1850,18 +1855,7 @@ impl BridgesView {
                     bot_rooms_ranked.insert(room.network, candidate);
                 }
                 let msg_lower = room.last_message.to_lowercase();
-                if msg_lower.contains("successfully logged out")
-                    || msg_lower.contains("you have been logged out")
-                    || msg_lower.contains("logout successful")
-                    || msg_lower.contains("logged out")
-                    || msg_lower.contains("deleted login")
-                    || msg_lower.contains("removed login")
-                    || msg_lower.contains("not logged in")
-                    || msg_lower.contains("no logins")
-                    || msg_lower.contains("no active logins")
-                    || msg_lower.contains("don't have any logins")
-                    || msg_lower.contains("have no logins")
-                {
+                if crate::state::AppData::is_bot_logout_message(&room.last_message) {
                     explicitly_disconnected.insert(room.network);
                 } else if room.network.category() == BridgeCategory::Ai
                     || msg_lower.contains("successfully logged in")

@@ -302,17 +302,7 @@ public final class ConfluoStore {
                         return lhs.lastTimestampMs < rhs.lastTimestampMs
                     }
                 let botMsgLower = botRoom?.lastMessage.lowercased() ?? ""
-                let hasConfirmedLogout = botMsgLower.contains("successfully logged out")
-                    || botMsgLower.contains("you have been logged out")
-                    || botMsgLower.contains("logout successful")
-                    || botMsgLower.contains("logged out")
-                    || botMsgLower.contains("deleted login")
-                    || botMsgLower.contains("removed login")
-                    || botMsgLower.contains("not logged in")
-                    || botMsgLower.contains("no logins")
-                    || botMsgLower.contains("no active logins")
-                    || botMsgLower.contains("don't have any logins")
-                    || botMsgLower.contains("have no logins")
+                let hasConfirmedLogout = isBotLogoutMessage(botRoom?.lastMessage ?? "")
                 let isExplicitlyDisconnected = hasConfirmedLogout || disconnectedNetworks.contains(network)
                 let hasBridgedChats = !isExplicitlyDisconnected
                     && rooms.contains { $0.isConversation && $0.network == network }
@@ -605,7 +595,7 @@ public final class ConfluoStore {
             let lastBody = latestMessage?.body ?? existing?.lastMessage ?? ""
             let lastTs = latestMessage?.timestampMs ?? existing?.lastTimestampMs ?? 0
 
-            let isBotRoom = BridgeNetworkDetector.isBridgeBotRoom(
+            let isBotRoom = (existing?.isBridgeBotRoom ?? false) || BridgeNetworkDetector.isBridgeBotRoom(
                 displayName: computedName,
                 memberUserIds: mergedMembers,
                 lastMessage: lastBody,
@@ -630,7 +620,7 @@ public final class ConfluoStore {
                 memberNamesByRoom.removeValue(forKey: update.roomId)
                 continue
             }
-            let isWAStatus = BridgeNetworkDetector.isWhatsAppStatusRoom(
+            let isWAStatus = (existing?.isWhatsAppStatus ?? false) || BridgeNetworkDetector.isWhatsAppStatusRoom(
                 rawName: update.name ?? computedName,
                 topic: topic,
                 canonicalAlias: alias
@@ -1360,6 +1350,7 @@ public final class ConfluoStore {
             || lower.contains("deleted login")
             || lower.contains("removed login")
             || lower.contains("not logged in")
+            || lower.contains("no logins")
             || lower.contains("no usable logins")
             || lower.contains("no active logins")
             || lower.contains("don't have any logins")

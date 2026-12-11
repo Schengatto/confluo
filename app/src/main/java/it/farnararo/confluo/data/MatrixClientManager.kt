@@ -26,6 +26,7 @@ import it.farnararo.confluo.model.isInvalidSingleWordHandleGroup
 import it.farnararo.confluo.model.unmergeGroupInPayload
 import it.farnararo.confluo.model.updateGroupInPayload
 import it.farnararo.confluo.push.NotificationHelper
+import it.farnararo.confluo.ui.parseBridgeLogins
 import it.farnararo.confluo.widget.InboxWidgetUpdater
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -2826,10 +2827,15 @@ internal fun buildBridgeStatuses(
                     msg.contains("logout successful") ||
                     msg.contains("not logged in") ||
                     msg.contains("no logins") ||
+                    msg.contains("no usable logins") ||
                     msg.contains("no active logins") ||
+                    msg.contains("don't have any logins") ||
+                    msg.contains("have no logins") ||
                     msg.contains("logged out") ||
                     msg.contains("scollegata") ||
-                    msg.contains("scollegato")
+                    msg.contains("scollegato") ||
+                    ((msg.contains("your logins:") || msg.contains("logout <login id>")) &&
+                        parseBridgeLogins(bot.lastMessage).isEmpty())
             }
             val hasBridgedChats = summaries.any { !it.isBridgeBotRoom && it.network == net }
             val isExplicitlyDisconnected = hasBotConfirmedLogout || net in disconnectedNetworks

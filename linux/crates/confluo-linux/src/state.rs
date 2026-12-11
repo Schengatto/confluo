@@ -416,6 +416,7 @@ impl AppData {
             || lower.contains("deleted login")
             || lower.contains("removed login")
             || lower.contains("not logged in")
+            || lower.contains("no logins")
             || lower.contains("no usable logins")
             || lower.contains("no active logins")
             || lower.contains("don't have any logins")
@@ -565,10 +566,21 @@ impl AppData {
         let mut skipped_room_ids: HashSet<String> = HashSet::new();
         for mut incoming in batch.rooms {
             let room_id = incoming.id.clone();
+            let (existing_is_bot_room, existing_network) = self
+                .rooms
+                .get(&room_id)
+                .map(|r| (r.is_bridge_bot_room, r.network))
+                .unwrap_or((false, BridgeNetwork::Matrix));
+            let effective_is_bot_room = incoming.is_bridge_bot_room || existing_is_bot_room;
+            let effective_network = if incoming.network != BridgeNetwork::Matrix {
+                incoming.network
+            } else {
+                existing_network
+            };
             if self.is_room_hidden_leaving(&room_id)
-                || (!incoming.is_bridge_bot_room
-                    && incoming.network != BridgeNetwork::Matrix
-                    && self.disconnected_networks.contains(&incoming.network))
+                || (!effective_is_bot_room
+                    && effective_network != BridgeNetwork::Matrix
+                    && self.disconnected_networks.contains(&effective_network))
             {
                 skipped_room_ids.insert(room_id);
                 continue;
@@ -617,8 +629,10 @@ impl AppData {
                 if incoming.avatar_url.is_some() {
                     existing.avatar_url = incoming.avatar_url;
                 }
-                existing.is_bridge_bot_room = incoming.is_bridge_bot_room;
-                existing.is_whatsapp_status = incoming.is_whatsapp_status;
+                existing.is_bridge_bot_room =
+                    existing.is_bridge_bot_room || incoming.is_bridge_bot_room;
+                existing.is_whatsapp_status =
+                    existing.is_whatsapp_status || incoming.is_whatsapp_status;
                 if !incoming.member_user_ids.is_empty() {
                     for uid in incoming.member_user_ids {
                         if !existing.member_user_ids.contains(&uid) {
@@ -940,5 +954,43 @@ mod tests {
         assert!(!AppData::is_bot_logout_message(
             "Usage: `!wa logout <login ID>`\n\nYour logins:\n* `393331234567` (Lorenzo)"
         ));
+    }
+
+    #[test]
+    fn incremental_sync_preserves_bot_room_flag_and_keeps_it_during_logout_cleanup() {
+        let mut data = AppData::default();
+        let mut ig_bot = sample_room("!ig_bot", BridgeNetwork::Instagram, 0, 1000);
+        ig_bot.is_bridge_bot_room = true;
+        ig_bot.display_name = "Instagram bridge bot".into();
+        let ig_chat = sample_room("!ig_chat", BridgeNetwork::Instagram, 1, 1500);
+
+        data.apply_sync_batch(SyncBatch {
+            rooms: vec![ig_bot, ig_chat],
+            ..Default::default()
+        });
+
+        // Incremental sync delta for the bot room has no member/state events, so
+        // parse_sync_response reports is_bridge_bot_room = false and network = Matrix.
+        let mut bot_delta = sample_room("!ig_bot", BridgeNetwork::Matrix, 1, 2000);
+        bot_delta.display_name = "!ig_bot".into();
+        bot_delta.last_message = "Usage: `!ig logout <login ID>`\n\nYour logins:".into();
+        bot_delta.is_bridge_bot_room = false;
+
+        data.apply_sync_batch(SyncBatch {
+            rooms: vec![bot_delta],
+            ..Default::default()
+        });
+
+        let bot_after = data.rooms.get("!ig_bot").expect("bot room must remain");
+        assert!(bot_after.is_bridge_bot_room);
+        assert_eq!(bot_after.network, BridgeNetwork::Instagram);
+        assert_eq!(
+            data.networks_with_orphaned_logout_chats(),
+            vec![BridgeNetwork::Instagram]
+        );
+
+        let (removed, _) = data.clear_network_chats(BridgeNetwork::Instagram);
+        assert_eq!(removed, vec!["!ig_chat".to_string()]);
+        assert!(data.rooms.contains_key("!ig_bot"));
     }
 }

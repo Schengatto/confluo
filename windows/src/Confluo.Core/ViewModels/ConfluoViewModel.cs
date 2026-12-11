@@ -642,7 +642,12 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
             {
                 continue;
             }
-            if (incoming.IsBridgeBotRoom && _hasCompletedInitialSync)
+            var hasExisting = _roomsById.TryGetValue(incoming.Id, out var existing);
+            var isBotRoom = incoming.IsBridgeBotRoom || (hasExisting && existing!.IsBridgeBotRoom);
+            var effectiveNetwork = incoming.Network != BridgeNetwork.Matrix
+                ? incoming.Network
+                : (hasExisting ? existing!.Network : BridgeNetwork.Matrix);
+            if (isBotRoom && _hasCompletedInitialSync)
             {
                 var hasNewLogin = update.TimelineMessages.Any(m =>
                     !m.IsOwn &&
@@ -650,16 +655,16 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
                      m.Body.Contains("logged in as", StringComparison.OrdinalIgnoreCase)));
                 if (hasNewLogin)
                 {
-                    MarkNetworkReconnected(incoming.Network);
+                    MarkNetworkReconnected(effectiveNetwork);
                 }
             }
-            if (!incoming.IsBridgeBotRoom &&
-                incoming.Network != BridgeNetwork.Matrix &&
-                _disconnectedNetworks.Contains(incoming.Network))
+            if (!isBotRoom &&
+                effectiveNetwork != BridgeNetwork.Matrix &&
+                _disconnectedNetworks.Contains(effectiveNetwork))
             {
                 continue;
             }
-            if (_roomsById.TryGetValue(incoming.Id, out var existing))
+            if (hasExisting && existing is not null)
             {
                 var mergedMembers = existing.MemberUserIds
                     .Concat(incoming.MemberUserIds)
@@ -678,10 +683,6 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
                     ? Math.Max(incoming.LastTimestampMs, existing.LastTimestampMs)
                     : existing.LastTimestampMs;
 
-                var mergedNetwork = incoming.Network != BridgeNetwork.Matrix
-                    ? incoming.Network
-                    : existing.Network;
-
                 incoming = incoming with
                 {
                     DisplayName = mergedDisplayName,
@@ -689,7 +690,9 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
                     LastTimestampMs = mergedTs,
                     AvatarUrl = incoming.AvatarUrl ?? existing.AvatarUrl,
                     IsEncrypted = incoming.IsEncrypted || existing.IsEncrypted,
-                    Network = mergedNetwork,
+                    IsBridgeBotRoom = isBotRoom,
+                    IsWhatsAppStatus = incoming.IsWhatsAppStatus || existing.IsWhatsAppStatus,
+                    Network = effectiveNetwork,
                     MemberUserIds = mergedMembers,
                     JoinedMembersCount = Math.Max(incoming.JoinedMembersCount, existing.JoinedMembersCount),
                     IsMarkedUnread = incoming.IsMarkedUnread || _localMarkedUnread.Contains(incoming.Id),
@@ -1931,6 +1934,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
             lower.Contains("deleted login", StringComparison.Ordinal) ||
             lower.Contains("removed login", StringComparison.Ordinal) ||
             lower.Contains("not logged in", StringComparison.Ordinal) ||
+            lower.Contains("no logins", StringComparison.Ordinal) ||
             lower.Contains("no usable logins", StringComparison.Ordinal) ||
             lower.Contains("no active logins", StringComparison.Ordinal) ||
             lower.Contains("don't have any logins", StringComparison.Ordinal) ||
@@ -2116,18 +2120,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
                 .ThenByDescending(r => r.LastTimestampMs)
                 .FirstOrDefault();
             var botMsg = botRoom?.LastMessage ?? string.Empty;
-            var hasConfirmedLogout =
-                botMsg.Contains("successfully logged out", StringComparison.OrdinalIgnoreCase) ||
-                botMsg.Contains("you have been logged out", StringComparison.OrdinalIgnoreCase) ||
-                botMsg.Contains("logout successful", StringComparison.OrdinalIgnoreCase) ||
-                botMsg.Contains("logged out", StringComparison.OrdinalIgnoreCase) ||
-                botMsg.Contains("deleted login", StringComparison.OrdinalIgnoreCase) ||
-                botMsg.Contains("removed login", StringComparison.OrdinalIgnoreCase) ||
-                botMsg.Contains("not logged in", StringComparison.OrdinalIgnoreCase) ||
-                botMsg.Contains("no logins", StringComparison.OrdinalIgnoreCase) ||
-                botMsg.Contains("no active logins", StringComparison.OrdinalIgnoreCase) ||
-                botMsg.Contains("don't have any logins", StringComparison.OrdinalIgnoreCase) ||
-                botMsg.Contains("have no logins", StringComparison.OrdinalIgnoreCase);
+            var hasConfirmedLogout = IsBotLogoutMessage(botMsg);
             var isExplicitlyDisconnected = hasConfirmedLogout || _disconnectedNetworks.Contains(info.Network);
             var hasNetworkChats = !isExplicitlyDisconnected &&
                 _roomsById.Values.Any(r => r.IsConversation && r.Network == info.Network);
