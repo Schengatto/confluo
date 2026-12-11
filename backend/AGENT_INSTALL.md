@@ -24,8 +24,9 @@ Before running any installation commands, ask the user for the following (in a s
 4. **Push notifications** (`push` profile using `ntfy` as UnifiedPush + Matrix push gateway): yes/no (recommended: yes).
 5. **AI Assistants** (`ai` profile): which bots to enable (`claudebot`, `chatgptbot`, `grokbot`, `musebot`) and their API keys or local OpenAI-compatible URL (e.g. Ollama).
 6. **Marketplace bridges** (`custom` profile, alias `subito`): whether to enable the custom bridge for Subito.it, Vinted and eBay.
-7. **`ALLOWED_USERS`**: the Matrix IDs allowed to use the AI bots and the custom bridge (usually just `@<admin_user>:<MATRIX_DOMAIN>`). Both services refuse everyone when it is empty.
-8. **Reverse proxy**: whether Caddy (recommended, see [`Caddyfile.example`](Caddyfile.example)) or an existing Nginx/Traefik/NPM instance will handle TLS.
+7. **Voice message transcription** (`stt` profile): whether to enable `confluo-stt` and which upstream engine to use (`STT_URL` for `whisper.cpp` `/inference` or an OpenAI-compatible `/v1/audio/transcriptions` endpoint, plus optional `STT_API_KEY`).
+8. **`ALLOWED_USERS`**: the Matrix IDs allowed to use the AI bots, custom bridge, and STT service (usually just `@<admin_user>:<MATRIX_DOMAIN>`). AI bots and custom-bridge refuse everyone when it is empty.
+9. **Reverse proxy**: whether Caddy (recommended, see [`Caddyfile.example`](Caddyfile.example)) or an existing Nginx/Traefik/NPM instance will handle TLS.
 
 ---
 
@@ -317,6 +318,26 @@ The `custom-bridge` service is a Matrix Application Service for Subito.it (`@sub
 
 ---
 
+## 7c. Voice Message Transcription (`--profile stt`, Optional)
+
+The `confluo-stt` service exposes `/_confluo/stt/*` on `127.0.0.1:8092`, authenticates requests against Synapse, forwards decrypted audio to `whisper.cpp` (`/inference`) or an OpenAI-compatible `/v1/audio/transcriptions` endpoint, and caches transcriptions per Matrix user in `./data/stt/transcriptions.db`.
+
+1. Prepare the data directory owned by UID `1000`:
+   ```bash
+   mkdir -p ./data/stt
+   sudo chown 1000:1000 ./data/stt
+   chmod 700 ./data/stt
+   ```
+2. Set `STT_URL` (and optionally `STT_PROVIDER`, `STT_API_KEY`, `STT_MODEL`, `STT_LANGUAGE`) in `.env`.
+3. Proxy `/_confluo/stt/*` to `http://127.0.0.1:8092` on `https://matrix.<MATRIX_DOMAIN>` (see [`Caddyfile.example`](Caddyfile.example)).
+4. Start and verify:
+   ```bash
+   docker compose --profile stt up -d --build
+   curl -fsS "http://127.0.0.1:8092/health"
+   ```
+
+---
+
 ## 8. Final Verification Checklist
 
 Run these checks before reporting completion to the user:
@@ -327,5 +348,5 @@ Run these checks before reporting completion to the user:
 - [ ] `enable_registration: false` is set in `data/synapse/homeserver.yaml`
 - [ ] Every enabled bridge has restricted `permissions` (no `*` wildcard) and no errors in `docker compose logs`
 - [ ] `ntfy` health endpoint returns `{"healthy":true}` (if `push` enabled)
-- [ ] `ALLOWED_USERS` is set in `.env` (if `ai` or `custom` enabled) and `custom-bridge` is `healthy`
+- [ ] `ALLOWED_USERS` is set in `.env` (if `ai`, `custom`, or `stt` enabled) and `custom-bridge` / `confluo-stt` are `healthy`
 - [ ] `.env` has `chmod 600` and `git status` shows no untracked secrets

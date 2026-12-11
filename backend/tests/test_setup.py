@@ -369,6 +369,66 @@ class TestConfluoSetup(unittest.TestCase):
         compose = (Path(setup.__file__).parent / "docker-compose.yml").read_text(encoding="utf-8")
         self.assertIn('profiles: ["relay"]', compose)
 
+    def test_stt_profile_present_in_compose_and_caddyfile(self) -> None:
+        self.assertIn("stt", setup.ALL_PROFILES)
+        backend_dir = Path(setup.__file__).parent
+        compose = (backend_dir / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertIn('profiles: ["stt"]', compose)
+        caddyfile = (backend_dir / "Caddyfile.example").read_text(encoding="utf-8")
+        self.assertIn("reverse_proxy /_confluo/stt/* 127.0.0.1:8092", caddyfile)
+
+    def test_stt_profile_prepares_dir_builds_sets_env_and_tailscale_serve(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = Path(tmp)
+            (backend / "data" / "synapse").mkdir(parents=True)
+            (backend / "data" / "synapse" / "homeserver.yaml").write_text(
+                SAMPLE_HOMESERVER_YAML, encoding="utf-8"
+            )
+            calls: list[list[str]] = []
+            prepared: list[Path] = []
+            emitted: list[str] = []
+            cfg = setup.SetupConfig(
+                domain="pc.tail1.ts.net",
+                admin_user="lorenzo",
+                admin_password="pw",
+                profiles=["stt"],
+                stt_url="http://192.0.2.10:8080/inference",
+                stt_api_key="stt-secret",
+                configure_tailscale=True,
+                access_mode="tailscale",
+                json_events=True,
+            )
+
+            def fake_run(args, **_kwargs):
+                calls.append(list(args))
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(setup, "BACKEND_DIR", backend), \
+                    mock.patch.object(setup, "run_cmd", side_effect=fake_run), \
+                    mock.patch.object(setup, "wait_for_synapse", return_value=True), \
+                    mock.patch.object(setup, "ensure_matrix_user"), \
+                    mock.patch.object(setup, "prepare_container_dir", side_effect=prepared.append), \
+                    mock.patch.object(setup.shutil, "which", return_value="/usr/bin/tailscale"), \
+                    mock.patch("builtins.print", side_effect=lambda s, **_k: emitted.append(str(s))):
+                setup.execute_setup(cfg)
+
+            self.assertIn(backend / "data" / "stt", prepared)
+            env_data = setup.parse_env_file(backend / ".env")
+            self.assertEqual(env_data["STT_URL"], "http://192.0.2.10:8080/inference")
+            self.assertEqual(env_data["STT_API_KEY"], "stt-secret")
+            up_calls = [c for c in calls if "up" in c]
+            self.assertTrue(up_calls)
+            self.assertIn("--profile", up_calls[0])
+            self.assertIn("stt", up_calls[0])
+            self.assertIn("--build", up_calls[0])
+            self.assertIn(
+                ["/usr/bin/tailscale", "serve", "--bg", "--set-path=/_confluo/stt", "8092"],
+                calls,
+            )
+            self.assertTrue(
+                any('"stt_url": "https://pc.tail1.ts.net/_confluo/stt"' in line for line in emitted)
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

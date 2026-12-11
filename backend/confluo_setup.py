@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent
-DEFAULT_RELAY_URL = "https://relay.fixora.it"
+DEFAULT_RELAY_URL = "https://relay.getconfluo.it"
 PAIRING_TTL_SECONDS = 300
 
 MAUTRIX_BRIDGES = {
@@ -70,10 +70,11 @@ ALL_PROFILES = [
     "ai",
     "custom",
     "subito",
+    "stt",
     "relay",
 ]
 
-# UID/GID con cui girano i container ai-bot e custom-bridge (vedi i rispettivi Dockerfile).
+# UID/GID con cui girano i container ai-bot, custom-bridge e confluo-stt (vedi i rispettivi Dockerfile).
 CONTAINER_UID = 1000
 CONTAINER_GID = 1000
 
@@ -93,6 +94,8 @@ class SetupConfig:
     profiles: list[str] = field(default_factory=list)
     telegram_api_id: str = ""
     telegram_api_hash: str = ""
+    stt_url: str = ""
+    stt_api_key: str = ""
     configure_tailscale: bool = True
     ntfy_port: int = 8443
     access_mode: str = "tailscale"  # "relay" | "tailscale" | "domain"
@@ -692,7 +695,7 @@ def prompt_interactive(detected_ts_domain: str | None) -> SetupConfig:
 
     print("\nProfili disponibili:")
     print("  Messaggistica: whatsapp, telegram, signal, meta, instagram, discord, linkedin, gmessages, slack")
-    print("  Extra:         push (notifiche ntfy), ai (bot AI), custom (Subito/Vinted/eBay)")
+    print("  Extra:         push (notifiche ntfy), ai (bot AI), custom (Subito/Vinted/eBay), stt (trascrizione vocali)")
     default_csv = ",".join(DEFAULT_PROFILES)
     raw_profiles = input(f"Quali profili vuoi attivare? [{default_csv}]: ").strip()
     if not raw_profiles:
@@ -708,6 +711,13 @@ def prompt_interactive(detected_ts_domain: str | None) -> SetupConfig:
         if tg_id:
             tg_hash = input("  Telegram api_hash: ").strip()
 
+    stt_url = ""
+    stt_api_key = ""
+    if "stt" in profiles:
+        print("\nConfigurazione trascrizione vocali (whisper.cpp /inference o OpenAI-compatible, opzionale ora):")
+        stt_url = input("  STT_URL [http://host.docker.internal:8080/inference]: ").strip()
+        stt_api_key = getpass.getpass("  STT_API_KEY (invio per saltare): ").strip()
+
     configure_ts = False
     if detected_ts_domain:
         ans = input("\nConfigurare automaticamente `tailscale serve` in HTTPS (porte 443 e 8443)? [S/n]: ").strip().lower()
@@ -720,6 +730,8 @@ def prompt_interactive(detected_ts_domain: str | None) -> SetupConfig:
         profiles=profiles,
         telegram_api_id=tg_id,
         telegram_api_hash=tg_hash,
+        stt_url=stt_url,
+        stt_api_key=stt_api_key,
         configure_tailscale=configure_ts,
     )
 
@@ -845,8 +857,8 @@ def setup_mautrix_bridge(
     return None
 
 
-def configure_tailscale_serve(has_push: bool, ntfy_port: int) -> bool:
-    """Espone Synapse (443) e ntfy (8443) in HTTPS via Tailscale Serve."""
+def configure_tailscale_serve(has_push: bool, ntfy_port: int, has_stt: bool = False) -> bool:
+    """Espone Synapse (443), STT (/_confluo/stt) e ntfy (8443) in HTTPS via Tailscale Serve."""
     ts_bin = shutil.which("tailscale")
     if not ts_bin:
         return False
@@ -855,6 +867,9 @@ def configure_tailscale_serve(has_push: bool, ntfy_port: int) -> bool:
     if ok and has_push:
         res2 = run_cmd([ts_bin, "serve", "--bg", f"--https={ntfy_port}", "8090"], check=False, capture=True)
         ok = ok and (res2.returncode == 0)
+    if ok and has_stt:
+        res3 = run_cmd([ts_bin, "serve", "--bg", "--set-path=/_confluo/stt", "8092"], check=False, capture=True)
+        ok = ok and (res3.returncode == 0)
     return ok
 
 
@@ -891,6 +906,10 @@ def execute_setup(cfg: SetupConfig) -> None:
         "NTFY_BASE_URL": ntfy_url,
         "ALLOWED_USERS": admin_mxid,
     }
+    if cfg.stt_url:
+        env_updates["STT_URL"] = cfg.stt_url
+    if cfg.stt_api_key:
+        env_updates["STT_API_KEY"] = cfg.stt_api_key
     if cfg.access_mode == "relay":
         env_updates["CONFLUO_RELAY_URL"] = cfg.relay_url
         if cfg.relay_token:
@@ -959,6 +978,8 @@ def execute_setup(cfg: SetupConfig) -> None:
 
     if "ai" in active_profiles:
         prepare_container_dir(BACKEND_DIR / "data" / "ai-bot")
+    if "stt" in active_profiles:
+        prepare_container_dir(BACKEND_DIR / "data" / "stt")
 
     emit_event(cfg.json_events, "step", step=3, total=5, id="docker", message="Avvio stack Docker")
     if not cfg.json_events:
@@ -966,7 +987,7 @@ def execute_setup(cfg: SetupConfig) -> None:
     # ai-bot parte solo dopo la registrazione dei suoi utenti Matrix (passo 4).
     first_profiles = [p for p in active_profiles if p != "ai"]
     up_cmd = compose_base_cmd(first_profiles) + ["up", "-d"]
-    if any(p in first_profiles for p in ("custom", "subito", "relay")):
+    if any(p in first_profiles for p in ("custom", "subito", "relay", "stt")):
         up_cmd.append("--build")
     run_cmd(up_cmd)
     if hs_changed:
@@ -991,9 +1012,14 @@ def execute_setup(cfg: SetupConfig) -> None:
     if cfg.access_mode == "tailscale" and cfg.configure_tailscale:
         if not cfg.json_events:
             print("[5/5] Configurazione Tailscale Serve (HTTPS)...")
-        ts_ok = configure_tailscale_serve("push" in active_profiles, cfg.ntfy_port)
+        ts_ok = configure_tailscale_serve(
+            "push" in active_profiles,
+            cfg.ntfy_port,
+            has_stt="stt" in active_profiles,
+        )
 
     homeserver_url = f"https://{cfg.domain}"
+    stt_public_url = f"{homeserver_url}/_confluo/stt" if "stt" in active_profiles else ""
     pairing_uri = build_pairing_uri(
         homeserver_url,
         cfg.admin_user,
@@ -1010,6 +1036,7 @@ def execute_setup(cfg: SetupConfig) -> None:
             access_mode=cfg.access_mode,
             sliding_sync=sliding_ok,
             push_url=ntfy_url if "push" in active_profiles else "",
+            stt_url=stt_public_url,
             pairing_uri=pairing_uri,
             relay_trial_expires=cfg.relay_trial_expires,
         )
@@ -1023,6 +1050,8 @@ def execute_setup(cfg: SetupConfig) -> None:
     print(f"  Password: {cfg.admin_password}")
     if "push" in active_profiles:
         print(f"  ntfy URL: {ntfy_url}")
+    if stt_public_url:
+        print(f"  STT URL:  {stt_public_url}")
     if cfg.access_mode == "relay" and cfg.relay_trial_expires:
         print(f"  Relay:    prova gratuita 30 giorni attiva fino a {cfg.relay_trial_expires} (poi €2,99/mese o €29/anno)")
     print(f"\nLink di pairing mobile (valido 5 minuti):")
@@ -1032,6 +1061,8 @@ def execute_setup(cfg: SetupConfig) -> None:
         print("  tailscale serve --bg 8008")
         if "push" in active_profiles:
             print(f"  tailscale serve --bg --https={cfg.ntfy_port} 8090")
+        if "stt" in active_profiles:
+            print("  tailscale serve --bg --set-path=/_confluo/stt 8092")
 
 
 def run_healthcheck() -> int:
@@ -1054,6 +1085,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--profiles", default="", help="Profili separati da virgola (es. whatsapp,push,custom)")
     parser.add_argument("--telegram-api-id", default="", help="Telegram api_id")
     parser.add_argument("--telegram-api-hash", default="", help="Telegram api_hash")
+    parser.add_argument("--stt-url", default="", help="URL upstream whisper.cpp (/inference) o OpenAI-compatible")
+    parser.add_argument("--stt-api-key", default="", help="Chiave API opzionale per il servizio STT")
     parser.add_argument(
         "--access-mode",
         choices=("relay", "tailscale", "domain"),
@@ -1130,6 +1163,8 @@ def main(argv: list[str] | None = None) -> int:
             profiles=profiles,
             telegram_api_id=args.telegram_api_id,
             telegram_api_hash=args.telegram_api_hash,
+            stt_url=args.stt_url,
+            stt_api_key=args.stt_api_key,
             configure_tailscale=(args.access_mode == "tailscale" and not args.no_tailscale),
             access_mode=args.access_mode,
             relay_url=args.relay_url,

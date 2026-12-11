@@ -92,7 +92,7 @@ Avvia solo i bridge che ti servono usando i profili Docker Compose:
 ```bash
 docker compose --profile whatsapp --profile telegram up -d
 ```
-Profili disponibili: `whatsapp`, `telegram`, `signal`, `meta`, `instagram`, `discord`, `push` (ntfy), `ai` (bot AI), `subito` / `custom` (bridge custom es. Subito.it / eBay).
+Profili disponibili: `whatsapp`, `telegram`, `signal`, `meta`, `instagram`, `discord`, `push` (ntfy), `ai` (bot AI), `subito` / `custom` (bridge custom es. Subito.it / eBay), `stt` (trascrizione vocali), `relay` (Confluo Relay).
 
 Per ogni bridge:
 1. Avvialo una prima volta per generare `./data/bridges/<rete>/config.yaml`.
@@ -148,6 +148,17 @@ Il servizio [`custom-bridge`](custom-bridge/) implementa un Application Service 
    docker compose restart synapse
    ```
 4. Vedi [`custom-bridge/README.md`](custom-bridge/README.md) per i login, i limiti (un solo utente, credenziali in chiaro in `bridge.db`) e come aggiungere nuovi portali.
+
+## 8. Trascrizione messaggi vocali (profilo `stt`)
+Il servizio [`stt`](stt/) espone `/_confluo/stt/*` (porta `127.0.0.1:8092`), verifica il token Matrix su Synapse, trascrive l'audio decifrato dai client (supporta anche stanze E2EE) tramite `whisper.cpp` (`/inference`) o un'API OpenAI-compatible (`/v1/audio/transcriptions`), e salva la cache per utente in SQLite (`/data/transcriptions.db`).
+
+```bash
+mkdir -p data/stt && sudo chown 1000:1000 data/stt
+# in .env: imposta STT_URL (es. http://192.0.2.10:8080/inference) e, se serve, STT_API_KEY
+docker compose --profile stt up -d --build
+```
+
+Nel reverse proxy (vedi [`Caddyfile.example`](Caddyfile.example)) inoltra `/_confluo/stt/*` a `127.0.0.1:8092`. Con Tailscale Serve: `tailscale serve --bg --set-path=/_confluo/stt 8092`. Con Confluo Relay il routing verso `/_confluo/stt/*` è già automatico.
 
 ## Versioni delle immagini
 `docker-compose.yml` usa diversi tag `:latest`. Su un server che deve restare stabile fissa le versioni delle immagini (es. `matrixdotorg/synapse:vX.Y.Z`) dopo averle provate, e aggiornale quando decidi tu.
