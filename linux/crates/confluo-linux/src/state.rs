@@ -8,6 +8,13 @@ use confluo_core::{
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
+#[derive(Debug, Clone)]
+pub struct PendingAttachment {
+    pub filename: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
 /// Events delivered from background Tokio tasks to the GTK4 main loop.
 #[derive(Debug, Clone)]
 pub enum UiEvent {
@@ -25,6 +32,7 @@ pub enum UiEvent {
     RoomOpened(String),
     ErrorToast(String),
     InfoToast(String),
+    StageAttachment(PendingAttachment),
     LoggedOut,
 }
 
