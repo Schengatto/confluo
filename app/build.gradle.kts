@@ -29,8 +29,8 @@ android {
         applicationId = "it.farnararo.confluo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.0.6"
+        versionCode = 8
+        versionName = "1.0.7"
 
         val sygnalUrl = (System.getenv("CONFLUO_SYGNAL_URL") ?: "https://push.getconfluo.it/_matrix/push/v1/notify")
             .replace("\"", "\\\"")
