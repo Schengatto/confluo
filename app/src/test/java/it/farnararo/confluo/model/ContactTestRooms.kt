@@ -5,6 +5,8 @@ internal fun testRoom(
     name: String = id,
     network: BridgeNetwork = BridgeNetwork.MATRIX,
     bot: Boolean = false,
+    direct: Boolean = true,
+    whatsAppStatus: Boolean = false,
     mergedRooms: List<ChatRoomSummary> = emptyList(),
 ) = ChatRoomSummary(
     id = id,
@@ -13,7 +15,7 @@ internal fun testRoom(
     lastTimestampMs = 0L,
     unreadCount = 0,
     isEncrypted = false,
-    isDirect = true,
+    isDirect = direct,
     isPinned = false,
     isLowPriority = false,
     network = network,
@@ -21,4 +23,5 @@ internal fun testRoom(
     isBridgeBotRoom = bot,
     mergedGroupId = if (mergedRooms.isEmpty()) null else "group-$id",
     mergedRooms = mergedRooms,
+    isWhatsAppStatus = whatsAppStatus,
 )

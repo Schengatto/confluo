@@ -59,13 +59,12 @@ data class ContactBook(val contacts: List<UnifiedContact> = emptyList()) {
 
     fun suggestedRoomsFor(room: ChatRoomSummary, allRooms: List<ChatRoomSummary>): List<ChatRoomSummary> {
         val wantedName = normalizeName(room.displayName)
-        if (wantedName.isEmpty() || !isSuggestable(room.network)) return emptyList()
+        if (wantedName.isEmpty() || room.network == BridgeNetwork.EMAIL) return emptyList()
         val ownRoomIds = room.contactRoomIds()
         return allRooms.filter { candidate ->
             candidate.id !in ownRoomIds &&
                 candidate.network != room.network &&
-                isSuggestable(candidate.network) &&
-                !candidate.isBridgeBotRoom &&
+                isSuggestableCandidate(candidate) &&
                 normalizeName(candidate.displayName) == wantedName &&
                 contactForRoom(candidate.id) == null
         }
@@ -81,12 +80,9 @@ data class ContactBook(val contacts: List<UnifiedContact> = emptyList()) {
 
     private fun normalizeName(name: String): String = name.trim().lowercase()
 
-    private fun isSuggestable(network: BridgeNetwork): Boolean = isNetworkNameSuggestable(network.name)
+    private fun isSuggestableCandidate(candidate: ChatRoomSummary): Boolean =
+        candidate.isConversation && candidate.isDirect && candidate.network != BridgeNetwork.EMAIL
 }
 
 internal fun ChatRoomSummary.contactRoomIds(): List<String> =
     if (isMerged) mergedRooms.map { it.id } else listOf(id)
-
-private const val EMAIL_NETWORK_NAME = "EMAIL"
-
-internal fun isNetworkNameSuggestable(networkName: String): Boolean = networkName != EMAIL_NETWORK_NAME

@@ -1,7 +1,6 @@
 package it.farnararo.confluo.model
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -36,15 +35,35 @@ class ContactBookSuggestionsTest {
     }
 
     @Test
-    fun emailThreadsAreNeverSuggested() {
-        assertFalse(isNetworkNameSuggestable("EMAIL"))
+    fun suggestionsExcludeEmailThreads() {
+        val current = room("!wa", "Anna", BridgeNetwork.WHATSAPP)
+        val rooms = listOf(current, room("!mail", "Anna", BridgeNetwork.EMAIL))
+
+        assertTrue(ContactBook().suggestedRoomsFor(current, rooms).isEmpty())
     }
 
     @Test
-    fun everyChatNetworkStaysSuggestable() {
-        val chatNetworks = BridgeNetwork.entries.filter { it.name != "EMAIL" }
+    fun emailThreadsGetNoSuggestions() {
+        val current = room("!mail", "Anna", BridgeNetwork.EMAIL)
+        val rooms = listOf(current, room("!tg", "Anna", BridgeNetwork.TELEGRAM))
 
-        assertTrue(chatNetworks.all { isNetworkNameSuggestable(it.name) })
+        assertTrue(ContactBook().suggestedRoomsFor(current, rooms).isEmpty())
+    }
+
+    @Test
+    fun suggestionsExcludeWhatsAppStatusRooms() {
+        val current = room("!tg", "Anna", BridgeNetwork.TELEGRAM)
+        val status = testRoom("!status", "Anna", BridgeNetwork.WHATSAPP, whatsAppStatus = true)
+
+        assertTrue(ContactBook().suggestedRoomsFor(current, listOf(current, status)).isEmpty())
+    }
+
+    @Test
+    fun suggestionsExcludeGroupChats() {
+        val current = room("!wa", "Anna", BridgeNetwork.WHATSAPP)
+        val group = testRoom("!group", "Anna", BridgeNetwork.TELEGRAM, direct = false)
+
+        assertTrue(ContactBook().suggestedRoomsFor(current, listOf(current, group)).isEmpty())
     }
 
     @Test
