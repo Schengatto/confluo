@@ -51,6 +51,14 @@ const MARKETPLACE_SSO_DOMAINS: &[&str] = &[
 
 const SUBITO_EXTRA_SSO_DOMAINS: &[&str] = &["adevinta.com", "adevinta.it"];
 const AIRBNB_EXTRA_SSO_DOMAINS: &[&str] = &["arkoselabs.com", "funcaptcha.com"];
+const LINKEDIN_DOMAINS: &[&str] = &["linkedin.com", "licdn.com"];
+const LINKEDIN_EXTRA_SSO_DOMAINS: &[&str] = &[
+    "arkoselabs.com",
+    "funcaptcha.com",
+    "cdn-apple.com",
+    "microsoftonline.com",
+    "live.com",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UrlParts {
@@ -164,6 +172,20 @@ impl WebViewHostPolicy {
                 .any(|d| Self::host_matches_domain(host, d))
     }
 
+    pub fn is_linkedin_host(host: Option<&str>) -> bool {
+        LINKEDIN_DOMAINS
+            .iter()
+            .any(|d| Self::host_matches_domain(host, d))
+    }
+
+    pub fn is_allowed_linkedin_navigation_host(host: Option<&str>) -> bool {
+        Self::is_linkedin_host(host)
+            || MARKETPLACE_SSO_DOMAINS
+                .iter()
+                .chain(LINKEDIN_EXTRA_SSO_DOMAINS.iter())
+                .any(|d| Self::host_matches_domain(host, d))
+    }
+
     pub fn is_allowed_ebay_navigation_host(
         host: Option<&str>,
         oauth_redirect_host: Option<&str>,
@@ -262,9 +284,7 @@ impl WebViewHostPolicy {
         }
         let host = parsed.host_str();
         match network {
-            BridgeNetwork::LinkedIn => ["linkedin.com", "licdn.com"]
-                .iter()
-                .any(|d| Self::host_matches_domain(host, d)),
+            BridgeNetwork::LinkedIn => Self::is_allowed_linkedin_navigation_host(host),
             BridgeNetwork::Messenger => ["facebook.com", "messenger.com", "fbcdn.net", "meta.com"]
                 .iter()
                 .any(|d| Self::host_matches_domain(host, d)),
@@ -358,6 +378,37 @@ mod tests {
             "https://bridge.example.org/callback",
             Some("bridge.example.org")
         ));
+    }
+
+    #[test]
+    fn linkedin_allows_sso_and_captcha_domains_but_blocks_untrusted() {
+        for allowed in [
+            "https://www.linkedin.com/login",
+            "https://static.licdn.com/aero-v1/sc/h/test",
+            "https://accounts.google.com/gsi/button",
+            "https://appleid.apple.com/auth/authorize",
+            "https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid.auth.js",
+            "https://linkedin-api.arkoselabs.com/fc/gc/",
+            "https://client-api.funcaptcha.com/fc/gc/",
+            "https://login.microsoftonline.com/common/oauth2/authorize",
+            "https://login.live.com/oauth20_authorize.srf",
+        ] {
+            assert!(
+                WebViewHostPolicy::is_allowed_navigation_url(BridgeNetwork::LinkedIn, allowed, None),
+                "expected allowed: {allowed}"
+            );
+        }
+        for blocked in [
+            "http://www.linkedin.com/login",
+            "https://linkedin.com.evil.com/login",
+            "https://notlinkedin.com/login",
+            "https://tracker.example.org/pixel",
+        ] {
+            assert!(
+                !WebViewHostPolicy::is_allowed_navigation_url(BridgeNetwork::LinkedIn, blocked, None),
+                "expected blocked: {blocked}"
+            );
+        }
     }
 
     #[test]

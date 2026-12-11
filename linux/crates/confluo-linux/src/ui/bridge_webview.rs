@@ -85,9 +85,17 @@ pub fn open_bridge_login_webview(
         None
     });
 
+    let title_uri = title_widget.clone();
+    webview.connect_uri_notify(move |wv| {
+        if let Some(uri) = wv.uri() {
+            if let Some(host) = extract_host(uri.as_str()) {
+                title_uri.set_subtitle(host);
+            }
+        }
+    });
+
     let banner_nav = blocked_banner.clone();
-    let title_nav = title_widget.clone();
-    webview.connect_decide_policy(move |_wv, decision, decision_type| {
+    webview.connect_decide_policy(move |wv, decision, decision_type| {
         if decision_type == webkit6::PolicyDecisionType::NewWindowAction {
             decision.ignore();
             banner_nav.set_title("Apertura nuova finestra bloccata");
@@ -106,9 +114,11 @@ pub fn open_bridge_login_webview(
             return false;
         }
         if decision_type == webkit6::PolicyDecisionType::NavigationAction {
-            let uri_opt = decision
+            let nav_action = decision
                 .downcast_ref::<webkit6::NavigationPolicyDecision>()
-                .and_then(|d| d.navigation_action())
+                .and_then(|d| d.navigation_action());
+            let uri_opt = nav_action
+                .as_ref()
                 .and_then(|a| a.request())
                 .and_then(|r| r.uri());
 
@@ -120,20 +130,29 @@ pub fn open_bridge_login_webview(
             };
 
             let uri_str = uri.as_str();
+            if uri_str.eq_ignore_ascii_case("about:blank") {
+                return false;
+            }
+            let is_background_subframe = wv.uri().is_some()
+                && nav_action.as_ref().is_some_and(|a| {
+                    !a.is_user_gesture()
+                        && !a.is_redirect()
+                        && a.navigation_type() == webkit6::NavigationType::Other
+                });
             if !WebViewHostPolicy::is_allowed_navigation_url(network, uri_str, None) {
                 decision.ignore();
-                banner_nav.set_title("Indirizzo non autorizzato bloccato per sicurezza");
-                banner_nav.set_revealed(true);
+                if !is_background_subframe {
+                    let host_label = extract_host(uri_str).unwrap_or(uri_str);
+                    banner_nav.set_title(&format!(
+                        "Indirizzo non autorizzato bloccato: {}",
+                        host_label
+                    ));
+                    banner_nav.set_revealed(true);
+                }
                 return true;
             }
-            banner_nav.set_revealed(false);
-            if let Some(host) = uri_str
-                .split("://")
-                .nth(1)
-                .and_then(|s| s.split('/').next())
-                .filter(|h| !h.is_empty())
-            {
-                title_nav.set_subtitle(host);
+            if !is_background_subframe {
+                banner_nav.set_revealed(false);
             }
         }
         false
@@ -238,4 +257,11 @@ fn build_captured_login_payload(
         }
         _ => None,
     }
+}
+
+fn extract_host(uri: &str) -> Option<&str> {
+    uri.split("://")
+        .nth(1)
+        .and_then(|s| s.split(['/', '?', '#']).next())
+        .filter(|h| !h.is_empty())
 }
