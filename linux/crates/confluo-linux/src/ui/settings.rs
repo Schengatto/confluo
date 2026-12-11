@@ -92,35 +92,77 @@ impl SettingsView {
             let row_ref = pairing_uri_row.clone();
             let qr_box_ref = qr_box.clone();
             let qr_pic_ref = qr_picture.clone();
+            let qr_hint_ref = qr_hint.clone();
             pair_btn.connect_clicked(move |btn| {
                 let creds = ctx_pair.data.lock().unwrap().credentials.clone();
                 let Some(creds) = creds else {
                     ctx_pair.emit(UiEvent::ErrorToast("Effettua prima l'accesso.".into()));
                     return;
                 };
-                match build_pairing_uri(
-                    &creds.homeserver,
-                    &creds.user_id,
-                    None,
-                    None,
-                    None,
-                    DEFAULT_PAIRING_TTL_SECS,
-                ) {
-                    Ok(uri) => {
-                        row_ref.set_subtitle(&uri);
-                        btn.clipboard().set_text(&uri);
-                        if let Some(tex) = render_qr_texture(&uri, 6) {
-                            qr_pic_ref.set_paintable(Some(&tex));
-                            qr_box_ref.set_visible(true);
+                btn.set_sensitive(false);
+                let btn_ref = btn.clone();
+                let ctx_bg = ctx_pair.clone();
+                let row_done = row_ref.clone();
+                let qr_box_done = qr_box_ref.clone();
+                let qr_pic_done = qr_pic_ref.clone();
+                let qr_hint_done = qr_hint_ref.clone();
+                let (tx, mut rx) =
+                    tokio::sync::mpsc::unbounded_channel::<Option<(String, u64)>>();
+                let creds_bg = creds.clone();
+                ctx_bg.runtime.spawn(async move {
+                    let res = ctx_bg.matrix.request_login_token(&creds_bg).await.ok();
+                    let _ = tx.send(res);
+                });
+                let ctx_ui = ctx_pair.clone();
+                gtk4::glib::MainContext::default().spawn_local(async move {
+                    let token_opt = rx.recv().await.flatten();
+                    btn_ref.set_sensitive(true);
+                    let (token_str, ttl_secs, has_token) = match token_opt {
+                        Some((tok, expires_ms)) => {
+                            let ttl = (expires_ms / 1000).clamp(60, 600);
+                            (Some(tok), ttl, true)
                         }
-                        ctx_pair.emit(UiEvent::InfoToast(
-                            "QR generato e link copiato (valido 5 minuti)".into(),
-                        ));
+                        None => (None, DEFAULT_PAIRING_TTL_SECS, false),
+                    };
+                    match build_pairing_uri(
+                        &creds.homeserver,
+                        &creds.user_id,
+                        token_str.as_deref(),
+                        None,
+                        None,
+                        ttl_secs,
+                    ) {
+                        Ok(uri) => {
+                            if has_token {
+                                row_done.set_subtitle(
+                                    "Accesso diretto senza password attivo (token monouso)",
+                                );
+                                qr_hint_done.set_text(&format!(
+                                    "Scansiona da Confluo su Android o iOS — accesso senza password (valido {} min)",
+                                    (ttl_secs / 60).max(1)
+                                ));
+                            } else {
+                                row_done.set_subtitle(&uri);
+                                qr_hint_done.set_text(
+                                    "Scansiona da Confluo su Android o iOS (richiederà la password)",
+                                );
+                            }
+                            btn_ref.clipboard().set_text(&uri);
+                            if let Some(tex) = render_qr_texture(&uri, 6) {
+                                qr_pic_done.set_paintable(Some(&tex));
+                                qr_box_done.set_visible(true);
+                            }
+                            ctx_ui.emit(UiEvent::InfoToast(if has_token {
+                                "QR monouso generato (accesso diretto senza password)".into()
+                            } else {
+                                "QR generato e link copiato (valido 5 minuti)".into()
+                            }));
+                        }
+                        Err(err) => {
+                            ctx_ui.emit(UiEvent::ErrorToast(err.to_string()));
+                        }
                     }
-                    Err(err) => {
-                        ctx_pair.emit(UiEvent::ErrorToast(err.to_string()));
-                    }
-                }
+                });
             });
         }
 

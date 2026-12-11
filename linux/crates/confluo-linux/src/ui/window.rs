@@ -1,10 +1,11 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use confluo_core::models::{active_networks, filter_and_sort_rooms};
 use confluo_core::{
-    resolve_stt_base_url, BridgeNetwork, ChatMessage, ChatRoomSummary, InboxTab, MatrixSession,
-    MessageKind, SessionCredentials, SyncStatus, UserSearchHit,
+    resolve_stt_base_url, BridgeNetwork, ChatMessage, ChatRoomSummary, InboxTab, MatrixError,
+    MatrixSession, MessageKind, SessionCredentials, SyncStatus, UserSearchHit,
 };
 use gtk4::gdk;
 use gtk4::gio;
@@ -38,6 +39,8 @@ pub struct MainWindow {
     chips_scroll: gtk4::ScrolledWindow,
     chips_box: gtk4::Box,
     rendered_chips_state: Rc<RefCell<(Vec<BridgeNetwork>, Option<BridgeNetwork>)>>,
+    sync_banner: gtk4::Box,
+    sync_banner_label: gtk4::Label,
     sync_dot: gtk4::Box,
     room_list: gtk4::ListBox,
     chat_room_title: gtk4::Label,
@@ -226,6 +229,25 @@ impl MainWindow {
         chips_scroll.set_child(Some(&chips_box));
         chips_scroll.set_visible(false);
         inbox_pane.append(&chips_scroll);
+
+        // Sync progress banner (initial Matrix sync or bridge source backfill)
+        let sync_banner = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        sync_banner.add_css_class("confluo-context-banner");
+        sync_banner.set_margin_start(12);
+        sync_banner.set_margin_end(12);
+        sync_banner.set_margin_top(4);
+        sync_banner.set_margin_bottom(2);
+        let sync_banner_spinner = gtk4::Spinner::new();
+        sync_banner_spinner.set_spinning(true);
+        let sync_banner_label = gtk4::Label::new(Some("Sincronizzazione in corso…"));
+        sync_banner_label.add_css_class("confluo-caption");
+        sync_banner_label.set_hexpand(true);
+        sync_banner_label.set_halign(gtk4::Align::Start);
+        sync_banner_label.set_wrap(true);
+        sync_banner.append(&sync_banner_spinner);
+        sync_banner.append(&sync_banner_label);
+        sync_banner.set_visible(false);
+        inbox_pane.append(&sync_banner);
 
         // Conversation List
         let room_list = gtk4::ListBox::new();
@@ -456,6 +478,8 @@ impl MainWindow {
             chips_scroll,
             chips_box,
             rendered_chips_state: Rc::new(RefCell::new((Vec::new(), None))),
+            sync_banner,
+            sync_banner_label,
             sync_dot,
             room_list: room_list.clone(),
             chat_room_title,
@@ -480,6 +504,18 @@ impl MainWindow {
             search_results_list: Rc::new(RefCell::new(None)),
             ctx: ctx.clone(),
         });
+
+        // Periodically refresh sync progress banner & bridge cards so spinners clear once backfill settles
+        {
+            let mw_timer = mw.clone();
+            gtk4::glib::timeout_add_seconds_local(3, move || {
+                if mw_timer.sync_banner.is_visible() {
+                    mw_timer.update_sync_banner();
+                    mw_timer.bridges_view.on_sync_updated();
+                }
+                gtk4::glib::ControlFlow::Continue
+            });
+        }
 
         // Populate quick bot command chips
         for &cmd in QUICK_BOT_COMMANDS {
@@ -727,6 +763,7 @@ impl MainWindow {
             UiEvent::SyncStatusChanged(status) => {
                 self.ctx.data.lock().unwrap().sync_status = status;
                 self.update_sync_indicator(status);
+                self.update_sync_banner();
                 self.settings_view.refresh(&self.ctx);
             }
             UiEvent::SyncBatchReceived(batch) => {
@@ -738,6 +775,7 @@ impl MainWindow {
                 self.render_room_list();
                 self.render_active_chat();
                 self.bridges_view.on_sync_updated();
+                self.update_sync_banner();
                 if notify_enabled {
                     for (room_id, title, body) in notifications {
                         let notif = gio::Notification::new(&title);
@@ -828,6 +866,10 @@ impl MainWindow {
                     data.transcription_errors.clear();
                     data.own_bridge_ghost_ids.clear();
                     data.confirmed_own_custom_ghosts.clear();
+                    data.disconnected_networks.clear();
+                    data.has_completed_initial_sync = false;
+                    data.bridge_sync_started.clear();
+                    data.bridge_last_room_at.clear();
                     data.selected_room_id = None;
                     data.composer_mode = ComposerMode::Normal;
                     data.sync_status = SyncStatus::Disconnected;
@@ -877,6 +919,41 @@ impl MainWindow {
         self.sync_dot.set_tooltip_text(Some(status.label()));
     }
 
+    fn update_sync_banner(&self) {
+        let (is_initial, status, active_nets) = {
+            let data = self.ctx.data.lock().unwrap();
+            (
+                data.credentials.is_some() && !data.has_completed_initial_sync,
+                data.sync_status,
+                data.active_syncing_networks(),
+            )
+        };
+        if is_initial || status == SyncStatus::Connecting {
+            self.sync_banner_label
+                .set_text("Sincronizzazione iniziale con il server in corso…");
+            self.sync_banner.set_visible(true);
+        } else if !active_nets.is_empty() {
+            let text = if active_nets.len() == 1 {
+                let (net, count) = active_nets[0];
+                if count == 0 {
+                    format!("Sincronizzazione {} in corso…", net.display_name())
+                } else {
+                    format!(
+                        "Sincronizzazione {} in corso… ({count} chat)",
+                        net.display_name()
+                    )
+                }
+            } else {
+                let names: Vec<&str> = active_nets.iter().map(|(n, _)| n.display_name()).collect();
+                format!("Sincronizzazione {} in corso…", names.join(", "))
+            };
+            self.sync_banner_label.set_text(&text);
+            self.sync_banner.set_visible(true);
+        } else {
+            self.sync_banner.set_visible(false);
+        }
+    }
+
     fn start_sync_loop(&self, creds: SessionCredentials) {
         let gen = {
             let mut data = self.ctx.data.lock().unwrap();
@@ -884,6 +961,49 @@ impl MainWindow {
             data.sync_generation
         };
         let ctx = self.ctx.clone();
+        let (join_tx, mut join_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let in_flight_invites =
+            std::sync::Arc::new(std::sync::Mutex::new(HashSet::<String>::new()));
+        let join_in_flight = in_flight_invites.clone();
+        let join_ctx = self.ctx.clone();
+        let join_creds = creds.clone();
+        self.ctx.runtime.spawn(async move {
+            const MAX_RATE_LIMIT_RETRIES: usize = 3;
+            while let Some(invited) = join_rx.recv().await {
+                if join_ctx.data.lock().unwrap().sync_generation != gen {
+                    break;
+                }
+                if !join_ctx.data.lock().unwrap().rooms.contains_key(&invited) {
+                    for attempt in 0..=MAX_RATE_LIMIT_RETRIES {
+                        match join_ctx.matrix.join_room(&join_creds, &invited).await {
+                            Ok(_) => {
+                                // Gentle pacing so bulk bridge invites don't exhaust Synapse's
+                                // rc_message bucket and block user actions like logout/send.
+                                tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+                                break;
+                            }
+                            Err(MatrixError::RateLimited { retry_after_ms, .. }) => {
+                                let wait_ms = retry_after_ms.saturating_add(300).min(15_000);
+                                tracing::debug!(
+                                    "Auto-join rate-limited on {invited}, waiting {wait_ms}ms (attempt {}/{MAX_RATE_LIMIT_RETRIES})",
+                                    attempt + 1
+                                );
+                                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+                                if join_ctx.data.lock().unwrap().sync_generation != gen {
+                                    break;
+                                }
+                            }
+                            Err(err) => {
+                                tracing::debug!("Auto-join failed for {invited}: {err}");
+                                break;
+                            }
+                        }
+                    }
+                }
+                join_in_flight.lock().unwrap().remove(&invited);
+            }
+        });
+
         self.ctx.runtime.spawn(async move {
             let mut since: Option<String> = None;
             loop {
@@ -897,9 +1017,13 @@ impl MainWindow {
                             break;
                         }
                         since = Some(batch.next_batch.clone());
-                        // Auto-join invited rooms silently
-                        for invited in &batch.invited_room_ids {
-                            let _ = ctx.matrix.join_room(&creds, invited).await;
+                        {
+                            let mut pending = in_flight_invites.lock().unwrap();
+                            for invited in &batch.invited_room_ids {
+                                if pending.insert(invited.clone()) {
+                                    let _ = join_tx.send(invited.clone());
+                                }
+                            }
                         }
                         ctx.emit(UiEvent::SyncStatusChanged(SyncStatus::Running));
                         ctx.emit(UiEvent::SyncBatchReceived(batch));

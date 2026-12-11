@@ -72,6 +72,8 @@ class TestConfluoSetup(unittest.TestCase):
         self.assertIn("enable_registration: false", first)
         self.assertIn("federation_domain_whitelist: []", first)
         self.assertIn("msc4186_enabled: true", first)
+        self.assertIn("login_via_existing_session:", first)
+        self.assertIn("require_ui_auth: false", first)
         self.assertIn("  - /data/appservices/whatsapp-registration.yaml", first)
 
         second = setup.patch_homeserver_yaml(
@@ -87,6 +89,7 @@ class TestConfluoSetup(unittest.TestCase):
         self.assertEqual(second.count("/data/appservices/whatsapp-registration.yaml"), 1)
         self.assertEqual(second.count("/data/appservices/custom-bridge-registration.yaml"), 1)
         self.assertEqual(second.count("msc4186_enabled: true"), 1)
+        self.assertEqual(second.count("login_via_existing_session:"), 1)
         self.assertEqual(second.count("max_upload_size: 100M"), 1)
 
     def test_render_custom_bridge_registration(self) -> None:

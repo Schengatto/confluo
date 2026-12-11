@@ -24,6 +24,8 @@ pub enum MatrixError {
     Network(#[from] reqwest::Error),
     #[error("Errore Matrix ({status}): {message}")]
     Api { status: u16, message: String },
+    #[error("Troppe richieste (429, riprova tra {retry_after_ms}ms): {message}")]
+    RateLimited { retry_after_ms: u64, message: String },
     #[error("Risposta JSON non valida: {0}")]
     Parse(String),
 }
@@ -95,6 +97,15 @@ pub trait MatrixSession: Send + Sync {
         username: &str,
         password: &str,
     ) -> Result<SessionCredentials, MatrixError>;
+    async fn login_token(
+        &self,
+        homeserver: &str,
+        token: &str,
+    ) -> Result<SessionCredentials, MatrixError>;
+    async fn request_login_token(
+        &self,
+        creds: &SessionCredentials,
+    ) -> Result<(String, u64), MatrixError>;
     async fn logout(&self, creds: &SessionCredentials) -> Result<(), MatrixError>;
     async fn sync(
         &self,
@@ -231,17 +242,63 @@ impl MatrixHttpClient {
         let status = resp.status();
         let text = resp.text().await?;
         if !status.is_success() {
-            let message = serde_json::from_str::<Value>(&text)
-                .ok()
-                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
-                .unwrap_or_else(|| text.clone());
-            return Err(MatrixError::Api {
-                status: status.as_u16(),
-                message,
-            });
+            return Err(parse_error_response(status.as_u16(), &text));
         }
         serde_json::from_str(&text).map_err(|e| MatrixError::Parse(e.to_string()))
     }
+
+    async fn send_json_with_rate_limit_retry(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        creds: &SessionCredentials,
+        payload: &Value,
+    ) -> Result<Value, MatrixError> {
+        const MAX_RETRIES: usize = 3;
+        const MAX_RETRY_DELAY_MS: u64 = 15_000;
+
+        for attempt in 0..=MAX_RETRIES {
+            let resp = self
+                .client
+                .request(method.clone(), url)
+                .header("Authorization", Self::auth_header(creds))
+                .json(payload)
+                .send()
+                .await?;
+            match Self::parse_json_response(resp).await {
+                Ok(data) => return Ok(data),
+                Err(MatrixError::RateLimited { retry_after_ms, .. }) if attempt < MAX_RETRIES => {
+                    let wait_ms = retry_after_ms.saturating_add(150).min(MAX_RETRY_DELAY_MS);
+                    tracing::debug!(
+                        "Matrix HTTP 429 on {url}, retrying in {wait_ms}ms (attempt {}/{MAX_RETRIES})",
+                        attempt + 1
+                    );
+                    tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        unreachable!()
+    }
+}
+
+fn parse_error_response(status: u16, text: &str) -> MatrixError {
+    let parsed = serde_json::from_str::<Value>(text).ok();
+    let message = parsed
+        .as_ref()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
+        .unwrap_or_else(|| text.to_string());
+    if status == 429 {
+        let retry_after_ms = parsed
+            .as_ref()
+            .and_then(|v| v.get("retry_after_ms").and_then(|n| n.as_u64()))
+            .unwrap_or(2_000);
+        return MatrixError::RateLimited {
+            retry_after_ms,
+            message,
+        };
+    }
+    MatrixError::Api { status, message }
 }
 
 fn encode_segment(s: &str) -> String {
@@ -366,6 +423,74 @@ impl MatrixSession for MatrixHttpClient {
         })
     }
 
+    async fn login_token(
+        &self,
+        homeserver: &str,
+        token: &str,
+    ) -> Result<SessionCredentials, MatrixError> {
+        let base = self.discover_homeserver(homeserver).await?;
+        let url = format!("{base}/_matrix/client/v3/login");
+        let payload = json!({
+            "type": "m.login.token",
+            "token": token.trim(),
+            "initial_device_display_name": "Confluo Linux",
+        });
+        let resp = self.client.post(&url).json(&payload).send().await?;
+        let data = Self::parse_json_response(resp).await?;
+
+        let user_id = data
+            .get("user_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| MatrixError::Parse("user_id mancante".into()))?
+            .to_string();
+        let access_token = data
+            .get("access_token")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| MatrixError::Parse("access_token mancante".into()))?
+            .to_string();
+        let device_id = data
+            .get("device_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("CONFLUO_LINUX")
+            .to_string();
+
+        Ok(SessionCredentials {
+            homeserver: base,
+            user_id,
+            access_token,
+            device_id,
+        })
+    }
+
+    async fn request_login_token(
+        &self,
+        creds: &SessionCredentials,
+    ) -> Result<(String, u64), MatrixError> {
+        let base = normalize_homeserver_url(&creds.homeserver)?;
+        let url = format!("{base}/_matrix/client/v1/login/get_token");
+        let resp = self
+            .client
+            .post(&url)
+            .bearer_auth(&creds.access_token)
+            .json(&json!({}))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await?;
+        let data = Self::parse_json_response(resp).await?;
+        let token = data
+            .get("login_token")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| MatrixError::Parse("login_token mancante".into()))?
+            .to_string();
+        let expires_in_ms = data
+            .get("expires_in_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(300_000);
+        Ok((token, expires_in_ms))
+    }
+
     async fn logout(&self, creds: &SessionCredentials) -> Result<(), MatrixError> {
         let base = normalize_homeserver_url(&creds.homeserver)?;
         let url = format!("{base}/_matrix/client/v3/logout");
@@ -458,14 +583,10 @@ impl MatrixSession for MatrixHttpClient {
             "{base}/_matrix/client/v3/rooms/{}/send/m.room.message/{txn_id}",
             encode_segment(room_id)
         );
-        let resp = self
-            .client
-            .put(&url)
-            .header("Authorization", Self::auth_header(creds))
-            .json(&build_text_content(body))
-            .send()
+        let payload = build_text_content(body);
+        let data = self
+            .send_json_with_rate_limit_retry(reqwest::Method::PUT, &url, creds, &payload)
             .await?;
-        let data = Self::parse_json_response(resp).await?;
         Ok(data
             .get("event_id")
             .and_then(|v| v.as_str())
@@ -495,14 +616,9 @@ impl MatrixSession for MatrixHttpClient {
                 }),
             );
         }
-        let resp = self
-            .client
-            .put(&url)
-            .header("Authorization", Self::auth_header(creds))
-            .json(&content)
-            .send()
+        let data = self
+            .send_json_with_rate_limit_retry(reqwest::Method::PUT, &url, creds, &content)
             .await?;
-        let data = Self::parse_json_response(resp).await?;
         Ok(data
             .get("event_id")
             .and_then(|v| v.as_str())
@@ -871,14 +987,9 @@ impl MatrixSession for MatrixHttpClient {
             "invite": [invite_user_id],
             "preset": "trusted_private_chat",
         });
-        let resp = self
-            .client
-            .post(&url)
-            .header("Authorization", Self::auth_header(creds))
-            .json(&payload)
-            .send()
+        let data = self
+            .send_json_with_rate_limit_retry(reqwest::Method::POST, &url, creds, &payload)
             .await?;
-        let data = Self::parse_json_response(resp).await?;
         data.get("room_id")
             .and_then(|v| v.as_str())
             .map(String::from)
@@ -951,7 +1062,25 @@ pub fn parse_sync_response(data: &Value, self_user_id: &str) -> Result<SyncBatch
         .and_then(|r| r.get("invite"))
         .and_then(|i| i.as_object())
     {
-        batch.invited_room_ids = invites.keys().cloned().collect();
+        batch.invited_room_ids = invites
+            .iter()
+            .filter(|(_, invite_val)| {
+                let events = invite_val
+                    .get("invite_state")
+                    .and_then(|s| s.get("events"))
+                    .and_then(|e| e.as_array());
+                let is_space = events.into_iter().flatten().any(|ev| {
+                    ev.get("type").and_then(|t| t.as_str()) == Some("m.room.create")
+                        && ev
+                            .get("content")
+                            .and_then(|c| c.get("type"))
+                            .and_then(|t| t.as_str())
+                            == Some("m.space")
+                });
+                !is_space
+            })
+            .map(|(rid, _)| rid.clone())
+            .collect();
     }
 
     let Some(joined) = data
@@ -968,6 +1097,7 @@ pub fn parse_sync_response(data: &Value, self_user_id: &str) -> Result<SyncBatch
         let mut canonical_alias: Option<String> = None;
         let mut avatar_url: Option<String> = None;
         let mut is_encrypted = false;
+        let mut is_space = false;
         let mut member_names: HashMap<String, String> = HashMap::new();
         let mut member_ids: Vec<String> = Vec::new();
 
@@ -988,6 +1118,14 @@ pub fn parse_sync_response(data: &Value, self_user_id: &str) -> Result<SyncBatch
             let ev_type = ev.get("type").and_then(|v| v.as_str()).unwrap_or("");
             let content = ev.get("content").unwrap_or(&Value::Null);
             match ev_type {
+                "m.room.create" => {
+                    if content.get("type").and_then(|v| v.as_str()) == Some("m.space") {
+                        is_space = true;
+                    }
+                }
+                "m.space.child" => {
+                    is_space = true;
+                }
                 "m.room.name" => {
                     if let Some(n) = content.get("name").and_then(|v| v.as_str()) {
                         if !n.trim().is_empty() {
@@ -1031,6 +1169,10 @@ pub fn parse_sync_response(data: &Value, self_user_id: &str) -> Result<SyncBatch
                 }
                 _ => {}
             }
+        }
+
+        if is_space {
+            continue;
         }
 
         // Room account_data tags (m.favourite, m.lowpriority)
@@ -1505,5 +1647,81 @@ mod tests {
         assert_eq!(msgs[0].reactions.len(), 1);
         assert_eq!(msgs[0].reactions[0].emoji, "❤️");
         assert!(msgs[0].reactions[0].reacted_by_me);
+    }
+
+    #[test]
+    fn parses_rate_limited_429_with_retry_after() {
+        let err = parse_error_response(
+            429,
+            r#"{"errcode":"M_LIMIT_EXCEEDED","error":"Too Many Requests","retry_after_ms":3450}"#,
+        );
+        assert!(matches!(
+            err,
+            MatrixError::RateLimited {
+                retry_after_ms: 3450,
+                ref message,
+            } if message == "Too Many Requests"
+        ));
+
+        let fallback = parse_error_response(429, "Too Many Requests");
+        assert!(matches!(
+            fallback,
+            MatrixError::RateLimited {
+                retry_after_ms: 2000,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn ignores_matrix_spaces_in_join_and_invite() {
+        let payload = json!({
+            "next_batch": "s2",
+            "rooms": {
+                "invite": {
+                    "!space_inv:example.org": {
+                        "invite_state": {
+                            "events": [
+                                { "type": "m.room.create", "content": { "type": "m.space" } },
+                                { "type": "m.room.name", "content": { "name": "WhatsApp" } }
+                            ]
+                        }
+                    },
+                    "!chat_inv:example.org": {
+                        "invite_state": {
+                            "events": [
+                                { "type": "m.room.create", "content": {} }
+                            ]
+                        }
+                    }
+                },
+                "join": {
+                    "!space_wa:example.org": {
+                        "state": {
+                            "events": [
+                                { "type": "m.room.create", "content": { "type": "m.space" } },
+                                { "type": "m.room.name", "content": { "name": "WhatsApp" } },
+                                { "type": "m.room.member", "state_key": "@whatsappbot:example.org", "content": { "membership": "join" } }
+                            ]
+                        }
+                    },
+                    "!bot_wa:example.org": {
+                        "state": {
+                            "events": [
+                                { "type": "m.room.create", "content": {} },
+                                { "type": "m.room.name", "content": { "name": "WhatsApp bridge bot" } },
+                                { "type": "m.room.member", "state_key": "@whatsappbot:example.org", "content": { "membership": "join" } }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+
+        let batch = parse_sync_response(&payload, "@me:example.org").unwrap();
+        assert_eq!(batch.invited_room_ids, vec!["!chat_inv:example.org"]);
+        assert_eq!(batch.rooms.len(), 1);
+        assert_eq!(batch.rooms[0].id, "!bot_wa:example.org");
+        assert!(batch.rooms[0].is_bridge_bot_room);
     }
 }

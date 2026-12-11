@@ -421,6 +421,40 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun loginWithToken(
+        homeserverUrl: String,
+        loginToken: String,
+    ) {
+        if (_isLoggingIn.value) return
+        val trimmedServer = homeserverUrl.trim()
+        val trimmedToken = loginToken.trim()
+        if (trimmedServer.isBlank() || trimmedToken.isBlank()) {
+            _loginError.value = "Token QR non valido: inserisci la password per accedere."
+            return
+        }
+        viewModelScope.launch {
+            _isLoggingIn.value = true
+            _loginError.value = null
+            val res = manager.loginWithToken(trimmedServer, trimmedToken)
+            res.onFailure { err ->
+                _loginError.value = WhiteGloveCopy.humanizeLoginError(err.localizedMessage ?: err.message)
+            }
+            res.onSuccess {
+                val push = sessionStore.pushSettings()
+                if (push.enabled) {
+                    PushRegistrar.register(app)
+                    PushSyncWorker.schedule(app)
+                } else if (PushRegistrar.hasInstantPushProvider(app)) {
+                    sessionStore.updatePushSettings(enabled = true, gatewayUrl = push.gatewayUrl)
+                    PushRegistrar.register(app)
+                    PushSyncWorker.schedule(app)
+                }
+                _showOnboarding.value = !sessionStore.isOnboardingCompleted()
+            }
+            _isLoggingIn.value = false
+        }
+    }
+
     fun logout() {
         viewModelScope.launch {
             closeRoom()

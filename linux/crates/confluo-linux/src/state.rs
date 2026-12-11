@@ -1,8 +1,15 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const OPTIMISTIC_READ_TTL: Duration = Duration::from_secs(15);
+const BRIDGE_SYNC_INITIAL_WAIT: Duration = Duration::from_secs(90);
+const BRIDGE_SYNC_MIN_ACTIVE: Duration = Duration::from_secs(20);
+const BRIDGE_SYNC_QUIET_AFTER_NEW_ROOM: Duration = Duration::from_secs(12);
+const BRIDGE_SYNC_MAX_WINDOW: Duration = Duration::from_secs(180);
+const BRIDGE_BURST_PAIR_WINDOW: Duration = Duration::from_secs(10);
+const NOTIFICATION_MAX_AGE_MS: u64 = 5 * 60 * 1000;
+const NOTIFICATION_BATCH_COLLAPSE_THRESHOLD: usize = 3;
 
 #[derive(Debug, Clone, Copy)]
 struct OptimisticReadEntry {
@@ -190,6 +197,10 @@ pub struct AppData {
     pub transcription_errors: HashMap<String, String>,
     pub own_bridge_ghost_ids: HashSet<String>,
     pub confirmed_own_custom_ghosts: HashSet<String>,
+    pub disconnected_networks: HashSet<BridgeNetwork>,
+    pub has_completed_initial_sync: bool,
+    pub bridge_sync_started: HashMap<BridgeNetwork, Instant>,
+    pub bridge_last_room_at: HashMap<BridgeNetwork, Instant>,
 }
 
 impl Default for AppData {
@@ -214,6 +225,10 @@ impl Default for AppData {
             transcription_errors: HashMap::new(),
             own_bridge_ghost_ids: HashSet::new(),
             confirmed_own_custom_ghosts: HashSet::new(),
+            disconnected_networks: HashSet::new(),
+            has_completed_initial_sync: false,
+            bridge_sync_started: HashMap::new(),
+            bridge_last_room_at: HashMap::new(),
         }
     }
 }
@@ -338,11 +353,99 @@ impl AppData {
         }
     }
 
+    pub fn mark_bridge_syncing(&mut self, network: BridgeNetwork) {
+        if network == BridgeNetwork::Matrix {
+            return;
+        }
+        let now = Instant::now();
+        self.bridge_sync_started.insert(network, now);
+        self.bridge_last_room_at.remove(&network);
+    }
+
+    pub fn network_chat_count(&self, network: BridgeNetwork) -> usize {
+        self.rooms
+            .values()
+            .filter(|r| r.network == network && !r.is_bridge_bot_room && !r.is_whatsapp_status)
+            .count()
+    }
+
+    pub fn is_network_syncing(&self, network: BridgeNetwork) -> bool {
+        let Some(&started) = self.bridge_sync_started.get(&network) else {
+            return false;
+        };
+        let now = Instant::now();
+        let elapsed = now.saturating_duration_since(started);
+        if elapsed >= BRIDGE_SYNC_MAX_WINDOW {
+            return false;
+        }
+        if let Some(&last_room) = self.bridge_last_room_at.get(&network) {
+            if last_room >= started {
+                return now.saturating_duration_since(last_room) < BRIDGE_SYNC_QUIET_AFTER_NEW_ROOM
+                    || elapsed < BRIDGE_SYNC_MIN_ACTIVE;
+            }
+        }
+        elapsed < BRIDGE_SYNC_MIN_ACTIVE
+            || (self.network_chat_count(network) == 0 && elapsed < BRIDGE_SYNC_INITIAL_WAIT)
+    }
+
+    pub fn active_syncing_networks(&self) -> Vec<(BridgeNetwork, usize)> {
+        let mut out: Vec<(BridgeNetwork, usize)> = self
+            .bridge_sync_started
+            .keys()
+            .copied()
+            .filter(|&net| self.is_network_syncing(net))
+            .map(|net| (net, self.network_chat_count(net)))
+            .collect();
+        out.sort_by_key(|(net, _)| net.display_name());
+        out
+    }
+
     /// Merge an incoming `/sync` delta into the in-memory room & timeline store.
     pub fn apply_sync_batch(&mut self, batch: SyncBatch) -> Vec<(String, String, String)> {
+        let is_initial = !self.has_completed_initial_sync;
+        let now_instant = Instant::now();
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+
+        let mut new_rooms_per_network: HashMap<BridgeNetwork, usize> = HashMap::new();
+        if !is_initial {
+            for incoming in &batch.rooms {
+                if !self.rooms.contains_key(&incoming.id)
+                    && !incoming.is_bridge_bot_room
+                    && !incoming.is_whatsapp_status
+                    && incoming.network != BridgeNetwork::Matrix
+                {
+                    *new_rooms_per_network.entry(incoming.network).or_insert(0) += 1;
+                }
+            }
+            for (&net, &count) in &new_rooms_per_network {
+                if !self.disconnected_networks.contains(&net) {
+                    let recent_prev = self
+                        .bridge_last_room_at
+                        .get(&net)
+                        .map(|&prev| {
+                            now_instant.saturating_duration_since(prev) < BRIDGE_BURST_PAIR_WINDOW
+                        })
+                        .unwrap_or(false);
+                    let active_window = self
+                        .bridge_sync_started
+                        .get(&net)
+                        .map(|&s| now_instant.saturating_duration_since(s) < BRIDGE_SYNC_MAX_WINDOW)
+                        .unwrap_or(false);
+                    if (count >= 2 || recent_prev) && !active_window {
+                        self.bridge_sync_started.insert(net, now_instant);
+                    }
+                    self.bridge_last_room_at.insert(net, now_instant);
+                }
+            }
+        }
+
         let mut notifications = Vec::new();
         for mut incoming in batch.rooms {
             let room_id = incoming.id.clone();
+            let was_new_room = !self.rooms.contains_key(&room_id);
             let prev_unread = self.rooms.get(&room_id).map(|r| r.unread_count).unwrap_or(0);
             let existing_ts = self
                 .rooms
@@ -406,23 +509,57 @@ impl AppData {
                 self.rooms.insert(room_id.clone(), incoming);
             }
 
-            if let Some(room) = self.rooms.get(&room_id) {
-                if room.unread_count > prev_unread
-                    && !room.is_low_priority
-                    && !room.is_whatsapp_status
-                    && self.selected_room_id.as_deref() != Some(room_id.as_str())
-                    && !room.last_message.is_empty()
-                {
-                    notifications.push((
-                        room_id.clone(),
-                        room.display_name.clone(),
-                        room.last_message.clone(),
-                    ));
+            if !is_initial {
+                if let Some(room) = self.rooms.get(&room_id) {
+                    let is_stale_backfill = room.last_timestamp_ms > 0
+                        && now_ms.saturating_sub(room.last_timestamp_ms as u64)
+                            > NOTIFICATION_MAX_AGE_MS;
+                    let is_bridge_burst = self.is_network_syncing(room.network)
+                        || (was_new_room
+                            && new_rooms_per_network
+                                .get(&room.network)
+                                .copied()
+                                .unwrap_or(0)
+                                >= 2);
+                    if room.unread_count > prev_unread
+                        && !room.is_low_priority
+                        && !room.is_whatsapp_status
+                        && !room.is_bridge_bot_room
+                        && !is_stale_backfill
+                        && !is_bridge_burst
+                        && self.selected_room_id.as_deref() != Some(room_id.as_str())
+                        && !room.last_message.is_empty()
+                    {
+                        notifications.push((
+                            room_id.clone(),
+                            room.display_name.clone(),
+                            room.last_message.clone(),
+                        ));
+                    }
                 }
             }
         }
 
         for (room_id, mut new_msgs) in batch.timelines {
+            let bot_room_network = self
+                .rooms
+                .get(&room_id)
+                .filter(|r| r.is_bridge_bot_room)
+                .map(|r| r.network);
+            if let Some(net) = bot_room_network {
+                if !is_initial {
+                    for msg in &new_msgs {
+                        if !msg.is_own {
+                            let lower = msg.body.to_lowercase();
+                            if lower.contains("successfully logged in")
+                                || lower.contains("logged in as")
+                            {
+                                self.disconnected_networks.remove(&net);
+                            }
+                        }
+                    }
+                }
+            }
             let entry = self.timelines.entry(room_id).or_default();
             for msg in new_msgs.drain(..) {
                 if let Some(existing) = entry
@@ -461,6 +598,18 @@ impl AppData {
                 .map(|m| !m.is_own)
                 .unwrap_or(true)
         });
+
+        if notifications.len() > NOTIFICATION_BATCH_COLLAPSE_THRESHOLD {
+            let count = notifications.len();
+            notifications.clear();
+            notifications.push((
+                "confluo-batch".to_string(),
+                "Confluo".to_string(),
+                format!("{count} nuove conversazioni con messaggi non letti"),
+            ));
+        }
+
+        self.has_completed_initial_sync = true;
 
         for (room_id, prev) in batch.prev_batches {
             self.prev_batches.entry(room_id).or_insert(prev);
@@ -539,5 +688,81 @@ mod tests {
 
         tracker.mark_read_at("!c", 5_000, 2, t0);
         assert!(!tracker.should_suppress_unread_at("!c", 2, false, 5_000, t0 + OPTIMISTIC_READ_TTL));
+    }
+
+    fn sample_room(id: &str, net: BridgeNetwork, unread: u32, ts_ms: i64) -> ChatRoomSummary {
+        ChatRoomSummary {
+            id: id.to_string(),
+            display_name: format!("Room {id}"),
+            last_message: "Ciao!".to_string(),
+            last_timestamp_ms: ts_ms,
+            unread_count: unread,
+            is_marked_unread: false,
+            is_encrypted: false,
+            is_direct: true,
+            is_pinned: false,
+            is_low_priority: false,
+            network: net,
+            avatar_url: None,
+            is_bridge_bot_room: false,
+            member_user_ids: Vec::new(),
+            joined_members_count: 2,
+            is_whatsapp_status: false,
+        }
+    }
+
+    #[test]
+    fn notifications_suppressed_on_initial_sync_and_stale_backfill_and_bridge_sync() {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let mut data = AppData::default();
+
+        // 1. Initial sync never fires notifications.
+        let initial_notifs = data.apply_sync_batch(SyncBatch {
+            rooms: vec![sample_room("!r1", BridgeNetwork::WhatsApp, 3, now_ms)],
+            ..Default::default()
+        });
+        assert!(initial_notifs.is_empty());
+        assert!(data.has_completed_initial_sync);
+
+        // 2. Old backfill message (>5m ago) is silent.
+        let old_ts = now_ms - 10 * 60 * 1000;
+        let stale_notifs = data.apply_sync_batch(SyncBatch {
+            rooms: vec![sample_room("!r2", BridgeNetwork::Telegram, 1, old_ts)],
+            ..Default::default()
+        });
+        assert!(stale_notifs.is_empty());
+
+        // 3. Newly linked bridge actively syncing is silent.
+        data.mark_bridge_syncing(BridgeNetwork::WhatsApp);
+        let bridge_sync_notifs = data.apply_sync_batch(SyncBatch {
+            rooms: vec![sample_room("!r3", BridgeNetwork::WhatsApp, 2, now_ms)],
+            ..Default::default()
+        });
+        assert!(bridge_sync_notifs.is_empty());
+        assert!(data.is_network_syncing(BridgeNetwork::WhatsApp));
+
+        // 4. Single real-time message on a settled network notifies normally.
+        let live_notifs = data.apply_sync_batch(SyncBatch {
+            rooms: vec![sample_room("!r4", BridgeNetwork::Matrix, 1, now_ms)],
+            ..Default::default()
+        });
+        assert_eq!(live_notifs.len(), 1);
+        assert_eq!(live_notifs[0].0, "!r4");
+
+        // 5. Burst >3 real-time rooms in one batch collapses to 1 summary notification.
+        let burst_notifs = data.apply_sync_batch(SyncBatch {
+            rooms: vec![
+                sample_room("!b1", BridgeNetwork::Matrix, 1, now_ms),
+                sample_room("!b2", BridgeNetwork::Matrix, 1, now_ms),
+                sample_room("!b3", BridgeNetwork::Matrix, 1, now_ms),
+                sample_room("!b4", BridgeNetwork::Matrix, 1, now_ms),
+            ],
+            ..Default::default()
+        });
+        assert_eq!(burst_notifs.len(), 1);
+        assert_eq!(burst_notifs[0].0, "confluo-batch");
     }
 }

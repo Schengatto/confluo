@@ -291,14 +291,24 @@ impl BridgesView {
         name.set_hexpand(true);
         name.set_halign(gtk4::Align::Start);
 
-        let status_text = if is_connected {
+        let (is_syncing, chat_count) = {
+            let data = self.ctx.data.lock().unwrap();
+            (
+                network.category() != BridgeCategory::Ai && data.is_network_syncing(network),
+                data.network_chat_count(network),
+            )
+        };
+
+        let status_text = if is_syncing {
+            "Sincronizzazione…"
+        } else if is_connected {
             "Collegata"
         } else {
             "Disponibile"
         };
         let status = gtk4::Label::new(Some(status_text));
         status.add_css_class("confluo-status-pill");
-        status.add_css_class(if is_connected {
+        status.add_css_class(if is_connected || is_syncing {
             "connected"
         } else {
             "disconnected"
@@ -306,21 +316,36 @@ impl BridgesView {
 
         top.append(&badge);
         top.append(&name);
+        if is_syncing {
+            let spinner = gtk4::Spinner::new();
+            spinner.set_spinning(true);
+            top.append(&spinner);
+        }
         top.append(&status);
         card.append(&top);
 
         let summary_text = if network.category() == BridgeCategory::Ai {
             if is_connected {
-                "Assistente attivo e pronto alla chat"
+                "Assistente attivo e pronto alla chat".to_string()
             } else {
-                "Attiva l'assistente AI nella tua Inbox"
+                "Attiva l'assistente AI nella tua Inbox".to_string()
+            }
+        } else if is_syncing {
+            if chat_count == 0 {
+                "Sincronizzazione chat in corso…".to_string()
+            } else {
+                format!("Sincronizzazione in corso… ({chat_count} chat importate)")
             }
         } else if is_connected {
-            "Account collegato • chat sincronizzate"
+            if chat_count > 0 {
+                format!("Account collegato • {chat_count} chat sincronizzate")
+            } else {
+                "Account collegato • chat sincronizzate".to_string()
+            }
         } else {
-            "Tocca per collegare il tuo account"
+            "Tocca per collegare il tuo account".to_string()
         };
-        let sub = gtk4::Label::new(Some(summary_text));
+        let sub = gtk4::Label::new(Some(&summary_text));
         sub.add_css_class("confluo-caption");
         sub.set_halign(gtk4::Align::Start);
         sub.set_ellipsize(gtk4::pango::EllipsizeMode::End);
@@ -677,7 +702,11 @@ impl BridgesView {
                             tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
                             id
                         }
-                        Err(_) => {
+                        Err(err) => {
+                            tracing::warn!(
+                                "Source wizard create_direct_room failed for {:?}: {err}",
+                                network
+                            );
                             ctx_bg.emit(UiEvent::SourceWizardError {
                                 network,
                                 message: format!(
@@ -691,14 +720,25 @@ impl BridgesView {
                 }
             };
 
-            if ctx_bg.matrix.send_text(&creds, &room_id, &trimmed).await.is_err() {
-                ctx_bg.emit(UiEvent::SourceWizardError {
+            let is_logout = trimmed.to_lowercase().starts_with("logout");
+            if let Err(err) = ctx_bg.matrix.send_text(&creds, &room_id, &trimmed).await {
+                tracing::warn!(
+                    "Source wizard send_text failed for {:?} (room {}): {err}",
                     network,
-                    message: format!(
+                    room_id
+                );
+                let message = if is_logout {
+                    format!(
+                        "Errore durante lo scollegamento da {}. Riprova.",
+                        network.display_name()
+                    )
+                } else {
+                    format!(
                         "Errore durante il collegamento con {}. Riprova.",
                         network.display_name()
-                    ),
-                });
+                    )
+                };
+                ctx_bg.emit(UiEvent::SourceWizardError { network, message });
             }
         });
     }
@@ -739,6 +779,17 @@ impl BridgesView {
 
     pub fn on_sync_updated(&self) {
         self.rebuild_sections_only();
+
+        let is_success_step = self
+            .wizard
+            .borrow()
+            .as_ref()
+            .map(|w| matches!(w.step, WizardStep::Success { .. }))
+            .unwrap_or(false);
+        if is_success_step {
+            self.render_wizard();
+            return;
+        }
 
         let (network, room_id, started_ms, last_cmd, awaiting_mgmt, awaiting_cancel, ignored) = {
             let guard = self.wizard.borrow();
@@ -852,6 +903,11 @@ impl BridgesView {
             }
             WizardReplyAction::LoginSuccess { account_label } => {
                 {
+                    let mut data = self.ctx.data.lock().unwrap();
+                    data.disconnected_networks.remove(&network);
+                    data.mark_bridge_syncing(network);
+                }
+                {
                     let mut guard = self.wizard.borrow_mut();
                     if let Some(ref mut w) = *guard {
                         w.ignored_msg_ids.insert(msg.id.clone());
@@ -862,6 +918,12 @@ impl BridgesView {
                 self.rebuild_list();
             }
             WizardReplyAction::LogoutSuccess => {
+                {
+                    let mut data = self.ctx.data.lock().unwrap();
+                    data.disconnected_networks.insert(network);
+                    data.bridge_sync_started.remove(&network);
+                    data.bridge_last_room_at.remove(&network);
+                }
                 {
                     let mut guard = self.wizard.borrow_mut();
                     if let Some(ref mut w) = *guard {
@@ -938,10 +1000,21 @@ impl BridgesView {
     }
 
     fn render_wizard(&self) {
-        let (network, step, body_box, win) = {
+        let (network, step, is_logout_cmd, body_box, win) = {
             let guard = self.wizard.borrow();
             let Some(ref w) = *guard else { return };
-            (w.network, w.step.clone(), w.body_box.clone(), w.window.clone())
+            let is_logout_cmd = w
+                .last_command
+                .as_deref()
+                .map(|c| c.trim().to_lowercase().starts_with("logout"))
+                .unwrap_or(false);
+            (
+                w.network,
+                w.step.clone(),
+                is_logout_cmd,
+                w.body_box.clone(),
+                w.window.clone(),
+            )
         };
 
         while let Some(child) = body_box.first_child() {
@@ -996,6 +1069,7 @@ impl BridgesView {
                                 None
                             }
                         };
+                        view_sync.ctx.data.lock().unwrap().mark_bridge_syncing(network);
                         view_sync.render_wizard();
                         if let Some(rid) = room_id {
                             view_sync.send_raw_background(&rid, "sync");
@@ -1133,7 +1207,9 @@ impl BridgesView {
                 spinner.set_halign(gtk4::Align::Center);
                 body_box.append(&spinner);
 
-                let msg = if matches!(step, WizardStep::Connecting) {
+                let msg = if is_logout_cmd {
+                    format!("Scollegamento da {} in corso...", network.display_name())
+                } else if matches!(step, WizardStep::Connecting) {
                     format!("Preparazione collegamento con {}...", network.display_name())
                 } else {
                     format!("Connessione con {} in corso...", network.display_name())
@@ -1413,13 +1489,36 @@ impl BridgesView {
                     body_box.append(&acc_lbl);
                 }
 
-                let note = gtk4::Label::new(Some(
-                    "Le tue chat appariranno nella Inbox nei prossimi istanti.",
-                ));
+                let (is_syncing, chat_count) = {
+                    let data = self.ctx.data.lock().unwrap();
+                    (data.is_network_syncing(network), data.network_chat_count(network))
+                };
+                let sync_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                sync_row.set_halign(gtk4::Align::Center);
+                if is_syncing {
+                    let spinner = gtk4::Spinner::new();
+                    spinner.set_spinning(true);
+                    sync_row.append(&spinner);
+                }
+                let note_text = if is_syncing {
+                    if chat_count == 0 {
+                        "Sincronizzazione delle chat in corso in background…".to_string()
+                    } else {
+                        format!(
+                            "Sincronizzazione in corso… ({chat_count} chat già importate nella Inbox)"
+                        )
+                    }
+                } else if chat_count > 0 {
+                    format!("{chat_count} chat sincronizzate nella tua Inbox.")
+                } else {
+                    "Le tue chat appariranno nella Inbox nei prossimi istanti.".to_string()
+                };
+                let note = gtk4::Label::new(Some(&note_text));
                 note.set_wrap(true);
                 note.add_css_class("confluo-muted");
                 note.set_halign(gtk4::Align::Center);
-                body_box.append(&note);
+                sync_row.append(&note);
+                body_box.append(&sync_row);
 
                 let done_btn = gtk4::Button::with_label("Fatto");
                 done_btn.add_css_class("suggested-action");
@@ -1533,12 +1632,39 @@ impl BridgesView {
     fn snapshot_source_state(&self) -> (HashSet<BridgeNetwork>, HashMap<BridgeNetwork, String>) {
         let data = self.ctx.data.lock().unwrap();
         let mut connected = HashSet::new();
-        let mut bot_rooms = HashMap::new();
+        let mut explicitly_disconnected: HashSet<BridgeNetwork> =
+            data.disconnected_networks.clone();
+        // Track best bot room per network: prefer rooms with actual bot messages and latest timestamp.
+        let mut bot_rooms_ranked: HashMap<BridgeNetwork, (bool, i64, String)> = HashMap::new();
         for room in data.rooms.values() {
             if room.is_bridge_bot_room {
-                bot_rooms.insert(room.network, room.id.clone());
+                let candidate = (
+                    !room.last_message.trim().is_empty(),
+                    room.last_timestamp_ms,
+                    room.id.clone(),
+                );
+                let replace = match bot_rooms_ranked.get(&room.network) {
+                    None => true,
+                    Some(prev) => (candidate.0, candidate.1) > (prev.0, prev.1),
+                };
+                if replace {
+                    bot_rooms_ranked.insert(room.network, candidate);
+                }
                 let msg_lower = room.last_message.to_lowercase();
-                if room.network.category() == BridgeCategory::Ai
+                if msg_lower.contains("successfully logged out")
+                    || msg_lower.contains("you have been logged out")
+                    || msg_lower.contains("logout successful")
+                    || msg_lower.contains("logged out")
+                    || msg_lower.contains("deleted login")
+                    || msg_lower.contains("removed login")
+                    || msg_lower.contains("not logged in")
+                    || msg_lower.contains("no logins")
+                    || msg_lower.contains("no active logins")
+                    || msg_lower.contains("don't have any logins")
+                    || msg_lower.contains("have no logins")
+                {
+                    explicitly_disconnected.insert(room.network);
+                } else if room.network.category() == BridgeCategory::Ai
                     || msg_lower.contains("successfully logged in")
                     || msg_lower.contains("logged in as")
                 {
@@ -1548,6 +1674,13 @@ impl BridgesView {
                 connected.insert(room.network);
             }
         }
+        for net in &explicitly_disconnected {
+            connected.remove(net);
+        }
+        let bot_rooms = bot_rooms_ranked
+            .into_iter()
+            .map(|(net, (_, _, id))| (net, id))
+            .collect();
         (connected, bot_rooms)
     }
 

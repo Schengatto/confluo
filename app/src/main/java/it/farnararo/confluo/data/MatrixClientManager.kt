@@ -52,6 +52,9 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 import org.matrix.rustcomponents.sdk.AttachmentKind
 import org.matrix.rustcomponents.sdk.AudioInfo
@@ -89,6 +92,8 @@ import org.matrix.rustcomponents.sdk.RoomListServiceState
 import org.matrix.rustcomponents.sdk.RoomListServiceStateListener
 import org.matrix.rustcomponents.sdk.RoomPreset
 import org.matrix.rustcomponents.sdk.RoomVisibility
+import org.matrix.rustcomponents.sdk.Session
+import org.matrix.rustcomponents.sdk.SlidingSyncVersion
 import org.matrix.rustcomponents.sdk.SlidingSyncVersionBuilder
 import org.matrix.rustcomponents.sdk.SyncService
 import org.matrix.rustcomponents.sdk.SyncServiceState
@@ -470,6 +475,89 @@ class MatrixClientManager(
                 attachClient(builtClient)
             }.onFailure { err ->
                 Log.e("ConfluoMatrix", "Login failed", err)
+            }
+        }
+    }
+
+    suspend fun loginWithToken(
+        homeserverUrl: String,
+        loginToken: String,
+    ): Result<Unit> = clientMutex.withLock {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val rawServer = homeserverUrl.trim().removeSuffix("/")
+                require(rawServer.isNotEmpty()) { "Server Matrix mancante nel QR" }
+                val server = if (rawServer.startsWith("http://") || rawServer.startsWith("https://")) {
+                    rawServer
+                } else {
+                    "https://$rawServer"
+                }
+                val token = loginToken.trim()
+                require(token.isNotEmpty()) { "Token di accesso mancante" }
+
+                val conn = (URL("$server/_matrix/client/v3/login").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15_000
+                    readTimeout = 15_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                }
+                val payload = JSONObject()
+                    .put("type", "m.login.token")
+                    .put("token", token)
+                    .put("initial_device_display_name", "Confluo Android")
+                    .toString()
+                val responseBody = try {
+                    conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                    val status = conn.responseCode
+                    val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+                    val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    if (status !in 200..299) {
+                        val apiErr = runCatching { JSONObject(body).optString("error") }
+                            .getOrNull()
+                            ?.takeIf { it.isNotBlank() }
+                        if (status == 401 || status == 403) {
+                            error("Token QR scaduto o già usato. Inserisci la password o genera un nuovo QR.")
+                        }
+                        error(apiErr ?: "Accesso con QR non riuscito (HTTP $status)")
+                    }
+                    body
+                } finally {
+                    conn.disconnect()
+                }
+
+                val json = JSONObject(responseBody)
+                val accessToken = json.optString("access_token").takeIf { it.isNotBlank() }
+                    ?: error("Risposta login priva di access_token")
+                val userId = json.optString("user_id").takeIf { it.isNotBlank() }
+                    ?: error("Risposta login priva di user_id")
+                val deviceId = json.optString("device_id").takeIf { it.isNotBlank() }
+                    ?: "CONFLUO_ANDROID"
+                val refreshToken = json.optString("refresh_token").takeIf { it.isNotBlank() }
+
+                releaseSession()
+                clearLocalMatrixStores()
+                val builtClient = buildClient(server, discover = false)
+                try {
+                    val session = Session(
+                        accessToken = accessToken,
+                        refreshToken = refreshToken,
+                        userId = userId,
+                        deviceId = deviceId,
+                        homeserverUrl = server,
+                        oauthData = null,
+                        slidingSyncVersion = SlidingSyncVersion.STABLE,
+                    )
+                    builtClient.restoreSession(session)
+                    sessionStore.saveSession(builtClient.session())
+                } catch (err: Throwable) {
+                    runCatching { builtClient.destroy() }
+                    throw err
+                }
+                attachClient(builtClient)
+            }.onFailure { err ->
+                Log.e("ConfluoMatrix", "Token login failed", err)
             }
         }
     }

@@ -66,6 +66,7 @@ fun LoginScreen(
     isLoggingIn: Boolean,
     error: String?,
     onLogin: (homeserver: String, username: String, password: String) -> Unit,
+    onLoginWithToken: (homeserver: String, loginToken: String) -> Unit = { _, _ -> },
     initialPairingUri: String? = null,
 ) {
     var homeserver by remember { mutableStateOf("") }
@@ -96,9 +97,15 @@ fun LoginScreen(
                 PairingUri.parse(raw).onSuccess { payload ->
                     homeserver = payload.homeserver
                     username = payload.username
-                    pairingFeedback = "Server collegato dal QR! Inserisci la password per accedere."
                     pairingDialogError = null
                     showPairDialog = false
+                    val token = payload.loginToken
+                    if (!token.isNullOrBlank()) {
+                        pairingFeedback = "QR riconosciuto, accesso automatico in corso..."
+                        onLoginWithToken(payload.homeserver, token)
+                    } else {
+                        pairingFeedback = "Server collegato dal QR! Inserisci la password per accedere."
+                    }
                 }.onFailure { err ->
                     pairingDialogError = err.message ?: "QR non valido (atteso link confluo://pair)."
                 }
@@ -113,7 +120,13 @@ fun LoginScreen(
         PairingUri.parse(raw).onSuccess { payload ->
             homeserver = payload.homeserver
             username = payload.username
-            pairingFeedback = "Server precompilato dal link di pairing. Inserisci la password per accedere."
+            val token = payload.loginToken
+            if (!token.isNullOrBlank()) {
+                pairingFeedback = "Link di pairing ricevuto, accesso automatico in corso..."
+                onLoginWithToken(payload.homeserver, token)
+            } else {
+                pairingFeedback = "Server precompilato dal link di pairing. Inserisci la password per accedere."
+            }
         }.onFailure { err ->
             pairingFeedback = err.message
         }
@@ -314,9 +327,15 @@ fun LoginScreen(
                         PairingUri.parse(pairingInput).onSuccess { payload ->
                             homeserver = payload.homeserver
                             username = payload.username
-                            pairingFeedback = "Server collegato! Inserisci la password per accedere."
                             pairingDialogError = null
                             showPairDialog = false
+                            val token = payload.loginToken
+                            if (!token.isNullOrBlank()) {
+                                pairingFeedback = "Link applicato, accesso automatico in corso..."
+                                onLoginWithToken(payload.homeserver, token)
+                            } else {
+                                pairingFeedback = "Server collegato! Inserisci la password per accedere."
+                            }
                         }.onFailure { err ->
                             pairingDialogError = err.message ?: "Link di pairing non valido"
                         }

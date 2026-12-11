@@ -441,6 +441,15 @@ def patch_homeserver_yaml(
         else:
             text += "\nexperimental_features:\n  msc4186_enabled: true\n"
 
+    # 3b. Abilita login con token monouso da sessione esistente (QR pairing senza password, MSC3882).
+    if not re.search(r"^login_via_existing_session:\s*", text, re.MULTILINE):
+        text += (
+            "\nlogin_via_existing_session:\n"
+            "  enabled: true\n"
+            "  require_ui_auth: false\n"
+            "  token_timeout: 5m\n"
+        )
+
     # 4. Registra gli appservice senza duplicati.
     if appservice_files:
         existing_paths: list[str] = []

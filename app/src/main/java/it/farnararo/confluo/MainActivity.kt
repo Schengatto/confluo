@@ -377,6 +377,7 @@ private fun ConfluoRootContent(
             isLoggingIn = isLoggingIn,
             error = loginError,
             onLogin = { hs, user, pass -> vm.login(hs, user, pass) },
+            onLoginWithToken = { hs, token -> vm.loginWithToken(hs, token) },
             initialPairingUri = pairingUri,
         )
         LaunchedEffect(pairingUri) {
