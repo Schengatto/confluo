@@ -251,7 +251,7 @@ class TestConfluoSetup(unittest.TestCase):
                 domain="pc.tail1.ts.net",
                 admin_user="admin",
                 admin_password="pw",
-                profiles=["push", "ai"],
+                profiles=["ai"],
                 configure_tailscale=False,
             )
 
@@ -313,7 +313,7 @@ class TestConfluoSetup(unittest.TestCase):
             "https://u-abc.relay.confluo.app/",
             "lorenzo",
             login_token="tok_123",
-            push_url="https://u-abc.relay.confluo.app/_confluo/push/",
+            push_url="https://push.getconfluo.it/_matrix/push/v1/notify/",
             ttl_seconds=300,
             now_ts=1_700_000_000,
         )
@@ -322,7 +322,7 @@ class TestConfluoSetup(unittest.TestCase):
         self.assertEqual(parsed["homeserver"], "https://u-abc.relay.confluo.app")
         self.assertEqual(parsed["username"], "lorenzo")
         self.assertEqual(parsed["login_token"], "tok_123")
-        self.assertEqual(parsed["push_url"], "https://u-abc.relay.confluo.app/_confluo/push")
+        self.assertEqual(parsed["push_url"], "https://push.getconfluo.it/_matrix/push/v1/notify")
 
         with self.assertRaises(ValueError):
             setup.parse_pairing_uri(uri, now_ts=1_700_000_500)
@@ -342,7 +342,7 @@ class TestConfluoSetup(unittest.TestCase):
                 domain="u-abc123.relay.confluo.app",
                 admin_user="lorenzo",
                 admin_password="pw",
-                profiles=["push"],
+                profiles=[],
                 configure_tailscale=False,
                 access_mode="relay",
                 relay_url="https://relay.confluo.app",
@@ -360,7 +360,7 @@ class TestConfluoSetup(unittest.TestCase):
 
             env_data = setup.parse_env_file(backend / ".env")
             self.assertEqual(env_data["CONFLUO_RELAY_TOKEN"], "cfr_secret")
-            self.assertEqual(env_data["NTFY_BASE_URL"], "https://u-abc123.relay.confluo.app/_confluo/push")
+            self.assertNotIn("NTFY_BASE_URL", env_data)
             self.assertTrue(any('"event": "ready"' in line for line in emitted))
             self.assertTrue(any('"pairing_uri": "confluo://pair?' in line for line in emitted))
 
@@ -428,6 +428,147 @@ class TestConfluoSetup(unittest.TestCase):
             self.assertTrue(
                 any('"stt_url": "https://pc.tail1.ts.net/_confluo/stt"' in line for line in emitted)
             )
+
+    def test_enable_profiles_adds_bridge_incrementally_and_restarts_synapse(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = Path(tmp)
+            synapse_dir = backend / "data" / "synapse"
+            appservices_dir = synapse_dir / "appservices"
+            appservices_dir.mkdir(parents=True)
+            (synapse_dir / "homeserver.yaml").write_text(SAMPLE_HOMESERVER_YAML, encoding="utf-8")
+            (backend / ".env").write_text(
+                "MATRIX_DOMAIN=u-1.relay.getconfluo.it\n"
+                "POSTGRES_USER=synapse\n"
+                "POSTGRES_PASSWORD=secret\n"
+                "POSTGRES_DB=synapse\n"
+                "ALLOWED_USERS=@lorenzo:u-1.relay.getconfluo.it\n",
+                encoding="utf-8",
+            )
+            calls: list[list[str]] = []
+            emitted: list[str] = []
+
+            def fake_run(args, **_kwargs):
+                calls.append(list(args))
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(setup, "BACKEND_DIR", backend), \
+                    mock.patch.object(setup, "run_cmd", side_effect=fake_run), \
+                    mock.patch.object(setup, "wait_for_synapse", return_value=True), \
+                    mock.patch.object(
+                        setup,
+                        "setup_mautrix_bridge",
+                        return_value="/data/appservices/signal-registration.yaml",
+                    ), \
+                    mock.patch("builtins.print", side_effect=lambda s, **_k: emitted.append(str(s))):
+                rc = setup.enable_profiles(["signal"], json_events=True)
+
+            self.assertEqual(rc, 0)
+            hs_text = (synapse_dir / "homeserver.yaml").read_text(encoding="utf-8")
+            self.assertIn("/data/appservices/doublepuppet.yaml", hs_text)
+            self.assertIn("/data/appservices/signal-registration.yaml", hs_text)
+            self.assertIn(["docker", "compose", "restart", "synapse"], calls)
+            self.assertIn(["docker", "compose", "--profile", "signal", "up", "-d"], calls)
+            self.assertLess(
+                calls.index(["docker", "compose", "restart", "synapse"]),
+                calls.index(["docker", "compose", "--profile", "signal", "up", "-d"]),
+            )
+            self.assertTrue(any('"event": "ready"' in line and '"signal"' in line for line in emitted))
+
+    def test_enable_profiles_fails_when_bridge_registration_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = Path(tmp)
+            synapse_dir = backend / "data" / "synapse"
+            (synapse_dir / "appservices").mkdir(parents=True)
+            (synapse_dir / "homeserver.yaml").write_text(SAMPLE_HOMESERVER_YAML, encoding="utf-8")
+            (backend / ".env").write_text(
+                "MATRIX_DOMAIN=u-1.relay.getconfluo.it\n"
+                "POSTGRES_USER=synapse\n"
+                "POSTGRES_PASSWORD=secret\n"
+                "POSTGRES_DB=synapse\n"
+                "ALLOWED_USERS=@lorenzo:u-1.relay.getconfluo.it\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(setup, "BACKEND_DIR", backend), \
+                    mock.patch.object(setup, "setup_mautrix_bridge", return_value=None):
+                with self.assertRaises(SystemExit):
+                    setup.enable_profiles(["signal"], json_events=True)
+
+    def test_enable_profiles_rejects_unknown_profile(self) -> None:
+        with self.assertRaises(SystemExit):
+            setup.enable_profiles(["nonexistent"], json_events=True)
+
+    def test_main_non_interactive_defaults_to_core_only_profiles(self) -> None:
+        captured: list[setup.SetupConfig] = []
+        with mock.patch.object(setup, "check_prerequisites"), \
+                mock.patch.object(setup, "detect_tailscale_domain", return_value=None), \
+                mock.patch.object(setup, "execute_setup", side_effect=captured.append):
+            rc = setup.main(["--non-interactive", "--access-mode", "domain", "--domain", "matrix.example.it"])
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0].profiles, [])
+
+    def test_normalize_matrix_localpart(self) -> None:
+        self.assertEqual(setup.normalize_matrix_localpart("lorenzo"), "lorenzo")
+        self.assertEqual(setup.normalize_matrix_localpart("@Alice_1:example.org"), "alice_1")
+        with self.assertRaises(ValueError):
+            setup.normalize_matrix_localpart("bad user!")
+
+    def test_reset_matrix_password_updates_user_and_emits_ready(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = Path(tmp)
+            (backend / ".env").write_text(
+                "MATRIX_DOMAIN=u-1.relay.getconfluo.it\n"
+                "POSTGRES_USER=synapse\n"
+                "POSTGRES_DB=synapse\n",
+                encoding="utf-8",
+            )
+            calls: list[list[str]] = []
+            emitted: list[str] = []
+
+            def fake_run(cmd: list[str], **_kwargs: object) -> mock.MagicMock:
+                calls.append(cmd)
+                res = mock.MagicMock()
+                res.returncode = 0
+                res.stderr = ""
+                if "hash_password" in cmd:
+                    res.stdout = "$2b$12$fakehashvalue\n"
+                else:
+                    res.stdout = "UPDATE 1\n"
+                return res
+
+            with mock.patch.object(setup, "BACKEND_DIR", backend), \
+                    mock.patch.object(setup, "run_cmd", side_effect=fake_run), \
+                    mock.patch("builtins.print", side_effect=lambda *a, **k: emitted.append(" ".join(map(str, a)))):
+                rc = setup.reset_matrix_password("@Lorenzo:u-1.relay.getconfluo.it", "StrongPass123", json_events=True)
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(calls), 2)
+            self.assertIn("hash_password", calls[0])
+            self.assertIn("psql", calls[1])
+            self.assertIn("target_user=@lorenzo:u-1.relay.getconfluo.it", calls[1])
+            self.assertIn("pw_hash=$2b$12$fakehashvalue", calls[1])
+            self.assertTrue(any('"event": "ready"' in line and '"StrongPass123"' in line for line in emitted))
+
+    def test_reset_matrix_password_rejects_short_password_and_missing_user(self) -> None:
+        with self.assertRaises(ValueError):
+            setup.reset_matrix_password("lorenzo", "short")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = Path(tmp)
+            (backend / ".env").write_text("MATRIX_DOMAIN=u-1.relay.getconfluo.it\n", encoding="utf-8")
+
+            def fake_run(cmd: list[str], **_kwargs: object) -> mock.MagicMock:
+                res = mock.MagicMock()
+                res.returncode = 0
+                res.stderr = ""
+                res.stdout = "$2b$12$fakehash\n" if "hash_password" in cmd else "UPDATE 0\n"
+                return res
+
+            with mock.patch.object(setup, "BACKEND_DIR", backend), \
+                    mock.patch.object(setup, "run_cmd", side_effect=fake_run):
+                with self.assertRaises(SystemExit):
+                    setup.reset_matrix_password("ghost", "StrongPass123")
 
 
 if __name__ == "__main__":

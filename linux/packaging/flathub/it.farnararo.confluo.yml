@@ -1,0 +1,35 @@
+id: it.farnararo.confluo
+runtime: org.gnome.Platform
+runtime-version: '48'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: confluo
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --share=network
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/confluo/cargo
+
+modules:
+  - name: confluo
+    buildsystem: simple
+    build-commands:
+      - cargo --offline fetch --manifest-path linux/Cargo.toml --verbose
+      - cargo --offline build --release --manifest-path linux/Cargo.toml --bin confluo
+      - install -Dm755 linux/target/release/confluo /app/bin/confluo
+      - install -Dm644 linux/assets/it.farnararo.confluo.desktop /app/share/applications/it.farnararo.confluo.desktop
+      - install -Dm644 linux/assets/confluo_logo.png /app/share/icons/hicolor/512x512/apps/it.farnararo.confluo.png
+      - install -Dm644 linux/packaging/it.farnararo.confluo.metainfo.xml /app/share/metainfo/it.farnararo.confluo.metainfo.xml
+      - install -Dm644 LICENSE /app/share/licenses/confluo/LICENSE
+    sources:
+      - type: archive
+        url: https://github.com/getconfluo/confluo/archive/refs/tags/v1.0.5.tar.gz
+        sha256: REPLACE_WITH_RELEASE_TARBALL_SHA256
+      - cargo-sources.json

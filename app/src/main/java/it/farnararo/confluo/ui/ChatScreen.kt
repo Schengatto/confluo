@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.ScheduleSend
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
@@ -170,6 +171,10 @@ fun ChatScreen(
     onRedactMessage: (String?) -> Unit,
     onToggleReaction: (eventId: String?, emoji: String) -> Unit,
     onTypingChanged: (Boolean) -> Unit,
+    isIncognito: Boolean = false,
+    isGlobalIncognito: Boolean = false,
+    onToggleIncognito: () -> Unit = {},
+    onMarkAsRead: () -> Unit = {},
     onSelectOutgoingRoom: (String) -> Unit = {},
     onToggleNetworkFilter: (BridgeNetwork?) -> Unit = {},
     onUpdateMergedGroup: (groupId: String, customName: String, defaultRoomId: String?, roomIds: List<String>) -> Unit = { _, _, _, _ -> },
@@ -397,6 +402,15 @@ fun ChatScreen(
                                         modifier = Modifier.size(14.dp),
                                     )
                                 }
+                                if (isIncognito) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.VisibilityOff,
+                                        contentDescription = "Modalità Incognito attiva",
+                                        tint = ConfluoPrimary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
                             }
                             if (room != null) {
                                 Spacer(modifier = Modifier.height(2.dp))
@@ -442,19 +456,44 @@ fun ChatScreen(
                     }
                 },
                 actions = {
-                    if (room?.isMerged == true && room.mergedGroupId != null) {
-                        Box {
-                            IconButton(onClick = { showHeaderMenu = true }) {
-                                Icon(
-                                    imageVector = Icons.Default.MoreVert,
-                                    contentDescription = "Opzioni chat unita",
-                                    tint = ConfluoTextPrimary,
+                    Box {
+                        IconButton(onClick = { showHeaderMenu = true }) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Opzioni chat",
+                                tint = ConfluoTextPrimary,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showHeaderMenu,
+                            onDismissRequest = { showHeaderMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        when {
+                                            isGlobalIncognito -> "Incognito attivo (globale)"
+                                            isIncognito -> "Disattiva Incognito"
+                                            else -> "Attiva Incognito"
+                                        },
+                                    )
+                                },
+                                enabled = !isGlobalIncognito,
+                                onClick = {
+                                    showHeaderMenu = false
+                                    onToggleIncognito()
+                                },
+                            )
+                            if (isIncognito) {
+                                DropdownMenuItem(
+                                    text = { Text("Segna come letta") },
+                                    onClick = {
+                                        showHeaderMenu = false
+                                        onMarkAsRead()
+                                    },
                                 )
                             }
-                            DropdownMenu(
-                                expanded = showHeaderMenu,
-                                onDismissRequest = { showHeaderMenu = false },
-                            ) {
+                            if (room?.isMerged == true && room.mergedGroupId != null) {
                                 DropdownMenuItem(
                                     text = { Text("Gestisci chat unita") },
                                     onClick = {
@@ -754,14 +793,57 @@ fun ChatScreen(
             }
         },
     ) { padding ->
-        LazyColumn(
-            state = listState,
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
+            if (isIncognito) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ConfluoPrimary.copy(alpha = 0.12f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VisibilityOff,
+                        contentDescription = null,
+                        tint = ConfluoPrimary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Incognito attivo: nessuna conferma di lettura né stato di scrittura",
+                        color = ConfluoTextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (room != null && (room.unreadCount > 0 || room.isMarkedUnread)) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Segna letta",
+                            color = ConfluoPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clickable { onMarkAsRead() }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                HorizontalDivider(color = ConfluoDivider)
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
             item(key = "load_more") {
                 Box(
                     modifier = Modifier.fillMaxWidth(),
@@ -817,6 +899,7 @@ fun ChatScreen(
                         }
                     },
                 )
+            }
             }
         }
     }

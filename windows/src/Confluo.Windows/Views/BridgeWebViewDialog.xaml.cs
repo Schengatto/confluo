@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Confluo.Core.Models;
 using Confluo.Core.Security;
 using Microsoft.UI.Xaml;
@@ -14,6 +15,9 @@ public sealed partial class BridgeWebViewDialog : ContentDialog
 {
     private readonly BridgeNetwork _network;
     private readonly string _startUrl;
+    private bool _captured;
+
+    public string? CapturedPayload { get; private set; }
 
     public BridgeWebViewDialog(BridgeNetwork network, string startUrl)
     {
@@ -122,8 +126,71 @@ public sealed partial class BridgeWebViewDialog : ContentDialog
         LoadingRing.IsActive = true;
     }
 
-    private void Core_NavigationCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
+    private async void Core_NavigationCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
     {
         LoadingRing.IsActive = false;
+        if (_captured || !args.IsSuccess)
+        {
+            return;
+        }
+
+        try
+        {
+            var currentUri = sender.Source ?? string.Empty;
+            var cookies = await sender.CookieManager.GetCookiesAsync(currentUri);
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var c in cookies)
+            {
+                if (!string.IsNullOrEmpty(c.Name) && !string.IsNullOrEmpty(c.Value))
+                {
+                    map[c.Name] = c.Value;
+                }
+            }
+
+            var payload = BuildCapturedPayload(_network, currentUri, map);
+            if (!string.IsNullOrEmpty(payload))
+            {
+                _captured = true;
+                CapturedPayload = payload;
+                Hide();
+            }
+        }
+        catch
+        {
+            // Ignore transient WebView2 cookie inspection errors.
+        }
+    }
+
+    private static string? BuildCapturedPayload(
+        BridgeNetwork network,
+        string uri,
+        Dictionary<string, string> cookies)
+    {
+        var lower = uri.ToLowerInvariant();
+        switch (network)
+        {
+            case BridgeNetwork.LinkedIn:
+                if (lower.Contains("/login") || lower.Contains("/checkpoint")) return null;
+                if (!cookies.TryGetValue("li_at", out var liAt) || !cookies.TryGetValue("JSESSIONID", out var jsession)) return null;
+                return JsonSerializer.Serialize(new Dictionary<string, string> { ["li_at"] = liAt, ["JSESSIONID"] = jsession });
+
+            case BridgeNetwork.Messenger:
+                if (lower.Contains("/login") || lower.Contains("/checkpoint")) return null;
+                if (!cookies.ContainsKey("c_user") || !cookies.ContainsKey("xs")) return null;
+                return JsonSerializer.Serialize(cookies);
+
+            case BridgeNetwork.Vinted:
+                if (lower.Contains("/login") || lower.Contains("/member/signup")) return null;
+                if (!cookies.ContainsKey("access_token_web") && !cookies.ContainsKey("_vinted_fr_session")) return null;
+                return "login " + JsonSerializer.Serialize(cookies);
+
+            case BridgeNetwork.Airbnb:
+                if (lower.Contains("/login")) return null;
+                if (!cookies.ContainsKey("_aat")) return null;
+                return "login " + JsonSerializer.Serialize(cookies);
+
+            default:
+                return null;
+        }
     }
 }

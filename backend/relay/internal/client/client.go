@@ -22,7 +22,6 @@ type Config struct {
 	RelayURL        string // e.g. "https://relay.confluo.app"
 	Token           string
 	SynapseUpstream string // e.g. "http://synapse:8008"
-	NtfyUpstream    string // e.g. "http://ntfy:8090"
 	SttUpstream     string // e.g. "http://confluo-stt:8092"
 	PingInterval    time.Duration
 }
@@ -35,9 +34,6 @@ type Client struct {
 func New(cfg Config) *Client {
 	if cfg.SynapseUpstream == "" {
 		cfg.SynapseUpstream = "http://synapse:8008"
-	}
-	if cfg.NtfyUpstream == "" {
-		cfg.NtfyUpstream = "http://ntfy:80"
 	}
 	if cfg.SttUpstream == "" {
 		cfg.SttUpstream = "http://confluo-stt:8092"
@@ -189,16 +185,6 @@ func (c *Client) handleRequest(ctx context.Context, conn *protocol.Conn, frame p
 		}
 		frame.Path = cleaned
 		base = strings.TrimRight(c.cfg.SynapseUpstream, "/")
-	case policy.TargetNtfy:
-		if !strings.HasPrefix(frame.Path, "/") || strings.Contains(frame.Path, "..") || strings.Contains(frame.Path, "\\") {
-			_ = conn.WriteFrame(protocol.Frame{
-				Type:  protocol.FrameResponse,
-				ID:    frame.ID,
-				Error: "invalid ntfy path",
-			})
-			return
-		}
-		base = strings.TrimRight(c.cfg.NtfyUpstream, "/")
 	case policy.TargetStt:
 		if !strings.HasPrefix(frame.Path, "/") || strings.Contains(frame.Path, "..") || strings.Contains(frame.Path, "\\") {
 			_ = conn.WriteFrame(protocol.Frame{

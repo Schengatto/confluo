@@ -4,25 +4,49 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <ScrollViewer Background="{ThemeResource ConfluoBackgroundBrush}" Padding="28,24">
-        <StackPanel Spacing="24" MaxWidth="1120" HorizontalAlignment="Left">
+        <StackPanel Spacing="20" MaxWidth="1120" HorizontalAlignment="Left">
             <!-- Header -->
             <StackPanel Spacing="6">
+                <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                    <TextBlock
+                        Text="Sorgenti"
+                        FontSize="26"
+                        FontWeight="Bold"
+                        Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
+                    <Border
+                        CornerRadius="12"
+                        Padding="10,4"
+                        VerticalAlignment="Center"
+                        Background="{ThemeResource ConfluoSurfaceElevatedBrush}"
+                        BorderBrush="{ThemeResource ConfluoSuccessBrush}"
+                        BorderThickness="1">
+                        <TextBlock
+                            x:Name="ConnectedCounterText"
+                            Text="0 collegate"
+                            FontSize="12"
+                            FontWeight="SemiBold"
+                            Foreground="{ThemeResource ConfluoSuccessBrush}" />
+                    </Border>
+                </StackPanel>
                 <TextBlock
-                    Text="Bridge e Canali"
-                    FontSize="26"
-                    FontWeight="Bold"
-                    Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
-                <TextBlock
-                    Text="Collega le tue reti di messaggistica, social, marketplace e assistenti AI tramite i bridge Mautrix del tuo homeserver."
+                    Text="Collega le tue app di messaggistica, social, marketplace e assistenti AI."
                     FontSize="13"
                     Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
                     TextWrapping="Wrap" />
             </StackPanel>
 
+            <!-- Search box -->
+            <TextBox
+                x:Name="SearchBox"
+                PlaceholderText="Cerca un'app o un assistente AI..."
+                MaxWidth="420"
+                HorizontalAlignment="Left"
+                TextChanged="SearchBox_TextChanged" />
+
             <!-- Category filter bar -->
             <StackPanel x:Name="CategoryFilterBar" Orientation="Horizontal" Spacing="8" />
 
-            <!-- Categorized bridge sections populated dynamically -->
+            <!-- Categorized source sections populated dynamically -->
             <StackPanel x:Name="CategoriesHost" Spacing="24" />
         </StackPanel>
     </ScrollViewer>

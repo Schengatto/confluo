@@ -60,6 +60,8 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     private ThemeMode _themeMode = ThemeMode.System;
     private bool _autoTranscribeAudio;
     private string _sttBaseUrl = string.Empty;
+    private bool _incognitoGlobal;
+    private readonly HashSet<string> _incognitoRoomIds = new(StringComparer.Ordinal);
     private string _recoveryKeyInput = string.Empty;
     private bool _isLoadingOlderMessages;
 
@@ -79,6 +81,25 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     /// </summary>
     public event Action<ChatRoomSummary, ChatMessage>? NewIncomingMessage;
     public event Action<string>? RoomRead;
+    public event Action<SourceWizardState?>? SourceWizardChanged;
+
+    private SourceWizardState? _activeSourceWizard;
+    private string? _wizardPendingAfterMgmt;
+    private string? _wizardPendingAfterCancel;
+    private bool _wizardRetriedMgmt;
+    private bool _wizardRetriedCancel;
+    private readonly HashSet<string> _wizardIgnoredMsgIds = new(StringComparer.Ordinal);
+
+    public SourceWizardState? ActiveSourceWizard
+    {
+        get => _activeSourceWizard;
+        private set
+        {
+            _activeSourceWizard = value;
+            OnPropertyChanged();
+            SourceWizardChanged?.Invoke(value);
+        }
+    }
 
     public ObservableCollection<ChatRoomSummary> FilteredRooms { get; } = new();
 
@@ -259,6 +280,61 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     {
         get => _notificationsEnabled;
         set => SetProperty(ref _notificationsEnabled, value);
+    }
+
+    public bool IncognitoGlobal
+    {
+        get => _incognitoGlobal;
+        set
+        {
+            if (SetProperty(ref _incognitoGlobal, value))
+            {
+                OnPropertyChanged(nameof(IsActiveRoomIncognito));
+            }
+        }
+    }
+
+    public IReadOnlyCollection<string> IncognitoRoomIds => _incognitoRoomIds;
+
+    public bool IsActiveRoomIncognito => ActiveRoom is not null && IsRoomIncognito(ActiveRoom.Id);
+
+    public bool IsRoomIncognito(string roomId) =>
+        _incognitoGlobal || _incognitoRoomIds.Contains(roomId);
+
+    public void SetIncognitoRoomIds(IEnumerable<string>? roomIds)
+    {
+        _incognitoRoomIds.Clear();
+        if (roomIds is not null)
+        {
+            foreach (var id in roomIds)
+            {
+                if (!string.IsNullOrWhiteSpace(id))
+                {
+                    _incognitoRoomIds.Add(id);
+                }
+            }
+        }
+
+        OnPropertyChanged(nameof(IncognitoRoomIds));
+        OnPropertyChanged(nameof(IsActiveRoomIncognito));
+    }
+
+    public bool ToggleRoomIncognito(string roomId)
+    {
+        bool enabled;
+        if (_incognitoRoomIds.Remove(roomId))
+        {
+            enabled = false;
+        }
+        else
+        {
+            _incognitoRoomIds.Add(roomId);
+            enabled = true;
+        }
+
+        OnPropertyChanged(nameof(IncognitoRoomIds));
+        OnPropertyChanged(nameof(IsActiveRoomIncognito));
+        return enabled;
     }
 
     public bool StartWithWindows
@@ -654,6 +730,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
             RebuildBridges();
             OnPropertyChanged(nameof(TotalUnreadCount));
             OnPropertyChanged(nameof(ActiveNetworks));
+            ProcessSourceWizardSync();
 
             if (ActiveRoom is not null && _roomsById.TryGetValue(ActiveRoom.Id, out var updatedActive))
             {
@@ -707,7 +784,9 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
             var dmGhostsByNetwork = new Dictionary<BridgeNetwork, List<HashSet<string>>>();
             foreach (var (roomId, room) in _roomsById)
             {
-                if (room.JoinedMembersCount is < 2 or > 4)
+                var maxJoined = room.IsDirect ? 5 : 4;
+                var maxNonBot = room.IsDirect ? 3 : 2;
+                if (room.JoinedMembersCount < 2 || room.JoinedMembersCount > maxJoined)
                 {
                     continue;
                 }
@@ -735,7 +814,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
                     }
                 }
 
-                if (nonBot.Count is < 1 or > 2)
+                if (nonBot.Count < 1 || nonBot.Count > maxNonBot)
                 {
                     continue;
                 }
@@ -806,27 +885,32 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _localMarkedUnread.Remove(room.Id);
-        if (_roomsById.TryGetValue(room.Id, out var current))
+        var isIncognito = IsRoomIncognito(room.Id);
+        if (!isIncognito)
         {
-            _optimisticReadTracker.MarkRead(room.Id, current.LastTimestampMs, current.UnreadCount);
-            _roomsById[room.Id] = current with { UnreadCount = 0, IsMarkedUnread = false };
-            RunOnUi(() =>
+            _localMarkedUnread.Remove(room.Id);
+            if (_roomsById.TryGetValue(room.Id, out var current))
             {
-                ActiveRoom = _roomsById[room.Id];
-                RebuildFilteredRooms();
-                OnPropertyChanged(nameof(TotalUnreadCount));
-            });
-        }
-        else
-        {
-            _optimisticReadTracker.MarkRead(room.Id, room.LastTimestampMs, room.UnreadCount);
-        }
+                _optimisticReadTracker.MarkRead(room.Id, current.LastTimestampMs, current.UnreadCount);
+                _roomsById[room.Id] = current with { UnreadCount = 0, IsMarkedUnread = false };
+                RunOnUi(() =>
+                {
+                    ActiveRoom = _roomsById[room.Id];
+                    RebuildFilteredRooms();
+                    OnPropertyChanged(nameof(TotalUnreadCount));
+                });
+            }
+            else
+            {
+                _optimisticReadTracker.MarkRead(room.Id, room.LastTimestampMs, room.UnreadCount);
+            }
 
-        RoomRead?.Invoke(room.Id);
+            RoomRead?.Invoke(room.Id);
+        }
 
         RunOnUi(() =>
         {
+            OnPropertyChanged(nameof(IsActiveRoomIncognito));
             SyncActiveMessagesCollection(room.Id);
             UpdateTypingText(room.Id);
         });
@@ -836,18 +920,21 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
             await LoadOlderMessagesAsync(cancellationToken);
         }
 
-        var latestEventId = _messagesByRoom.TryGetValue(room.Id, out var msgs)
-            ? msgs.LastOrDefault(m => !string.IsNullOrEmpty(m.EventId))?.EventId
-            : null;
-        if (!string.IsNullOrEmpty(latestEventId))
+        if (!isIncognito)
         {
-            try
+            var latestEventId = _messagesByRoom.TryGetValue(room.Id, out var msgs)
+                ? msgs.LastOrDefault(m => !string.IsNullOrEmpty(m.EventId))?.EventId
+                : null;
+            if (!string.IsNullOrEmpty(latestEventId))
             {
-                await _matrixClient.MarkRoomReadAsync(room.Id, latestEventId, cancellationToken);
-            }
-            catch
-            {
-                // Ignore read-receipt transient errors.
+                try
+                {
+                    await _matrixClient.MarkRoomReadAsync(room.Id, latestEventId, cancellationToken);
+                }
+                catch
+                {
+                    // Ignore read-receipt transient errors.
+                }
             }
         }
     }
@@ -1314,6 +1401,367 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void SetActiveSourceWizard(SourceWizardState? value)
+    {
+        _activeSourceWizard = value;
+        RunOnUi(() =>
+        {
+            OnPropertyChanged(nameof(ActiveSourceWizard));
+            SourceWizardChanged?.Invoke(value);
+        });
+    }
+
+    public async Task StartSourceWizardAsync(BridgeStatus bridge, CancellationToken cancellationToken = default)
+    {
+        _wizardPendingAfterMgmt = null;
+        _wizardPendingAfterCancel = null;
+        _wizardRetriedMgmt = false;
+        _wizardRetriedCancel = false;
+        _wizardIgnoredMsgIds.Clear();
+
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (bridge.IsConnected)
+        {
+            SetActiveSourceWizard(new SourceWizardState(
+                Network: bridge.Network,
+                RoomId: bridge.RoomId,
+                Step: SourceWizardStepKind.ManageConnected,
+                StartedMs: nowMs));
+            return;
+        }
+
+        var immediateCmd = SourceWizardParser.GetDesktopImmediateStartCommand(bridge.Network);
+        SetActiveSourceWizard(new SourceWizardState(
+            Network: bridge.Network,
+            RoomId: bridge.RoomId,
+            Step: immediateCmd is not null ? SourceWizardStepKind.Connecting : SourceWizardStepKind.ChoosingMethod,
+            StartedMs: nowMs));
+
+        if (immediateCmd is not null)
+        {
+            await SendSourceWizardCommandAsync(immediateCmd, cancellationToken);
+        }
+    }
+
+    public async Task SendSourceBackgroundSyncAsync(CancellationToken cancellationToken = default)
+    {
+        var roomId = _activeSourceWizard?.RoomId;
+        if (string.IsNullOrEmpty(roomId))
+        {
+            return;
+        }
+
+        try
+        {
+            await _matrixClient.SendTextMessageAsync(roomId, "sync", cancellationToken: cancellationToken);
+        }
+        catch
+        {
+            // Background sync errors should not disrupt the management modal.
+        }
+    }
+
+    public async Task SwitchSourceWizardToLinkAsync(CancellationToken cancellationToken = default)
+    {
+        var current = ActiveSourceWizard;
+        if (current is null)
+        {
+            return;
+        }
+
+        var immediateCmd = SourceWizardParser.GetDesktopImmediateStartCommand(current.Network);
+        if (immediateCmd is not null)
+        {
+            await SendSourceWizardCommandAsync(immediateCmd, cancellationToken);
+        }
+        else
+        {
+            RunOnUi(() => ActiveSourceWizard = current with
+            {
+                Step = SourceWizardStepKind.ChoosingMethod,
+                ErrorMessage = null,
+            });
+        }
+    }
+
+    public async Task RetrySourceWizardAsync(CancellationToken cancellationToken = default)
+    {
+        var current = ActiveSourceWizard;
+        if (current is null)
+        {
+            return;
+        }
+
+        var cmd = current.LastCommand ?? SourceWizardParser.GetDesktopImmediateStartCommand(current.Network);
+        if (cmd is not null)
+        {
+            await SendSourceWizardCommandAsync(cmd, cancellationToken);
+        }
+        else
+        {
+            RunOnUi(() => ActiveSourceWizard = current with
+            {
+                Step = SourceWizardStepKind.ChoosingMethod,
+                ErrorMessage = null,
+            });
+        }
+    }
+
+    public void CloseSourceWizard()
+    {
+        _wizardPendingAfterMgmt = null;
+        _wizardPendingAfterCancel = null;
+        _wizardRetriedMgmt = false;
+        _wizardRetriedCancel = false;
+        _wizardIgnoredMsgIds.Clear();
+        RunOnUi(() => ActiveSourceWizard = null);
+    }
+
+    public async Task SendSourceWizardCommandAsync(string rawCommand, CancellationToken cancellationToken = default)
+    {
+        var trimmed = rawCommand.Trim();
+        var current = ActiveSourceWizard;
+        if (string.IsNullOrEmpty(trimmed) || current is null)
+        {
+            return;
+        }
+
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (trimmed.StartsWith("login", StringComparison.OrdinalIgnoreCase))
+        {
+            _wizardRetriedCancel = false;
+            _wizardRetriedMgmt = false;
+        }
+
+        var updated = current with
+        {
+            StartedMs = nowMs,
+            LastCommand = trimmed,
+            Step = string.IsNullOrEmpty(current.RoomId) ? SourceWizardStepKind.Connecting : SourceWizardStepKind.WaitingReply,
+            QrImageBytes = null,
+            ErrorMessage = null,
+        };
+        RunOnUi(() => ActiveSourceWizard = updated);
+
+        var roomId = updated.RoomId;
+        if (string.IsNullOrEmpty(roomId))
+        {
+            var domain = _matrixClient.CurrentSession?.HomeserverDomain ?? string.Empty;
+            var info = updated.Network.GetInfo();
+            var botPrefix = info.BotLocalpartPrefixes.FirstOrDefault() ?? $"{updated.Network.ToString().ToLowerInvariant()}bot";
+            var botUserId = string.IsNullOrEmpty(domain) ? null : $"@{botPrefix}:{domain}";
+            if (string.IsNullOrEmpty(botUserId))
+            {
+                RunOnUi(() => ActiveSourceWizard = updated with
+                {
+                    Step = SourceWizardStepKind.Error,
+                    ErrorMessage = $"Impossibile avviare il collegamento con {info.DisplayName}.",
+                });
+                return;
+            }
+
+            try
+            {
+                var createdId = await _matrixClient.CreateDirectRoomAsync(botUserId, cancellationToken);
+                roomId = createdId;
+                updated = updated with { RoomId = createdId, Step = SourceWizardStepKind.WaitingReply };
+                RunOnUi(() => ActiveSourceWizard = updated);
+                await Task.Delay(1200, cancellationToken);
+            }
+            catch
+            {
+                RunOnUi(() => ActiveSourceWizard = updated with
+                {
+                    Step = SourceWizardStepKind.Error,
+                    ErrorMessage = $"Impossibile avviare il collegamento con {info.DisplayName}. Controlla la connessione e riprova.",
+                });
+                return;
+            }
+        }
+
+        try
+        {
+            await _matrixClient.SendTextMessageAsync(roomId, trimmed, cancellationToken: cancellationToken);
+        }
+        catch
+        {
+            var displayName = updated.Network.GetInfo().DisplayName;
+            RunOnUi(() => ActiveSourceWizard = updated with
+            {
+                Step = SourceWizardStepKind.Error,
+                ErrorMessage = $"Errore durante il collegamento con {displayName}. Riprova.",
+            });
+        }
+    }
+
+    private void ProcessSourceWizardSync()
+    {
+        var current = ActiveSourceWizard;
+        if (current is null || string.IsNullOrEmpty(current.RoomId))
+        {
+            return;
+        }
+
+        if (!_messagesByRoom.TryGetValue(current.RoomId, out var msgs) || msgs.Count == 0)
+        {
+            return;
+        }
+
+        ChatMessage? latest = null;
+        for (var i = msgs.Count - 1; i >= 0; i--)
+        {
+            var m = msgs[i];
+            if (!m.IsOwn && !_wizardIgnoredMsgIds.Contains(m.Id) && m.TimestampMs >= current.StartedMs - 10_000)
+            {
+                latest = m;
+                break;
+            }
+        }
+
+        if (latest is null)
+        {
+            return;
+        }
+
+        var action = SourceWizardParser.ClassifyBotMessage(
+            current.Network,
+            latest,
+            current.LastCommand,
+            awaitingManagementRoom: _wizardPendingAfterMgmt is not null,
+            awaitingCancel: _wizardPendingAfterCancel is not null);
+
+        switch (action.Kind)
+        {
+            case SourceWizardReplyKind.Ignore:
+                break;
+
+            case SourceWizardReplyKind.ManagementRoomReady:
+                _wizardIgnoredMsgIds.Add(latest.Id);
+                if (_wizardPendingAfterMgmt is { } retryMgmt)
+                {
+                    _wizardPendingAfterMgmt = null;
+                    _ = SendSourceWizardCommandAsync(retryMgmt);
+                }
+                break;
+
+            case SourceWizardReplyKind.NeedsManagementRoom:
+                _wizardIgnoredMsgIds.Add(latest.Id);
+                if (!_wizardRetriedMgmt &&
+                    SourceWizardParser.GetBridgeCommandPrefix(current.Network) is { } prefix &&
+                    current.LastCommand is { } pendingMgmt)
+                {
+                    _wizardRetriedMgmt = true;
+                    _wizardPendingAfterMgmt = pendingMgmt;
+                    _ = _matrixClient.SendTextMessageAsync(current.RoomId, $"{prefix} set-management-room");
+                }
+                break;
+
+            case SourceWizardReplyKind.CancelConfirmed:
+                _wizardIgnoredMsgIds.Add(latest.Id);
+                if (_wizardPendingAfterCancel is { } retryCancel)
+                {
+                    _wizardPendingAfterCancel = null;
+                    _ = SendSourceWizardCommandAsync(retryCancel);
+                }
+                break;
+
+            case SourceWizardReplyKind.OngoingLogin:
+                _wizardIgnoredMsgIds.Add(latest.Id);
+                if (!_wizardRetriedCancel && current.LastCommand is { } pendingCancel)
+                {
+                    _wizardRetriedCancel = true;
+                    _wizardPendingAfterCancel = pendingCancel;
+                    ActiveSourceWizard = current with { Step = SourceWizardStepKind.WaitingReply };
+                    _ = _matrixClient.SendTextMessageAsync(current.RoomId, action.CancelCommand ?? "cancel");
+                }
+                break;
+
+            case SourceWizardReplyKind.LoginSuccess:
+                _wizardIgnoredMsgIds.Add(latest.Id);
+                ActiveSourceWizard = current with
+                {
+                    Step = SourceWizardStepKind.Success,
+                    AccountLabel = action.AccountLabel,
+                };
+                RebuildBridges();
+                break;
+
+            case SourceWizardReplyKind.LogoutSuccess:
+                _wizardIgnoredMsgIds.Add(latest.Id);
+                ActiveSourceWizard = current with { Step = SourceWizardStepKind.DisconnectSuccess };
+                RebuildBridges();
+                break;
+
+            case SourceWizardReplyKind.SelectLogoutLogin:
+                _wizardIgnoredMsgIds.Add(latest.Id);
+                if (action.LogoutLogins is { Count: 1 } single)
+                {
+                    _ = SendSourceWizardCommandAsync($"logout {single[0].Id}");
+                }
+                else
+                {
+                    ActiveSourceWizard = current with
+                    {
+                        Step = SourceWizardStepKind.SelectLogoutLogin,
+                        LogoutLogins = action.LogoutLogins,
+                    };
+                }
+                break;
+
+            case SourceWizardReplyKind.ShowQr when !string.IsNullOrEmpty(action.MxcUrl):
+                _wizardIgnoredMsgIds.Add(latest.Id);
+                var expectedNet = current.Network;
+                var mxcUrl = action.MxcUrl;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var bytes = await _matrixClient.DownloadMediaAsync(mxcUrl);
+                        if (bytes is null || bytes.Length == 0)
+                        {
+                            throw new InvalidOperationException("Empty QR image payload");
+                        }
+
+                        RunOnUi(() =>
+                        {
+                            if (ActiveSourceWizard is { } cur && cur.Network == expectedNet)
+                            {
+                                ActiveSourceWizard = cur with
+                                {
+                                    Step = SourceWizardStepKind.ShowingQr,
+                                    QrImageBytes = bytes,
+                                };
+                            }
+                        });
+                    }
+                    catch
+                    {
+                        RunOnUi(() =>
+                        {
+                            if (ActiveSourceWizard is { } cur && cur.Network == expectedNet)
+                            {
+                                ActiveSourceWizard = cur with
+                                {
+                                    Step = SourceWizardStepKind.Error,
+                                    ErrorMessage = "Impossibile caricare il codice QR. Riprova.",
+                                };
+                            }
+                        });
+                    }
+                });
+                break;
+
+            case SourceWizardReplyKind.Prompt when action.Prompt is not null:
+                _wizardIgnoredMsgIds.Add(latest.Id);
+                ActiveSourceWizard = current with
+                {
+                    Step = SourceWizardStepKind.Prompt,
+                    Prompt = action.Prompt,
+                };
+                break;
+        }
+    }
+
     public async Task SendBridgeCommandAsync(
         BridgeStatus bridge,
         string command,
@@ -1367,7 +1815,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
 
     public void NotifyTyping(bool isTyping)
     {
-        if (ActiveRoom is null)
+        if (ActiveRoom is null || IsRoomIncognito(ActiveRoom.Id))
         {
             return;
         }
@@ -1430,21 +1878,25 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
 
             var botRoom = _roomsById.Values.FirstOrDefault(r => r.IsBridgeBotRoom && r.Network == info.Network);
             var hasNetworkChats = _roomsById.Values.Any(r => r.IsConversation && r.Network == info.Network);
-            var isConnected = hasNetworkChats ||
-                              (botRoom?.LastMessage.Contains("logged in", StringComparison.OrdinalIgnoreCase) ?? false);
+            var hasConfirmedLogin = botRoom?.LastMessage.Contains("logged in", StringComparison.OrdinalIgnoreCase) ?? false;
+            var isConnected = info.Category == BridgeCategory.Ai
+                ? (botRoom is not null || hasNetworkChats)
+                : (hasNetworkChats || hasConfirmedLogin);
 
-            var summary = hasNetworkChats
-                ? $"{_roomsById.Values.Count(r => r.IsConversation && r.Network == info.Network)} chat attive"
-                : botRoom is not null
-                    ? "Stanza bot pronta — invia `login` per collegare"
-                    : "Clicca per avviare la configurazione del bridge";
+            var summary = info.Category == BridgeCategory.Ai
+                ? (isConnected ? "Assistente attivo e pronto alla chat" : "Attiva l'assistente AI nella tua Inbox")
+                : hasNetworkChats
+                    ? $"{_roomsById.Values.Count(r => r.IsConversation && r.Network == info.Network)} chat attive"
+                    : hasConfirmedLogin
+                        ? "Collegato • sincronizzazione chat..."
+                        : "Clicca per collegare il tuo account";
 
             Bridges.Add(new BridgeStatus(
                 Network: info.Network,
                 BotUserId: botUserId,
                 RoomId: botRoom?.Id,
                 IsConnected: isConnected,
-                IsWorkInProgress: !isConnected && botRoom is not null,
+                IsWorkInProgress: false,
                 IsSyncing: false,
                 Summary: summary));
         }

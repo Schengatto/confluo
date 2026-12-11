@@ -118,11 +118,21 @@ func (ts *tunnelSession) roundTrip(req protocol.Frame, timeout time.Duration) (p
 	}
 }
 
+type slugStats struct {
+	ConnectedSince time.Time
+	LastSeenAt     time.Time
+	RequestsTotal  int64
+	BytesIn        int64
+	BytesOut       int64
+}
+
 type Server struct {
 	cfg       Config
 	store     *store.Store
+	startedAt time.Time
 	mu        sync.RWMutex
 	sessions  map[string]*tunnelSession
+	stats     map[string]*slugStats
 	trialMu   sync.Mutex
 	trialHits map[string][]time.Time
 }
@@ -140,7 +150,9 @@ func New(cfg Config, st *store.Store) *Server {
 	return &Server{
 		cfg:       cfg,
 		store:     st,
+		startedAt: st.Now(),
 		sessions:  make(map[string]*tunnelSession),
+		stats:     make(map[string]*slugStats),
 		trialHits: make(map[string][]time.Time),
 	}
 }
@@ -253,7 +265,6 @@ func (s *Server) handleCreateTrial(w http.ResponseWriter, r *http.Request) {
 		"slug":             acc.Slug,
 		"domain":           domain,
 		"homeserver_url":   "https://" + domain,
-		"push_url":         "https://" + domain + policy.PushPrefix,
 		"token":            token,
 		"status":           "trial",
 		"trial_expires_at": acc.TrialExpiresAt.Format(time.RFC3339),
@@ -366,18 +377,26 @@ func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
 
 	session := newTunnelSession(acc.Slug, protocol.NewConn(rawConn, rw.Reader))
 
+	now := s.store.Now()
 	s.mu.Lock()
 	if prev, exists := s.sessions[acc.Slug]; exists {
 		_ = prev.conn.Close()
 	}
 	s.sessions[acc.Slug] = session
+	st := s.statsLocked(acc.Slug)
+	st.ConnectedSince = now
+	st.LastSeenAt = now
 	s.mu.Unlock()
 
 	log.Printf("relay: tunnel connected slug=%s", acc.Slug)
 	go session.readLoop(func() {
+		discAt := s.store.Now()
 		s.mu.Lock()
 		if s.sessions[acc.Slug] == session {
 			delete(s.sessions, acc.Slug)
+			st := s.statsLocked(acc.Slug)
+			st.ConnectedSince = time.Time{}
+			st.LastSeenAt = discAt
 		}
 		s.mu.Unlock()
 		log.Printf("relay: tunnel disconnected slug=%s", acc.Slug)
@@ -408,7 +427,7 @@ func (s *Server) handleSubdomainProxy(w http.ResponseWriter, r *http.Request, sl
 	target, routedPath := policy.RoutePath(r.URL.Path)
 	if target == policy.TargetDeny {
 		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "path not permitted through Confluo Relay (Matrix client API and push only)",
+			"error": "path not permitted through Confluo Relay (Matrix client API and STT only)",
 		})
 		return
 	}
@@ -472,8 +491,29 @@ func (s *Server) handleSubdomainProxy(w http.ResponseWriter, r *http.Request, sl
 	if resp.Status == 0 {
 		resp.Status = http.StatusOK
 	}
+	s.recordProxyTraffic(slug, int64(len(body)), int64(len(resp.Body)))
 	w.WriteHeader(resp.Status)
 	_, _ = w.Write(resp.Body)
+}
+
+func (s *Server) statsLocked(slug string) *slugStats {
+	st, ok := s.stats[slug]
+	if !ok {
+		st = &slugStats{}
+		s.stats[slug] = st
+	}
+	return st
+}
+
+func (s *Server) recordProxyTraffic(slug string, bytesIn, bytesOut int64) {
+	now := s.store.Now()
+	s.mu.Lock()
+	st := s.statsLocked(slug)
+	st.RequestsTotal++
+	st.BytesIn += bytesIn
+	st.BytesOut += bytesOut
+	st.LastSeenAt = now
+	s.mu.Unlock()
 }
 
 func randomID() string {

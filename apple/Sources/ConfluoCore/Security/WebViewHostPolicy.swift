@@ -161,6 +161,10 @@ public enum WebViewHostPolicy {
         }
         let host = url.host
         switch network {
+        case .linkedin:
+            return ["linkedin.com", "licdn.com"].contains { hostMatchesDomain(host, domain: $0) }
+        case .messenger:
+            return ["facebook.com", "messenger.com", "fbcdn.net", "meta.com"].contains { hostMatchesDomain(host, domain: $0) }
         case .subito:
             return isAllowedSubitoNavigationHost(host)
         case .vinted:

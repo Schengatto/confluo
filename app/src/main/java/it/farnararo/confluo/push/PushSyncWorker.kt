@@ -49,9 +49,9 @@ class PushSyncWorker(
             InboxWidgetUpdater.update(app, manager.rooms.value)
         } finally {
             if (startedSyncHere) {
-                // Senza app in primo piano né servizio sempre connesso, non lasciare la sync accesa.
+                // Senza app in primo piano, non lasciare la sync accesa.
                 withContext(NonCancellable) {
-                    manager.pauseSyncIf { !app.isInForeground && !ConfluoSyncService.isRunning }
+                    manager.pauseSyncIf { !app.isInForeground }
                 }
             }
         }

@@ -3,7 +3,7 @@
 Confluo White-Glove Backend Setup (Linux, macOS, Windows).
 
 Configura in modo guidato e idempotente lo stack Docker di Confluo
-(Synapse + PostgreSQL + Sliding Sync nativo + bridge + ntfy + Tailscale).
+(Synapse + PostgreSQL + Sliding Sync nativo + bridge + Tailscale / Relay).
 Usa solo la standard library di Python 3.
 """
 
@@ -52,7 +52,6 @@ DEFAULT_PROFILES = [
     "linkedin",
     "gmessages",
     "slack",
-    "push",
     "custom",
 ]
 
@@ -66,7 +65,6 @@ ALL_PROFILES = [
     "linkedin",
     "gmessages",
     "slack",
-    "push",
     "ai",
     "custom",
     "subito",
@@ -97,7 +95,6 @@ class SetupConfig:
     stt_url: str = ""
     stt_api_key: str = ""
     configure_tailscale: bool = True
-    ntfy_port: int = 8443
     access_mode: str = "tailscale"  # "relay" | "tailscale" | "domain"
     relay_url: str = DEFAULT_RELAY_URL
     relay_token: str = ""
@@ -206,7 +203,6 @@ def provision_relay_trial(relay_api_url: str = DEFAULT_RELAY_URL, timeout_sec: i
         "slug": str(payload.get("slug", "")),
         "domain": domain,
         "homeserver_url": str(payload.get("homeserver_url", f"https://{domain}")),
-        "push_url": str(payload.get("push_url", f"https://{domain}/_confluo/push")),
         "token": token,
         "trial_expires_at": str(payload.get("trial_expires_at", "")),
         "checkout_url": str(payload.get("checkout_url", "")),
@@ -688,14 +684,20 @@ def prompt_interactive(detected_ts_domain: str | None) -> SetupConfig:
             print("  Inserisci un hostname valido.")
 
     admin_user = input("Username admin Matrix [lorenzo]: ").strip() or "lorenzo"
-    admin_password = getpass.getpass("Password admin (lascia vuoto per generarne una sicura): ").strip()
-    if not admin_password:
-        admin_password = secrets.token_urlsafe(16)
-        print("  -> Password admin generata automaticamente.")
+    while True:
+        admin_password = getpass.getpass("Password admin (min. 8 caratteri): ").strip()
+        if len(admin_password) < 8:
+            print("  La password deve avere almeno 8 caratteri.")
+            continue
+        confirm_password = getpass.getpass("Conferma password admin: ").strip()
+        if admin_password != confirm_password:
+            print("  Le password non coincidono. Riprova.")
+            continue
+        break
 
     print("\nProfili disponibili:")
     print("  Messaggistica: whatsapp, telegram, signal, meta, instagram, discord, linkedin, gmessages, slack")
-    print("  Extra:         push (notifiche ntfy), ai (bot AI), custom (Subito/Vinted/eBay), stt (trascrizione vocali)")
+    print("  Extra:         ai (bot AI), custom (Subito/Vinted/eBay), stt (trascrizione vocali)")
     default_csv = ",".join(DEFAULT_PROFILES)
     raw_profiles = input(f"Quali profili vuoi attivare? [{default_csv}]: ").strip()
     if not raw_profiles:
@@ -857,16 +859,13 @@ def setup_mautrix_bridge(
     return None
 
 
-def configure_tailscale_serve(has_push: bool, ntfy_port: int, has_stt: bool = False) -> bool:
-    """Espone Synapse (443), STT (/_confluo/stt) e ntfy (8443) in HTTPS via Tailscale Serve."""
+def configure_tailscale_serve(has_stt: bool = False) -> bool:
+    """Espone Synapse (443) e STT (/_confluo/stt) in HTTPS via Tailscale Serve."""
     ts_bin = shutil.which("tailscale")
     if not ts_bin:
         return False
     res1 = run_cmd([ts_bin, "serve", "--bg", "8008"], check=False, capture=True)
     ok = res1.returncode == 0
-    if ok and has_push:
-        res2 = run_cmd([ts_bin, "serve", "--bg", f"--https={ntfy_port}", "8090"], check=False, capture=True)
-        ok = ok and (res2.returncode == 0)
     if ok and has_stt:
         res3 = run_cmd([ts_bin, "serve", "--bg", "--set-path=/_confluo/stt", "8092"], check=False, capture=True)
         ok = ok and (res3.returncode == 0)
@@ -886,10 +885,6 @@ def execute_setup(cfg: SetupConfig) -> None:
         pg_pass = secrets.token_hex(24)
 
     admin_mxid = f"@{cfg.admin_user}:{cfg.domain}"
-    if cfg.access_mode == "relay":
-        ntfy_url = f"https://{cfg.domain}/_confluo/push"
-    else:
-        ntfy_url = f"https://{cfg.domain}:{cfg.ntfy_port}"
 
     active_profiles = list(cfg.profiles)
     if cfg.access_mode == "relay" and "relay" not in active_profiles:
@@ -903,7 +898,6 @@ def execute_setup(cfg: SetupConfig) -> None:
         "POSTGRES_USER": pg_user,
         "POSTGRES_PASSWORD": pg_pass,
         "POSTGRES_DB": pg_db,
-        "NTFY_BASE_URL": ntfy_url,
         "ALLOWED_USERS": admin_mxid,
     }
     if cfg.stt_url:
@@ -1012,18 +1006,13 @@ def execute_setup(cfg: SetupConfig) -> None:
     if cfg.access_mode == "tailscale" and cfg.configure_tailscale:
         if not cfg.json_events:
             print("[5/5] Configurazione Tailscale Serve (HTTPS)...")
-        ts_ok = configure_tailscale_serve(
-            "push" in active_profiles,
-            cfg.ntfy_port,
-            has_stt="stt" in active_profiles,
-        )
+        ts_ok = configure_tailscale_serve(has_stt="stt" in active_profiles)
 
     homeserver_url = f"https://{cfg.domain}"
     stt_public_url = f"{homeserver_url}/_confluo/stt" if "stt" in active_profiles else ""
     pairing_uri = build_pairing_uri(
         homeserver_url,
         cfg.admin_user,
-        push_url=ntfy_url if "push" in active_profiles else "",
     )
 
     if cfg.json_events:
@@ -1035,7 +1024,6 @@ def execute_setup(cfg: SetupConfig) -> None:
             admin_password=cfg.admin_password,
             access_mode=cfg.access_mode,
             sliding_sync=sliding_ok,
-            push_url=ntfy_url if "push" in active_profiles else "",
             stt_url=stt_public_url,
             pairing_uri=pairing_uri,
             relay_trial_expires=cfg.relay_trial_expires,
@@ -1048,8 +1036,6 @@ def execute_setup(cfg: SetupConfig) -> None:
     print(f"  Server:   {homeserver_url}")
     print(f"  Username: {cfg.admin_user}")
     print(f"  Password: {cfg.admin_password}")
-    if "push" in active_profiles:
-        print(f"  ntfy URL: {ntfy_url}")
     if stt_public_url:
         print(f"  STT URL:  {stt_public_url}")
     if cfg.access_mode == "relay" and cfg.relay_trial_expires:
@@ -1059,8 +1045,6 @@ def execute_setup(cfg: SetupConfig) -> None:
     if cfg.access_mode == "tailscale" and not ts_ok:
         print("\nPer esporre in HTTPS sulla tua rete Tailscale esegui:")
         print("  tailscale serve --bg 8008")
-        if "push" in active_profiles:
-            print(f"  tailscale serve --bg --https={cfg.ntfy_port} 8090")
         if "stt" in active_profiles:
             print("  tailscale serve --bg --set-path=/_confluo/stt 8092")
 
@@ -1082,7 +1066,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--domain", help="Hostname Tailscale o dominio (es. pc-casa.tail1234.ts.net)")
     parser.add_argument("--admin-user", default="lorenzo", help="Username admin Matrix")
     parser.add_argument("--admin-password", default="", help="Password admin Matrix (vuoto = generata)")
-    parser.add_argument("--profiles", default="", help="Profili separati da virgola (es. whatsapp,push,custom)")
+    parser.add_argument("--profiles", default="", help="Profili separati da virgola (es. whatsapp,custom,stt; vuoto o 'none' = solo core)")
+    parser.add_argument(
+        "--add-profile",
+        default="",
+        help="Attiva e avvia uno o più profili su un backend già configurato (es. whatsapp)",
+    )
     parser.add_argument("--telegram-api-id", default="", help="Telegram api_id")
     parser.add_argument("--telegram-api-hash", default="", help="Telegram api_hash")
     parser.add_argument("--stt-url", default="", help="URL upstream whisper.cpp (/inference) o OpenAI-compatible")
@@ -1099,8 +1088,93 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--non-interactive", action="store_true", help="Modalità senza prompt interattivi")
     parser.add_argument("--json-events", action="store_true", help="Emette eventi di stato NDJSON su stdout per i client desktop")
     parser.add_argument("--pair", action="store_true", help="Stampa un link confluo://pair per collegare il client mobile")
+    parser.add_argument(
+        "--reset-password",
+        action="store_true",
+        help="Reimposta la password di un utente Matrix esistente su Synapse",
+    )
     parser.add_argument("--check", action="store_true", help="Esegue solo l'healthcheck locale")
     return parser
+
+
+def normalize_matrix_localpart(raw_user: str) -> str:
+    """Estrae e valida il localpart Matrix da uno username o @user:domain."""
+    cleaned = raw_user.strip().lstrip("@")
+    if ":" in cleaned:
+        cleaned = cleaned.split(":", 1)[0]
+    cleaned = cleaned.strip().lower()
+    if not cleaned or not re.fullmatch(r"[a-z0-9._=\-/]+", cleaned):
+        raise ValueError("Username Matrix non valido.")
+    return cleaned
+
+
+def reset_matrix_password(
+    username: str,
+    new_password: str,
+    *,
+    json_events: bool = False,
+) -> int:
+    """Reimposta la password di un utente Matrix esistente su Synapse."""
+    localpart = normalize_matrix_localpart(username)
+    if len(new_password) < 8:
+        raise ValueError("La nuova password deve avere almeno 8 caratteri.")
+
+    env_now = parse_env_file(BACKEND_DIR / ".env")
+    domain = env_now.get("MATRIX_DOMAIN", "").strip()
+    if not domain or domain == "example.com":
+        raise SystemExit("Backend non ancora configurato (.env mancante o MATRIX_DOMAIN non impostato).")
+
+    pg_user = env_now.get("POSTGRES_USER", "synapse").strip() or "synapse"
+    pg_db = env_now.get("POSTGRES_DB", "synapse").strip() or "synapse"
+    matrix_id = f"@{localpart}:{domain}"
+
+    emit_event(json_events, "step", step=1, total=2, id="hash", message=f"Generazione hash password per {matrix_id}…")
+    hash_res = run_cmd(
+        [
+            "docker", "compose", "exec", "-T", "synapse",
+            "hash_password", "-c", "/data/homeserver.yaml", "-p", new_password,
+        ],
+        check=False,
+        capture=True,
+    )
+    if hash_res.returncode != 0:
+        detail = (hash_res.stderr or hash_res.stdout).strip()
+        raise SystemExit(f"Impossibile generare l'hash della password su Synapse: {detail}")
+    pw_hash = hash_res.stdout.strip().splitlines()[-1].strip()
+    if not pw_hash:
+        raise SystemExit("Hash password vuoto restituito da Synapse.")
+
+    emit_event(json_events, "step", step=2, total=2, id="update", message=f"Aggiornamento password per {matrix_id}…")
+    sql_res = run_cmd(
+        [
+            "docker", "compose", "exec", "-T", "postgres",
+            "psql", "-U", pg_user, "-d", pg_db,
+            "-v", "ON_ERROR_STOP=1",
+            "-v", f"target_user={matrix_id}",
+            "-v", f"pw_hash={pw_hash}",
+            "-c", "UPDATE users SET password_hash = :'pw_hash' WHERE name = :'target_user';",
+        ],
+        check=False,
+        capture=True,
+    )
+    if sql_res.returncode != 0:
+        detail = (sql_res.stderr or sql_res.stdout).strip()
+        raise SystemExit(f"Impossibile aggiornare la password su PostgreSQL: {detail}")
+    if "UPDATE 1" not in sql_res.stdout:
+        raise SystemExit(f"Utente {matrix_id} non trovato su Synapse.")
+
+    homeserver_url = f"https://{domain}"
+    if json_events:
+        emit_event(
+            True,
+            "ready",
+            homeserver=homeserver_url,
+            username=localpart,
+            admin_password=new_password,
+        )
+    else:
+        print(f"Password aggiornata per {matrix_id}.")
+    return 0
 
 
 def run_pair_from_env(json_events: bool = False) -> int:
@@ -1111,12 +1185,142 @@ def run_pair_from_env(json_events: bool = False) -> int:
         raise SystemExit("Backend non ancora configurato (.env mancante o MATRIX_DOMAIN non impostato).")
     allowed = env_now.get("ALLOWED_USERS", "").split(",")[0].strip()
     username = allowed.lstrip("@").split(":")[0] if allowed else "lorenzo"
-    push_url = env_now.get("NTFY_BASE_URL", "").strip()
-    uri = build_pairing_uri(f"https://{domain}", username, push_url=push_url)
+    uri = build_pairing_uri(f"https://{domain}", username)
     if json_events:
         emit_event(True, "pairing", homeserver=f"https://{domain}", username=username, pairing_uri=uri)
     else:
         print(uri)
+    return 0
+
+
+def enable_profiles(
+    profiles: list[str],
+    *,
+    telegram_api_id: str = "",
+    telegram_api_hash: str = "",
+    json_events: bool = False,
+) -> int:
+    """Attiva e avvia in modo incrementale uno o più profili su un backend già configurato."""
+    valid_profiles = list(dict.fromkeys(p.strip().lower() for p in profiles if p.strip().lower() in ALL_PROFILES))
+    if not valid_profiles:
+        raise SystemExit(
+            f"Nessun profilo valido specificato. Profili supportati: {', '.join(ALL_PROFILES)}"
+        )
+
+    env_path = BACKEND_DIR / ".env"
+    existing_env = parse_env_file(env_path)
+    domain = existing_env.get("MATRIX_DOMAIN", "").strip()
+    if not domain or domain == "example.com":
+        raise SystemExit("Backend non ancora configurato (.env mancante o MATRIX_DOMAIN non impostato).")
+
+    synapse_dir = BACKEND_DIR / "data" / "synapse"
+    appservices_dir = synapse_dir / "appservices"
+    homeserver_yaml = synapse_dir / "homeserver.yaml"
+    if not homeserver_yaml.exists():
+        raise SystemExit("Backend non ancora configurato (data/synapse/homeserver.yaml mancante).")
+    appservices_dir.mkdir(parents=True, exist_ok=True)
+
+    pg_user = existing_env.get("POSTGRES_USER") or "synapse"
+    pg_db = existing_env.get("POSTGRES_DB") or "synapse"
+    pg_pass = existing_env.get("POSTGRES_PASSWORD") or ""
+    allowed = existing_env.get("ALLOWED_USERS", "").split(",")[0].strip()
+    admin_mxid = allowed if allowed.startswith("@") and ":" in allowed else f"@lorenzo:{domain}"
+    admin_user = admin_mxid.lstrip("@").split(":")[0]
+
+    label = ", ".join(valid_profiles)
+    emit_event(json_events, "step", step=1, total=4, id="config", message=f"Configurazione sorgente ({label})")
+    if not json_events:
+        print(f"[1/4] Configurazione profili ({label})...")
+
+    appservice_paths: list[str] = []
+    if "custom" in valid_profiles or "subito" in valid_profiles:
+        custom_reg = setup_custom_bridge(appservices_dir)
+        if not custom_reg:
+            raise SystemExit("Impossibile generare registration.yaml per custom-bridge.")
+        appservice_paths.append(custom_reg)
+
+    dp_token = ""
+    if any(p in MAUTRIX_BRIDGES for p in valid_profiles):
+        dp_reg, dp_token = ensure_double_puppet_appservice(appservices_dir, domain)
+        appservice_paths.append(dp_reg)
+
+    for prof in valid_profiles:
+        if prof in MAUTRIX_BRIDGES:
+            reg = setup_mautrix_bridge(
+                profile=prof,
+                domain=domain,
+                admin_mxid=admin_mxid,
+                appservices_dir=appservices_dir,
+                telegram_api_id=telegram_api_id,
+                telegram_api_hash=telegram_api_hash,
+                double_puppet_token=dp_token,
+            )
+            if not reg:
+                raise SystemExit(
+                    f"Configurazione del bridge '{prof}' non riuscita (registration.yaml non generato)."
+                )
+            appservice_paths.append(reg)
+
+    if "ai" in valid_profiles:
+        prepare_container_dir(BACKEND_DIR / "data" / "ai-bot")
+    if "stt" in valid_profiles:
+        prepare_container_dir(BACKEND_DIR / "data" / "stt")
+
+    emit_event(json_events, "step", step=2, total=4, id="synapse", message="Registrazione sorgente in Synapse")
+    if not json_events:
+        print("[2/4] Aggiornamento configurazione Synapse...")
+    hs_changed = False
+    if appservice_paths:
+        orig_hs = homeserver_yaml.read_text(encoding="utf-8")
+        patched_hs = patch_homeserver_yaml(
+            orig_hs,
+            postgres_user=pg_user,
+            postgres_password=pg_pass,
+            postgres_db=pg_db,
+            appservice_files=appservice_paths,
+        )
+        hs_changed = patched_hs != orig_hs
+        if hs_changed:
+            homeserver_yaml.write_text(patched_hs, encoding="utf-8")
+            restrict_secret_file(homeserver_yaml, synapse_dir)
+
+    emit_event(json_events, "step", step=3, total=4, id="wait", message="Riavvio e attesa Synapse")
+    if not json_events:
+        print("[3/4] Riavvio e attesa Synapse...")
+    if hs_changed:
+        run_cmd(["docker", "compose", "restart", "synapse"])
+    sliding_ok = wait_for_synapse(timeout_sec=90)
+
+    emit_event(json_events, "step", step=4, total=4, id="docker", message=f"Download e avvio container ({label})")
+    if not json_events:
+        print(f"[4/4] Avvio container ({label})...")
+    first_profiles = [p for p in valid_profiles if p != "ai"]
+    if first_profiles:
+        up_cmd = compose_base_cmd(first_profiles) + ["up", "-d"]
+        if any(p in first_profiles for p in ("custom", "subito", "relay", "stt")):
+            up_cmd.append("--build")
+        run_cmd(up_cmd)
+
+    if "ai" in valid_profiles:
+        env_now = parse_env_file(env_path)
+        for bot_user, pass_key, _ in AI_BOTS:
+            bot_pass = env_now.get(pass_key, "")
+            if bot_pass:
+                ensure_matrix_user(bot_user, bot_pass, admin=False)
+        run_cmd(compose_base_cmd(valid_profiles) + ["up", "-d", "--build", "ai-bot"])
+
+    homeserver_url = f"https://{domain}"
+    if json_events:
+        emit_event(
+            True,
+            "ready",
+            homeserver=homeserver_url,
+            username=admin_user,
+            sliding_sync=sliding_ok,
+            profiles=valid_profiles,
+        )
+    else:
+        print(f"Profili attivati: {label}")
     return 0
 
 
@@ -1126,6 +1330,39 @@ def main(argv: list[str] | None = None) -> int:
         return run_healthcheck()
     if args.pair:
         return run_pair_from_env(json_events=args.json_events)
+    if args.reset_password:
+        check_prerequisites()
+        new_password = args.admin_password
+        if not new_password:
+            if args.non_interactive or args.json_events:
+                raise SystemExit("Specifica --admin-password (almeno 8 caratteri) con --reset-password.")
+            while True:
+                new_password = getpass.getpass("Nuova password admin (min. 8 caratteri): ").strip()
+                if len(new_password) < 8:
+                    print("  La password deve avere almeno 8 caratteri.")
+                    continue
+                confirm_password = getpass.getpass("Conferma nuova password admin: ").strip()
+                if new_password != confirm_password:
+                    print("  Le password non coincidono. Riprova.")
+                    continue
+                break
+        try:
+            return reset_matrix_password(
+                args.admin_user,
+                new_password,
+                json_events=args.json_events,
+            )
+        except ValueError as err:
+            raise SystemExit(str(err)) from err
+    if args.add_profile:
+        check_prerequisites()
+        requested = [p.strip() for p in args.add_profile.split(",") if p.strip()]
+        return enable_profiles(
+            requested,
+            telegram_api_id=args.telegram_api_id,
+            telegram_api_hash=args.telegram_api_hash,
+            json_events=args.json_events,
+        )
 
     check_prerequisites()
     detected_ts = detect_tailscale_domain()
@@ -1150,11 +1387,11 @@ def main(argv: list[str] | None = None) -> int:
             domain = domain or (detected_ts or "").strip().rstrip(".")
         if not domain:
             raise SystemExit("Specifica --domain, collega Tailscale oppure usa --access-mode relay.")
-        profiles = (
-            [p.strip().lower() for p in args.profiles.split(",") if p.strip().lower() in ALL_PROFILES]
-            if args.profiles
-            else list(DEFAULT_PROFILES)
-        )
+        raw_profiles = args.profiles.strip()
+        if not raw_profiles or raw_profiles.lower() == "none":
+            profiles = []
+        else:
+            profiles = [p.strip().lower() for p in raw_profiles.split(",") if p.strip().lower() in ALL_PROFILES]
         password = args.admin_password or secrets.token_urlsafe(16)
         cfg = SetupConfig(
             domain=domain,

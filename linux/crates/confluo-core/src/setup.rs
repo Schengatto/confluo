@@ -1,6 +1,7 @@
+use crate::models::BridgeNetwork;
 use serde::Deserialize;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,11 +158,102 @@ pub fn locate_local_setup_script() -> Option<PathBuf> {
     None
 }
 
-pub async fn run_backend_setup<F>(req: &BackendSetupRequest, mut on_event: F) -> Result<(), String>
+pub fn docker_profile_for(network: BridgeNetwork) -> Option<&'static str> {
+    match network {
+        BridgeNetwork::WhatsApp => Some("whatsapp"),
+        BridgeNetwork::Telegram => Some("telegram"),
+        BridgeNetwork::Signal => Some("signal"),
+        BridgeNetwork::Messenger => Some("meta"),
+        BridgeNetwork::Instagram => Some("instagram"),
+        BridgeNetwork::Discord => Some("discord"),
+        BridgeNetwork::LinkedIn => Some("linkedin"),
+        BridgeNetwork::GoogleMessages => Some("gmessages"),
+        BridgeNetwork::Slack => Some("slack"),
+        BridgeNetwork::Subito
+        | BridgeNetwork::Vinted
+        | BridgeNetwork::Ebay
+        | BridgeNetwork::Wallapop
+        | BridgeNetwork::Airbnb => Some("custom"),
+        BridgeNetwork::Claude
+        | BridgeNetwork::ChatGpt
+        | BridgeNetwork::Grok
+        | BridgeNetwork::Muse => Some("ai"),
+        _ => None,
+    }
+}
+
+pub fn is_local_backend_configured(script_path: &Path) -> bool {
+    let Some(dir) = script_path.parent() else {
+        return false;
+    };
+    dir.join(".env").is_file() && dir.join("data").join("synapse").join("homeserver.yaml").is_file()
+}
+
+pub fn build_add_profile_argv(target: &SetupTarget, profile: &str) -> (String, Vec<String>) {
+    let py_args = vec![
+        "--add-profile".to_string(),
+        profile.trim().to_ascii_lowercase(),
+        "--json-events".to_string(),
+    ];
+    match target {
+        SetupTarget::LocalDocker { script_path } => {
+            let mut argv = vec![script_path.to_string_lossy().into_owned()];
+            argv.extend(py_args);
+            ("python3".to_string(), argv)
+        }
+        SetupTarget::SshRemote {
+            destination,
+            remote_script,
+        } => {
+            let script_arg = if let Some(rest) = remote_script.strip_prefix("~/") {
+                format!("\"$HOME/\"{}", shell_quote(rest))
+            } else {
+                shell_quote(remote_script)
+            };
+            let mut remote_parts = vec!["python3".to_string(), script_arg];
+            remote_parts.extend(py_args.into_iter().map(|a| shell_quote(&a)));
+            (
+                "ssh".to_string(),
+                vec![
+                    "-o".to_string(),
+                    "BatchMode=yes".to_string(),
+                    "--".to_string(),
+                    destination.trim().to_string(),
+                    remote_parts.join(" "),
+                ],
+            )
+        }
+    }
+}
+
+pub async fn run_backend_setup<F>(req: &BackendSetupRequest, on_event: F) -> Result<(), String>
 where
     F: FnMut(SetupEvent) + Send + 'static,
 {
     let (program, argv) = build_setup_argv(req);
+    run_setup_command(program, argv, on_event).await
+}
+
+pub async fn run_add_profile<F>(
+    target: &SetupTarget,
+    profile: &str,
+    on_event: F,
+) -> Result<(), String>
+where
+    F: FnMut(SetupEvent) + Send + 'static,
+{
+    let (program, argv) = build_add_profile_argv(target, profile);
+    run_setup_command(program, argv, on_event).await
+}
+
+async fn run_setup_command<F>(
+    program: String,
+    argv: Vec<String>,
+    mut on_event: F,
+) -> Result<(), String>
+where
+    F: FnMut(SetupEvent) + Send + 'static,
+{
     tokio::task::spawn_blocking(move || {
         let mut child = Command::new(&program)
             .args(&argv)
@@ -271,5 +363,34 @@ mod tests {
             r#"{"event":"ready","homeserver":"https://u-1.relay.confluo.app","username":"lorenzo","pairing_uri":"confluo://pair?v=1&hs=https%3A%2F%2Fu-1.relay.confluo.app&u=lorenzo"}"#,
         );
         assert!(matches!(ready, Some(SetupEvent::Ready { .. })));
+    }
+
+    #[test]
+    fn maps_docker_profiles_and_builds_add_profile_argv() {
+        assert_eq!(docker_profile_for(BridgeNetwork::WhatsApp), Some("whatsapp"));
+        assert_eq!(docker_profile_for(BridgeNetwork::Messenger), Some("meta"));
+        assert_eq!(docker_profile_for(BridgeNetwork::Subito), Some("custom"));
+        assert_eq!(docker_profile_for(BridgeNetwork::Claude), Some("ai"));
+        assert_eq!(docker_profile_for(BridgeNetwork::Matrix), None);
+
+        let local = build_add_profile_argv(
+            &SetupTarget::LocalDocker {
+                script_path: PathBuf::from("/opt/confluo/backend/confluo_setup.py"),
+            },
+            "signal",
+        );
+        assert_eq!(local.0, "python3");
+        assert!(local.1.contains(&"--add-profile".to_string()));
+        assert!(local.1.contains(&"signal".to_string()));
+
+        let ssh = build_add_profile_argv(
+            &SetupTarget::SshRemote {
+                destination: "user@nas".into(),
+                remote_script: "~/confluo/backend/confluo_setup.py".into(),
+            },
+            "instagram",
+        );
+        assert_eq!(ssh.0, "ssh");
+        assert!(ssh.1[4].contains("'--add-profile' 'instagram'"));
     }
 }

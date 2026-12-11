@@ -11,7 +11,11 @@ public sealed record WindowsUserSettings(
     bool StartWithWindows = false,
     ThemeMode ThemeMode = ThemeMode.System,
     bool AutoTranscribeAudio = false,
-    string SttBaseUrl = ""
+    string SttBaseUrl = "",
+    bool IncognitoGlobal = false,
+    IReadOnlyList<string>? IncognitoRoomIds = null,
+    bool BackendIsSsh = false,
+    string BackendSshHost = ""
 );
 
 /// <summary>

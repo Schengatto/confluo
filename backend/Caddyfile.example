@@ -1,7 +1,6 @@
 # Example Caddy reverse proxy configuration for the Confluo backend.
 # example.com      = server name Matrix (ID utente @nome:example.com)
 # matrix.example.com = Synapse
-# ntfy.example.com   = ntfy (UnifiedPush + gateway push Matrix), facoltativo
 
 example.com {
     handle /.well-known/matrix/client {
@@ -24,8 +23,4 @@ matrix.example.com {
     reverse_proxy /_synapse/client/* 127.0.0.1:8008
     # Trascrizione vocali opzionale (profilo "stt", porta 8092)
     reverse_proxy /_confluo/stt/* 127.0.0.1:8092
-}
-
-ntfy.example.com {
-    reverse_proxy 127.0.0.1:8090
 }

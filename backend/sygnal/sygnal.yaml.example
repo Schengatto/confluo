@@ -1,7 +1,6 @@
 http:
   bind_addresses: ["0.0.0.0"]
   port: 5000
-  x_forwarded: true
 
 log:
   setup:
@@ -22,5 +21,6 @@ apps:
     type: gcm
     # Credenziali Firebase Cloud Messaging (HTTP v1) scaricate da Firebase Console ->
     # Project Settings -> Service accounts -> Generate new private key
+    project_id: your-firebase-project-id
     service_account_file: /config/firebase-service-account.json
     api_version: v1

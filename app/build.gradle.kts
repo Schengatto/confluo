@@ -32,7 +32,7 @@ android {
         versionCode = 4
         versionName = "1.0.3"
 
-        val sygnalUrl = (System.getenv("CONFLUO_SYGNAL_URL") ?: "https://push.farnararo.it/_matrix/push/v1/notify")
+        val sygnalUrl = (System.getenv("CONFLUO_SYGNAL_URL") ?: "https://push.getconfluo.it/_matrix/push/v1/notify")
             .replace("\"", "\\\"")
         buildConfigField("String", "SYGNAL_GATEWAY_URL", "\"$sygnalUrl\"")
 
@@ -133,8 +133,8 @@ dependencies {
     implementation(libs.matrix.rust.sdk)
     implementation("org.rustls:rustls-platform-verifier:0.2.0")
     implementation(libs.coil.compose)
-    implementation(libs.unifiedpush.connector)
     implementation(libs.firebase.messaging)
+    implementation(libs.play.services.code.scanner)
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.glance.appwidget)
     implementation(libs.androidx.glance.material3)

@@ -150,21 +150,25 @@ internal fun findOwnBridgeGhostIds(
 ): Set<String> {
     val result = mutableSetOf<String>()
     for ((_, roomGhostSets) in dmGhostsByNetwork) {
-        // Deduplica le coppie di membri: stanze duplicate o più chat con lo stesso acquirente
-        // (es. su Vinted/Subito per annunci diversi) non devono far scambiare il peer per noi.
-        val distinctSets = roomGhostSets.distinct()
-        if (distinctSets.size < 2) continue
+        // Deduplica le coppie di membri e scarta i sottoinsiemi stretti (es. una stanza
+        // duplicata dove ha parlato solo il peer) così stanze duplicate su Vinted/Subito
+        // non fanno scambiare il peer per noi, ma supportiamo più ghost propri sulla stessa
+        // rete (es. WhatsApp numero di telefono + LID).
+        val distinctSets = roomGhostSets.filter { it.isNotEmpty() }.distinct()
+        val maximalSets = distinctSets.filter { candidate ->
+            distinctSets.none { other -> other.size > candidate.size && other.containsAll(candidate) }
+        }
+        if (maximalSets.size < 2) continue
         val counts = mutableMapOf<String, Int>()
-        for (ghosts in distinctSets) {
+        for (ghosts in maximalSets) {
             for (uid in ghosts) {
                 counts[uid] = (counts[uid] ?: 0) + 1
             }
         }
-        val maxCount = counts.values.maxOrNull() ?: continue
-        if (maxCount < 2) continue
-        val leaders = counts.filterValues { it == maxCount }.keys
-        if (leaders.size == 1) {
-            result.add(leaders.first())
+        for ((uid, count) in counts) {
+            if (count >= 2) {
+                result.add(uid)
+            }
         }
     }
     return result
@@ -234,6 +238,24 @@ class MatrixClientManager(
 ) {
     /** Scope di processo: solo per lavori non legati alla sessione (es. lettura rubrica). */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var currentIncognitoSettings: IncognitoSettings = IncognitoSettings()
+
+    init {
+        scope.launch {
+            sessionStore.incognitoSettingsFlow.collect { settings ->
+                currentIncognitoSettings = settings
+            }
+        }
+    }
+
+    fun updateIncognitoSettings(settings: IncognitoSettings) {
+        currentIncognitoSettings = settings
+    }
+
+    fun isRoomIncognito(roomId: String): Boolean =
+        IncognitoPolicy.isIncognito(currentIncognitoSettings, roomId)
 
     /**
      * Scope della sessione Matrix corrente: viene cancellato in [releaseSession] (logout, clear cache,
@@ -827,8 +849,8 @@ class MatrixClientManager(
     } ?: false
 
     /**
-     * Registra sul homeserver un pusher HTTP che invia le notifiche al gateway Matrix
-     * (es. ntfy: https://ntfy.example.com/_matrix/push/v1/notify) con pushkey = endpoint UnifiedPush.
+     * Registra sul homeserver un pusher HTTP che invia le notifiche (`event_id_only`) al gateway
+     * push Matrix Sygnal (es. https://push.getconfluo.it/_matrix/push/v1/notify) con pushkey = token FCM.
      */
     suspend fun registerPusher(endpoint: String, gatewayUrl: String): Result<Unit> = withContext(Dispatchers.IO) {
         val c = client ?: return@withContext Result.failure(IllegalStateException("Non connesso"))
@@ -1466,19 +1488,22 @@ class MatrixClientManager(
         var remoteMemberFetches = 0
         for (room in joinedRooms) {
             val joinedCount = runCatching { room.joinedMembersCount().toInt() }.getOrNull() ?: continue
-            if (joinedCount !in 2..4) continue
+            if (joinedCount !in 2..5) continue
+            val roomInfo = runCatching { room.roomInfo() }.getOrNull()
+            val isDirect = roomInfo?.let { it.isDirect || it.isDm } ?: false
+            val maxJoined = if (isDirect) 5 else 4
+            val maxNonBot = if (isDirect) 3 else 2
+            if (joinedCount > maxJoined) continue
             val roomId = room.id()
             val cached = dmRoomNonBotMembersCache[roomId]
             val nonBotMembers = if (cached != null && cached.first == joinedCount) {
                 cached.second
             } else {
                 val collected = mutableSetOf<String>()
-                runCatching {
-                    room.roomInfo().heroes.forEach { hero ->
-                        collected.add(hero.userId)
-                        if (isOwnCustomBridgeGhost(hero.userId, hero.displayName, domain)) {
-                            confirmedOwnCustomGhosts.add(hero.userId)
-                        }
+                roomInfo?.heroes?.forEach { hero ->
+                    collected.add(hero.userId)
+                    if (isOwnCustomBridgeGhost(hero.userId, hero.displayName, domain)) {
+                        confirmedOwnCustomGhosts.add(hero.userId)
                     }
                 }
                 runCatching {
@@ -1528,7 +1553,7 @@ class MatrixClientManager(
                 }
                 filtered
             }
-            if (nonBotMembers.size !in 1..2) continue
+            if (nonBotMembers.size !in 1..maxNonBot) continue
             val ghostsByNet = mutableMapOf<BridgeNetwork, MutableSet<String>>()
             for (uid in nonBotMembers) {
                 val net = BridgeNetworkDetector.detectBridgeGhostNetwork(uid, domain) ?: continue
@@ -1555,6 +1580,7 @@ class MatrixClientManager(
     }
 
     private fun markOwnLatestRoomAsRead(room: Room, roomId: String, timestampMs: Long) {
+        if (!IncognitoPolicy.shouldSendAutoReadReceipt(currentIncognitoSettings, roomId)) return
         val previous = autoMarkedOwnReadTimestamps[roomId]
         if (previous != null && previous >= timestampMs) return
         autoMarkedOwnReadTimestamps[roomId] = timestampMs
@@ -2092,9 +2118,12 @@ class MatrixClientManager(
     }
 
     /** Invia in background i read receipt per le stanze indicate (es. chat già aperta che torna in primo piano). */
-    fun markRoomsReadOnServer(roomIds: Collection<String>) {
+    fun markRoomsReadOnServer(roomIds: Collection<String>, force: Boolean = false) {
         if (roomIds.isEmpty()) return
-        val targetIds = roomIds.distinct()
+        val targetIds = roomIds.distinct().filter { id ->
+            force || IncognitoPolicy.shouldSendAutoReadReceipt(currentIncognitoSettings, id)
+        }
+        if (targetIds.isEmpty()) return
         sessionScope.launch {
             for (roomId in targetIds) {
                 val room = getRoom(roomId) ?: continue
@@ -2132,6 +2161,7 @@ class MatrixClientManager(
     }
 
     suspend fun sendTyping(roomId: String, typing: Boolean) = withContext(Dispatchers.IO) {
+        if (!IncognitoPolicy.shouldSendTyping(currentIncognitoSettings, roomId)) return@withContext
         val room = getRoom(roomId) ?: return@withContext
         runCatching { room.typingNotice(typing) }
     }
@@ -2322,11 +2352,13 @@ class MatrixClientManager(
                 }
             }
         })
-        markRoomsReadOptimistically(listOf(roomId))
-        sessionScope.launch {
-            runCatching { room.markAsRead(ReceiptType.READ) }
-            runCatching { room.setUnreadFlag(false) }
-            scheduleRoomRefresh()
+        if (IncognitoPolicy.shouldSendAutoReadReceipt(currentIncognitoSettings, roomId)) {
+            markRoomsReadOptimistically(listOf(roomId))
+            sessionScope.launch {
+                runCatching { room.markAsRead(ReceiptType.READ) }
+                runCatching { room.setUnreadFlag(false) }
+                scheduleRoomRefresh()
+            }
         }
         TimelineSession(room = room, timeline = timeline, handle = handle)
     }
@@ -2743,16 +2775,15 @@ internal fun buildBridgeStatuses(
                 isWorkInProgress = isWip,
                 isSyncing = isBridgeSyncing,
                 summary = when {
-                    isExplicitlyDisconnected && matchingBot != null -> "Scollegato • tocca Collega"
-                    isExplicitlyDisconnected -> "Scollegato • pronto per il pairing"
+                    isExplicitlyDisconnected -> "Scollegato • tocca per collegare"
                     isAutoJoining -> "Sincronizzazione chat in corso..."
                     hasBridgedChats -> "Attivo • chat sincronizzate"
                     isInitialSyncPending -> "Collegato • sincronizzazione iniziale..."
                     hasBotConfirmedLogin -> "Collegato • nessuna chat ancora"
                     matchingBot != null && net.category == BridgeCategory.AI -> "Assistente pronto"
-                    matchingBot != null -> "Non collegato • tocca Collega"
-                    isWip -> "Work in progress"
-                    else -> "Non collegato • pronto per il pairing"
+                    matchingBot != null -> "Non collegato • tocca per collegare"
+                    isWip -> "In arrivo"
+                    else -> "Non collegato • tocca per collegare"
                 },
             )
         }

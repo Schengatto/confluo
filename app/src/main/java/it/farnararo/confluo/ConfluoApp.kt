@@ -6,7 +6,6 @@ import android.content.ComponentCallbacks2
 import android.os.Bundle
 import it.farnararo.confluo.data.MatrixClientManager
 import it.farnararo.confluo.data.SessionStore
-import it.farnararo.confluo.push.ConfluoSyncService
 import it.farnararo.confluo.push.NotificationHelper
 import it.farnararo.confluo.ui.components.AvatarBitmapCache
 import kotlinx.coroutines.CoroutineScope
@@ -76,25 +75,12 @@ class ConfluoApp : Application() {
         }
     }
 
-    /**
-     * Il servizio "sempre connesso" si ferma da solo quando Android 15+ esaurisce il tempo concesso ai
-     * servizi dataSync (onTimeout). Al ritorno in primo piano il tempo riparte: se l'utente lo vuole
-     * attivo e la sessione è aperta, lo riavviamo.
-     */
-    private suspend fun restartAlwaysConnectedIfStopped() {
-        if (ConfluoSyncService.isRunning) return
-        if (!matrixManager.isLoggedIn.value) return
-        if (!sessionStore.pushSettings().alwaysConnected) return
-        ConfluoSyncService.start(this)
-    }
-
     private inner class ForegroundTracker : ActivityLifecycleCallbacks {
         override fun onActivityStarted(activity: Activity) {
             if (startedActivities.getAndIncrement() == 0) {
                 // La sync può essere stata messa in pausa da un worker in background.
                 appScope.launch {
                     matrixManager.resumeSyncIfPaused()
-                    restartAlwaysConnectedIfStopped()
                 }
             }
         }

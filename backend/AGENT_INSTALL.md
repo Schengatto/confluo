@@ -17,16 +17,14 @@ Before running any installation commands, ask the user for the following (in a s
 1. **Domains** (DNS A/AAAA records must already point to the server):
    - Matrix server name (`MATRIX_DOMAIN`, e.g. `example.com`)
    - Homeserver subdomain (e.g. `matrix.example.com`)
-   - Push subdomain if enabling UnifiedPush (e.g. `ntfy.example.com`)
 2. **Initial Matrix admin username** (e.g. `alice`). Federation is **disabled by default** (`federation_domain_whitelist: []`, as `confluo_setup.py` configures it); only ask whether the user explicitly wants to enable it.
 3. **Bridges to enable** from `docker-compose.yml` profiles: `whatsapp`, `telegram`, `signal`, `meta` (Messenger), `instagram` (Instagram DM), `discord`.
    - If `telegram` is selected, the user will need a Telegram `api_id` and `api_hash` from <https://my.telegram.org>.
-4. **Push notifications** (`push` profile using `ntfy` as UnifiedPush + Matrix push gateway): yes/no (recommended: yes).
-5. **AI Assistants** (`ai` profile): which bots to enable (`claudebot`, `chatgptbot`, `grokbot`, `musebot`) and their API keys or local OpenAI-compatible URL (e.g. Ollama).
-6. **Marketplace bridges** (`custom` profile, alias `subito`): whether to enable the custom bridge for Subito.it, Vinted and eBay.
-7. **Voice message transcription** (`stt` profile): whether to enable `confluo-stt` and which upstream engine to use (`STT_URL` for `whisper.cpp` `/inference` or an OpenAI-compatible `/v1/audio/transcriptions` endpoint, plus optional `STT_API_KEY`).
-8. **`ALLOWED_USERS`**: the Matrix IDs allowed to use the AI bots, custom bridge, and STT service (usually just `@<admin_user>:<MATRIX_DOMAIN>`). AI bots and custom-bridge refuse everyone when it is empty.
-9. **Reverse proxy**: whether Caddy (recommended, see [`Caddyfile.example`](Caddyfile.example)) or an existing Nginx/Traefik/NPM instance will handle TLS.
+4. **AI Assistants** (`ai` profile): which bots to enable (`claudebot`, `chatgptbot`, `grokbot`, `musebot`) and their API keys or local OpenAI-compatible URL (e.g. Ollama).
+5. **Marketplace bridges** (`custom` profile, alias `subito`): whether to enable the custom bridge for Subito.it, Vinted and eBay.
+6. **Voice message transcription** (`stt` profile): whether to enable `confluo-stt` and which upstream engine to use (`STT_URL` for `whisper.cpp` `/inference` or an OpenAI-compatible `/v1/audio/transcriptions` endpoint, plus optional `STT_API_KEY`).
+7. **`ALLOWED_USERS`**: the Matrix IDs allowed to use the AI bots, custom bridge, and STT service (usually just `@<admin_user>:<MATRIX_DOMAIN>`). AI bots and custom-bridge refuse everyone when it is empty.
+8. **Reverse proxy**: whether Caddy (recommended, see [`Caddyfile.example`](Caddyfile.example)) or an existing Nginx/Traefik/NPM instance will handle TLS.
 
 ---
 
@@ -60,7 +58,6 @@ MATRIX_DOMAIN=example.com
 POSTGRES_USER=synapse
 POSTGRES_PASSWORD=<generated_strong_password>
 POSTGRES_DB=synapse
-NTFY_BASE_URL=https://ntfy.example.com
 ALLOWED_USERS=@<admin_user>:example.com
 ```
 
@@ -144,8 +141,6 @@ Configure the reverse proxy to terminate TLS and route traffic (see [`Caddyfile.
    - Body: `{"m.server":"matrix.<MATRIX_DOMAIN>:443"}`
 3. `https://matrix.<MATRIX_DOMAIN>`:
    - Proxy `/_matrix/*` and `/_synapse/client/*` to `http://127.0.0.1:8008`.
-4. `https://ntfy.<MATRIX_DOMAIN>` (if `push` profile is enabled):
-   - Proxy all traffic to `http://127.0.0.1:8090` (preserve `Host`, `X-Forwarded-For`, and WebSocket upgrade headers).
 
 Verify external HTTPS endpoints:
 
@@ -242,25 +237,7 @@ Repeat for **each** requested bridge `<name>`:
 
 ---
 
-## 6. Instant Push Notifications (`--profile push`)
-
-`ntfy` acts as both the UnifiedPush server and the Matrix push gateway (`/_matrix/push/v1/notify`). Sygnal and Firebase are not needed.
-
-1. Ensure `NTFY_BASE_URL=https://ntfy.<MATRIX_DOMAIN>` is set in `.env`.
-2. Start `ntfy`:
-   ```bash
-   docker compose --profile push up -d
-   ```
-3. Verify health externally:
-   ```bash
-   curl -fsS "https://ntfy.<MATRIX_DOMAIN>/v1/health"
-   ```
-
-> **Note for the user:** On the Android phone, install **ntfy** (F-Droid or Play Store), set its default server to `https://ntfy.<MATRIX_DOMAIN>`, then enable **Background notifications** in Confluo Settings.
-
----
-
-## 7. AI Assistants (`--profile ai`, Optional)
+## 6. AI Assistants (`--profile ai`, Optional)
 
 The `ai-bot` service runs `@claudebot`, `@chatgptbot`, `@grokbot`, and `@musebot` in a single process. Bots without a password + API key/URL in `.env` are automatically skipped.
 
@@ -347,6 +324,5 @@ Run these checks before reporting completion to the user:
 - [ ] `/_matrix/client/versions` advertises `org.matrix.simplified_msc3575`
 - [ ] `enable_registration: false` is set in `data/synapse/homeserver.yaml`
 - [ ] Every enabled bridge has restricted `permissions` (no `*` wildcard) and no errors in `docker compose logs`
-- [ ] `ntfy` health endpoint returns `{"healthy":true}` (if `push` enabled)
 - [ ] `ALLOWED_USERS` is set in `.env` (if `ai`, `custom`, or `stt` enabled) and `custom-bridge` / `confluo-stt` are `healthy`
 - [ ] `.env` has `chmod 600` and `git status` shows no untracked secrets

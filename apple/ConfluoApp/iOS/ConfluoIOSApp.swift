@@ -161,7 +161,7 @@ private struct ConfluoIOSRootView: View {
                 .navigationBarTitleDisplayMode(.inline)
             }
             .tabItem {
-                Label("Bridge", systemImage: "point.3.connected.trianglepath.dotted")
+                Label("Sorgenti", systemImage: "point.3.connected.trianglepath.dotted")
             }
             .tag(IOSMainTab.bridges)
 
@@ -188,7 +188,7 @@ private struct ConfluoIOSRootView: View {
                 Label("Inbox", systemImage: "tray.full.fill")
                     .badge(store.totalUnreadCount)
                     .tag(IOSMainTab.inbox)
-                Label("Bridge", systemImage: "point.3.connected.trianglepath.dotted")
+                Label("Sorgenti", systemImage: "point.3.connected.trianglepath.dotted")
                     .tag(IOSMainTab.bridges)
                 Label("Impostazioni", systemImage: "gearshape.fill")
                     .tag(IOSMainTab.settings)

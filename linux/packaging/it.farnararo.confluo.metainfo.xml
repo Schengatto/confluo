@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>it.farnararo.confluo</id>
+  <name>Confluo</name>
+  <summary>Unified self-hosted Matrix inbox for Linux</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="it.farnararo">
+    <name>Confluo</name>
+  </developer>
+  <description>
+    <p>
+      Confluo is a native GTK4 and Libadwaita desktop client that unifies 29 messaging,
+      social, marketplace, and AI assistant networks on your own self-hosted Matrix homeserver.
+    </p>
+    <p>
+      Features include a 3-pane inbox with network filters and instant search, ephemeral
+      WebKitGTK 6.0 login WebViews for marketplace bridges, Secret Service keyring storage,
+      and native desktop notifications.
+    </p>
+  </description>
+  <launchable type="desktop-id">it.farnararo.confluo.desktop</launchable>
+  <url type="homepage">https://getconfluo.it</url>
+  <url type="bugtracker">https://github.com/getconfluo/confluo/issues</url>
+  <url type="vcs-browser">https://github.com/getconfluo/confluo</url>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+  </content_rating>
+  <provides>
+    <binary>confluo</binary>
+  </provides>
+  <releases>
+    <release version="1.0.4" date="2026-12-11" />
+  </releases>
+</component>

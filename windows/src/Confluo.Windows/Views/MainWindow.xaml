@@ -131,7 +131,7 @@
                     <Button
                         x:Name="NavBridgesButton"
                         Style="{StaticResource ConfluoRailButtonStyle}"
-                        ToolTipService.ToolTip="Bridge e Canali"
+                        ToolTipService.ToolTip="Sorgenti"
                         Click="NavBridges_Click">
                         <FontIcon Glyph="&#xE703;" FontSize="18" />
                     </Button>
@@ -296,6 +296,7 @@
                                         <MenuFlyoutItem Text="Fissa / Rimuovi dai fissati" Click="RoomPin_Click" />
                                         <MenuFlyoutItem Text="Archivia / Ripristina" Click="RoomArchive_Click" />
                                         <MenuFlyoutItem Text="Segna come non letta / letta" Click="RoomMarkUnread_Click" />
+                                        <MenuFlyoutItem Text="Attiva / Disattiva Incognito" Click="RoomIncognito_Click" />
                                     </MenuFlyout>
                                 </Grid.ContextFlyout>
 
@@ -547,6 +548,12 @@
                                         Text="🔒 Cifrata E2EE"
                                         FontSize="11"
                                         Foreground="{ThemeResource ConfluoTextSecondaryBrush}"
+                                        Visibility="Collapsed" />
+                                    <TextBlock
+                                        x:Name="ChatHeaderIncognitoText"
+                                        Text="🕶 Incognito"
+                                        FontSize="11"
+                                        Foreground="{ThemeResource ConfluoPrimaryBrush}"
                                         Visibility="Collapsed" />
                                     <TextBlock
                                         x:Name="ChatHeaderMembersText"

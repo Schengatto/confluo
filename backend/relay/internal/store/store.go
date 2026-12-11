@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 )
@@ -207,6 +208,23 @@ func (s *Store) GetBySlug(slug string) (Account, bool) {
 	defer s.mu.RUnlock()
 	acc, ok := s.accounts[slug]
 	return acc, ok
+}
+
+// List returns a copy of all accounts sorted by creation time (newest first).
+func (s *Store) List() []Account {
+	s.mu.RLock()
+	list := make([]Account, 0, len(s.accounts))
+	for _, acc := range s.accounts {
+		list = append(list, acc)
+	}
+	s.mu.RUnlock()
+	sort.Slice(list, func(i, j int) bool {
+		if !list[i].CreatedAt.Equal(list[j].CreatedAt) {
+			return list[i].CreatedAt.After(list[j].CreatedAt)
+		}
+		return list[i].Slug < list[j].Slug
+	})
+	return list
 }
 
 func (s *Store) Authenticate(token string) (Account, bool) {

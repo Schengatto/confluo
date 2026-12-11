@@ -1,9 +1,16 @@
+using System.Runtime.InteropServices.WindowsRuntime;
+using Confluo.Core.Pairing;
 using Confluo.Core.Setup;
 using Confluo.Core.ViewModels;
+using Confluo.Windows.Services;
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage.Streams;
 using Windows.System;
 
 namespace Confluo.Windows.Views;
@@ -68,7 +75,7 @@ public sealed partial class LoginView : UserControl
         var statusText = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
-            Text = "Pronto a configurare Synapse + bridge Mautrix tramite backend/confluo_setup.py.",
+            Text = "Avvia il server base (Synapse + PostgreSQL). I singoli bridge (WhatsApp, Telegram, Signal, ecc.) vengono scaricati automaticamente quando li colleghi dalla schermata Sorgenti.",
         };
 
         targetCombo.SelectionChanged += (_, _) =>
@@ -142,7 +149,7 @@ public sealed partial class LoginView : UserControl
         }
         else
         {
-            var located = LocateLocalSetupScript();
+            var located = BackendSetupRunner.LocateLocalSetupScript();
             if (located is null)
             {
                 ErrorInfoBar.Title = "Script backend non trovato";
@@ -159,7 +166,7 @@ public sealed partial class LoginView : UserControl
             AccessMode: mode,
             Domain: mode == BackendAccessMode.Relay ? string.Empty : domainBox.Text.Trim(),
             AdminUser: userBox.Text.Trim(),
-            Profiles: new[] { "whatsapp" });
+            Profiles: null);
 
         ErrorInfoBar.IsOpen = false;
         LoginButton.IsEnabled = false;
@@ -231,6 +238,13 @@ public sealed partial class LoginView : UserControl
 
             if (readyEvent is not null)
             {
+                var settingsStore = new WindowsSettingsStore();
+                var currentSettings = settingsStore.Load();
+                settingsStore.Save(currentSettings with
+                {
+                    BackendIsSsh = isSsh,
+                    BackendSshHost = isSsh ? targetValue : string.Empty,
+                });
                 await ShowSetupReadyDialogAsync(readyEvent);
             }
         }
@@ -248,28 +262,6 @@ public sealed partial class LoginView : UserControl
             LoginProgress.Visibility = Visibility.Collapsed;
             LoginButtonText.Text = "Accedi a Confluo";
         }
-    }
-
-    private static string? LocateLocalSetupScript()
-    {
-        var roots = new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() };
-        foreach (var root in roots)
-        {
-            if (string.IsNullOrWhiteSpace(root))
-            {
-                continue;
-            }
-            var dir = new DirectoryInfo(root);
-            for (var depth = 0; depth < 8 && dir is not null; depth++, dir = dir.Parent)
-            {
-                var candidate = Path.Combine(dir.FullName, "backend", "confluo_setup.py");
-                if (File.Exists(candidate))
-                {
-                    return candidate;
-                }
-            }
-        }
-        return null;
     }
 
     private async Task ShowSetupReadyDialogAsync(BackendSetupEvent ready)
@@ -296,6 +288,34 @@ public sealed partial class LoginView : UserControl
         }
         if (!string.IsNullOrWhiteSpace(ready.PairingUri))
         {
+            try
+            {
+                var pngBytes = PairingUri.RenderQrPng(ready.PairingUri);
+                using var stream = new InMemoryRandomAccessStream();
+                await stream.WriteAsync(pngBytes.AsBuffer());
+                stream.Seek(0);
+                var bmp = new BitmapImage();
+                await bmp.SetSourceAsync(stream);
+                infoPanel.Children.Add(new Border
+                {
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Background = new SolidColorBrush(Colors.White),
+                    CornerRadius = new CornerRadius(12),
+                    Padding = new Thickness(10),
+                    Child = new Image
+                    {
+                        Source = bmp,
+                        Width = 180,
+                        Height = 180,
+                        Stretch = Stretch.Uniform,
+                    },
+                });
+            }
+            catch
+            {
+                // Fallback to text box below if QR rendering fails.
+            }
+
             infoPanel.Children.Add(new TextBox
             {
                 Header = "Link di pairing mobile (valido 5 minuti)",

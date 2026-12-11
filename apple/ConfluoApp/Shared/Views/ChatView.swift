@@ -132,6 +132,13 @@ public struct ChatView: View {
                             .foregroundStyle(ConfluoColors.success)
                             .help("Stanza cifrata end-to-end")
                     }
+
+                    if store.isRoomIncognito(room.id) {
+                        Image(systemName: "eye.slash.fill")
+                            .font(.caption2)
+                            .foregroundStyle(ConfluoColors.primaryBright)
+                            .help("Modalità Incognito attiva")
+                    }
                 }
 
                 if !typingUsers.isEmpty {
@@ -153,6 +160,42 @@ public struct ChatView: View {
             }
 
             Spacer()
+
+            if store.isRoomIncognito(room.id) && room.hasUnread {
+                Button("Segna letta") {
+                    store.markRoomExplicitlyRead(roomId: room.id)
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.bordered)
+                .tint(ConfluoColors.primary)
+            }
+
+            Menu {
+                Button {
+                    store.toggleRoomIncognito(roomId: room.id)
+                } label: {
+                    Label(
+                        store.incognitoGlobal
+                            ? "Incognito attivo (globale)"
+                            : (store.isRoomIncognito(room.id) ? "Disattiva Incognito" : "Attiva Incognito"),
+                        systemImage: "eye.slash"
+                    )
+                }
+                .disabled(store.incognitoGlobal)
+
+                if store.isRoomIncognito(room.id) {
+                    Button {
+                        store.markRoomExplicitlyRead(roomId: room.id)
+                    } label: {
+                        Label("Segna come letta", systemImage: "envelope.open")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.title3)
+                    .foregroundStyle(ConfluoColors.textSecondary)
+            }
+            .buttonStyle(.plain)
 
             SyncStatusPill(status: store.syncStatus)
         }

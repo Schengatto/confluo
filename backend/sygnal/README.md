@@ -17,11 +17,11 @@ Questo servizio è il gateway push centrale per l'app Confluo distribuita su Pla
    ```bash
    docker compose up -d
    ```
-4. Esponi in HTTPS (es. con Caddy) `https://push.farnararo.it/_matrix/push/v1/notify` verso `127.0.0.1:5000`:
+4. Esponi in HTTPS (es. con Caddy) `https://push.getconfluo.it/_matrix/push/v1/notify` verso `127.0.0.1:5000`:
    ```caddyfile
-   push.farnararo.it {
+   push.getconfluo.it {
        reverse_proxy 127.0.0.1:5000
    }
    ```
 
-Se usi un dominio diverso da `push.farnararo.it`, imposta `CONFLUO_SYGNAL_URL=https://<tuo-dominio>/_matrix/push/v1/notify` al momento della build Gradle.
+Se usi un dominio diverso da `push.getconfluo.it`, imposta `CONFLUO_SYGNAL_URL=https://<tuo-dominio>/_matrix/push/v1/notify` al momento della build Gradle.

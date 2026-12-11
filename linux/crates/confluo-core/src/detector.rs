@@ -278,8 +278,12 @@ impl BridgeNetworkDetector {
     }
 
     /// Detects the user's own bridge ghost user IDs across 1:1 / small DM rooms per network.
-    /// A ghost that appears in >= 2 distinct DM member sets and is the sole maximum leader
-    /// for that network is the local user's own puppeted ghost.
+    ///
+    /// A network can have more than one own ghost for the local user (for example, WhatsApp
+    /// migrating between a phone-number ghost `@whatsapp_39...` and a LID ghost
+    /// `@whatsapp_lid-...`). After deduplicating identical sets and dropping strict subsets
+    /// (so a duplicate room where only the peer spoke cannot inflate the peer's count), any
+    /// ghost appearing in >= 2 distinct maximal DM member sets is treated as an own ghost.
     pub fn find_own_bridge_ghost_ids(
         dm_ghosts_by_network: &HashMap<BridgeNetwork, Vec<BTreeSet<String>>>,
     ) -> HashSet<String> {
@@ -287,31 +291,32 @@ impl BridgeNetworkDetector {
         for room_ghost_sets in dm_ghosts_by_network.values() {
             let mut distinct_sets: Vec<&BTreeSet<String>> = Vec::new();
             for set in room_ghost_sets {
-                if !distinct_sets.iter().any(|existing| *existing == set) {
+                if !set.is_empty() && !distinct_sets.iter().any(|existing| *existing == set) {
                     distinct_sets.push(set);
                 }
             }
-            if distinct_sets.len() < 2 {
+            let maximal_sets: Vec<&BTreeSet<String>> = distinct_sets
+                .iter()
+                .copied()
+                .filter(|candidate| {
+                    !distinct_sets
+                        .iter()
+                        .any(|other| other.len() > candidate.len() && candidate.is_subset(other))
+                })
+                .collect();
+            if maximal_sets.len() < 2 {
                 continue;
             }
             let mut counts: HashMap<&str, usize> = HashMap::new();
-            for ghosts in distinct_sets {
-                for uid in ghosts {
+            for ghosts in &maximal_sets {
+                for uid in *ghosts {
                     *counts.entry(uid.as_str()).or_insert(0) += 1;
                 }
             }
-            let Some(&max_count) = counts.values().max() else {
-                continue;
-            };
-            if max_count < 2 {
-                continue;
-            }
-            let leaders: Vec<&str> = counts
-                .into_iter()
-                .filter_map(|(uid, count)| if count == max_count { Some(uid) } else { None })
-                .collect();
-            if leaders.len() == 1 {
-                result.insert(leaders[0].to_string());
+            for (uid, count) in counts {
+                if count >= 2 {
+                    result.insert(uid.to_string());
+                }
             }
         }
         result
@@ -444,6 +449,57 @@ mod tests {
         );
         let own = BridgeNetworkDetector::find_own_bridge_ghost_ids(&by_net);
         assert_eq!(own, HashSet::from(["@whatsapp_39333:hs".to_string()]));
+    }
+
+    #[test]
+    fn detects_multiple_own_bridge_ghosts_for_same_network() {
+        let mut by_net: HashMap<BridgeNetwork, Vec<BTreeSet<String>>> = HashMap::new();
+        by_net.insert(
+            BridgeNetwork::WhatsApp,
+            vec![
+                BTreeSet::from([
+                    "@whatsapp_39333:hs".to_string(),
+                    "@whatsapp_barbara:hs".to_string(),
+                ]),
+                BTreeSet::from([
+                    "@whatsapp_39333:hs".to_string(),
+                    "@whatsapp_pietro:hs".to_string(),
+                ]),
+                BTreeSet::from([
+                    "@whatsapp_lid-108293355778217:hs".to_string(),
+                    "@whatsapp_carlo:hs".to_string(),
+                ]),
+                BTreeSet::from([
+                    "@whatsapp_lid-108293355778217:hs".to_string(),
+                    "@whatsapp_davide:hs".to_string(),
+                ]),
+            ],
+        );
+        let own = BridgeNetworkDetector::find_own_bridge_ghost_ids(&by_net);
+        assert_eq!(
+            own,
+            HashSet::from([
+                "@whatsapp_39333:hs".to_string(),
+                "@whatsapp_lid-108293355778217:hs".to_string(),
+            ])
+        );
+    }
+
+    #[test]
+    fn ignores_strict_subset_duplicate_room_where_only_peer_spoke() {
+        let mut by_net: HashMap<BridgeNetwork, Vec<BTreeSet<String>>> = HashMap::new();
+        by_net.insert(
+            BridgeNetwork::Vinted,
+            vec![
+                BTreeSet::from(["@vinted_peer:hs".to_string()]),
+                BTreeSet::from([
+                    "@vinted_me:hs".to_string(),
+                    "@vinted_peer:hs".to_string(),
+                ]),
+            ],
+        );
+        let own = BridgeNetworkDetector::find_own_bridge_ghost_ids(&by_net);
+        assert!(own.is_empty());
     }
 
     #[test]

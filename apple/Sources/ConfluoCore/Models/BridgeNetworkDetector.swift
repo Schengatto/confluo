@@ -220,20 +220,23 @@ public enum BridgeNetworkDetector {
         var result: Set<String> = []
         for roomGhostSets in dmGhostsByNetwork.values {
             var distinctSets: [Set<String>] = []
-            for set in roomGhostSets where !distinctSets.contains(set) {
+            for set in roomGhostSets where !set.isEmpty && !distinctSets.contains(set) {
                 distinctSets.append(set)
             }
-            guard distinctSets.count >= 2 else { continue }
+            let maximalSets = distinctSets.filter { candidate in
+                !distinctSets.contains { other in
+                    other.count > candidate.count && candidate.isSubset(of: other)
+                }
+            }
+            guard maximalSets.count >= 2 else { continue }
             var counts: [String: Int] = [:]
-            for ghosts in distinctSets {
+            for ghosts in maximalSets {
                 for uid in ghosts {
                     counts[uid, default: 0] += 1
                 }
             }
-            guard let maxCount = counts.values.max(), maxCount >= 2 else { continue }
-            let leaders = counts.compactMap { $0.value == maxCount ? $0.key : nil }
-            if leaders.count == 1, let leader = leaders.first {
-                result.insert(leader)
+            for (uid, count) in counts where count >= 2 {
+                result.insert(uid)
             }
         }
         return result

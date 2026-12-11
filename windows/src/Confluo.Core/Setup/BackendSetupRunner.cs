@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Confluo.Core.Models;
 
 namespace Confluo.Core.Setup;
 
@@ -91,6 +92,86 @@ public static class BackendSetupRunner
         return ("ssh", new[] { "-o", "BatchMode=yes", "--", req.ScriptOrRemoteTarget.Trim(), remoteCmd });
     }
 
+    public static string? DockerProfileFor(BridgeNetwork network) => network switch
+    {
+        BridgeNetwork.WhatsApp => "whatsapp",
+        BridgeNetwork.Telegram => "telegram",
+        BridgeNetwork.Signal => "signal",
+        BridgeNetwork.Messenger => "meta",
+        BridgeNetwork.Instagram => "instagram",
+        BridgeNetwork.Discord => "discord",
+        BridgeNetwork.LinkedIn => "linkedin",
+        BridgeNetwork.GoogleMessages => "gmessages",
+        BridgeNetwork.Slack => "slack",
+        BridgeNetwork.Subito or BridgeNetwork.Vinted or BridgeNetwork.Ebay
+            or BridgeNetwork.Wallapop or BridgeNetwork.Airbnb => "custom",
+        BridgeNetwork.Claude or BridgeNetwork.ChatGpt
+            or BridgeNetwork.Grok or BridgeNetwork.Muse => "ai",
+        _ => null,
+    };
+
+    public static string? LocateLocalSetupScript()
+    {
+        var roots = new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() };
+        foreach (var root in roots)
+        {
+            if (string.IsNullOrWhiteSpace(root))
+            {
+                continue;
+            }
+            var dir = new DirectoryInfo(root);
+            for (var depth = 0; depth < 8 && dir is not null; depth++, dir = dir.Parent)
+            {
+                var candidate = Path.Combine(dir.FullName, "backend", "confluo_setup.py");
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+        return null;
+    }
+
+    public static bool IsLocalBackendConfigured(string scriptPath)
+    {
+        var dir = Path.GetDirectoryName(scriptPath);
+        if (string.IsNullOrEmpty(dir))
+        {
+            return false;
+        }
+        return File.Exists(Path.Combine(dir, ".env"))
+            && File.Exists(Path.Combine(dir, "data", "synapse", "homeserver.yaml"));
+    }
+
+    public static (string FileName, IReadOnlyList<string> Arguments) BuildAddProfileCommand(
+        bool isSshRemote,
+        string scriptOrRemoteTarget,
+        string profile)
+    {
+        var pyArgs = new[] { "--add-profile", profile.Trim().ToLowerInvariant(), "--json-events" };
+        if (!isSshRemote)
+        {
+            var args = new List<string> { scriptOrRemoteTarget };
+            args.AddRange(pyArgs);
+            return ("python", args);
+        }
+
+        var remoteCmd = "python3 \"$HOME/confluo/backend/confluo_setup.py\" " +
+            string.Join(" ", pyArgs.Select(ShellQuote));
+        return ("ssh", new[] { "-o", "BatchMode=yes", "--", scriptOrRemoteTarget.Trim(), remoteCmd });
+    }
+
+    public static Task AddProfileAsync(
+        bool isSshRemote,
+        string scriptOrRemoteTarget,
+        string profile,
+        Action<BackendSetupEvent> onEvent,
+        CancellationToken ct = default)
+    {
+        var (fileName, arguments) = BuildAddProfileCommand(isSshRemote, scriptOrRemoteTarget, profile);
+        return RunProcessAsync(isSshRemote, fileName, arguments, onEvent, ct);
+    }
+
     public static BackendSetupEvent? ParseEventLine(string line)
     {
         var trimmed = (line ?? string.Empty).Trim();
@@ -108,13 +189,23 @@ public static class BackendSetupRunner
         }
     }
 
-    public static async Task RunAsync(
+    public static Task RunAsync(
         BackendSetupRequest req,
         Action<BackendSetupEvent> onEvent,
         CancellationToken ct = default)
     {
         var (fileName, arguments) = BuildCommand(req);
-        using var proc = StartProcessWithPythonFallback(req.IsSshRemote, fileName, arguments);
+        return RunProcessAsync(req.IsSshRemote, fileName, arguments, onEvent, ct);
+    }
+
+    private static async Task RunProcessAsync(
+        bool isSshRemote,
+        string fileName,
+        IReadOnlyList<string> arguments,
+        Action<BackendSetupEvent> onEvent,
+        CancellationToken ct)
+    {
+        using var proc = StartProcessWithPythonFallback(isSshRemote, fileName, arguments);
 
         var stderrTask = proc.StandardError.ReadToEndAsync(ct);
 

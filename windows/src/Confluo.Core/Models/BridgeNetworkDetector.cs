@@ -307,19 +307,23 @@ public static class BridgeNetworkDetector
             var distinctSets = new List<HashSet<string>>();
             foreach (var set in roomGhostSets)
             {
-                if (!distinctSets.Any(existing => existing.SetEquals(set)))
+                if (set.Count > 0 && !distinctSets.Any(existing => existing.SetEquals(set)))
                 {
                     distinctSets.Add(set);
                 }
             }
 
-            if (distinctSets.Count < 2)
+            var maximalSets = distinctSets
+                .Where(candidate => !distinctSets.Any(other =>
+                    other.Count > candidate.Count && candidate.IsSubsetOf(other)))
+                .ToList();
+            if (maximalSets.Count < 2)
             {
                 continue;
             }
 
             var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-            foreach (var ghosts in distinctSets)
+            foreach (var ghosts in maximalSets)
             {
                 foreach (var uid in ghosts)
                 {
@@ -327,24 +331,12 @@ public static class BridgeNetworkDetector
                 }
             }
 
-            if (counts.Count == 0)
+            foreach (var (uid, count) in counts)
             {
-                continue;
-            }
-
-            var maxCount = counts.Values.Max();
-            if (maxCount < 2)
-            {
-                continue;
-            }
-
-            var leaders = counts
-                .Where(kv => kv.Value == maxCount)
-                .Select(kv => kv.Key)
-                .ToList();
-            if (leaders.Count == 1)
-            {
-                result.Add(leaders[0]);
+                if (count >= 2)
+                {
+                    result.Add(uid);
+                }
             }
         }
 

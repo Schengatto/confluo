@@ -259,6 +259,8 @@ public enum BridgeNetwork: String, CaseIterable, Codable, Hashable, Sendable, Id
     /// Marketplace networks that support an in-app web login flow via `BridgeWebViewSheet`.
     public var webLoginURL: URL? {
         switch self {
+        case .linkedin: return URL(string: "https://www.linkedin.com/login")
+        case .messenger: return URL(string: "https://www.facebook.com/login")
         case .subito: return URL(string: "https://areariservata.subito.it/login")
         case .vinted: return URL(string: "https://www.vinted.it/member/signup/select_type")
         case .ebay: return URL(string: "https://signin.ebay.it/ws/eBayISAPI.dll?SignIn")

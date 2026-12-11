@@ -42,7 +42,7 @@ impl LoginView {
         let logo = build_logo_image(72);
         let title = gtk4::Label::new(Some("Confluo"));
         title.add_css_class("title-1");
-        let subtitle = gtk4::Label::new(Some("Tutte le tue chat e i bridge Mautrix in un solo posto"));
+        let subtitle = gtk4::Label::new(Some("Tutte le tue chat e sorgenti in un solo posto"));
         subtitle.add_css_class("confluo-muted");
         subtitle.set_wrap(true);
         subtitle.set_justify(gtk4::Justification::Center);
@@ -223,7 +223,7 @@ fn present_setup_wizard(
     content.set_margin_end(18);
 
     let intro = gtk4::Label::new(Some(
-        "Avvia lo stack Docker Confluo (Synapse + bridge Mautrix) su questo PC o su un server remoto via SSH.",
+        "Avvia il server base Confluo (Synapse + PostgreSQL) su questo PC o su un server remoto via SSH. I singoli bridge vengono scaricati automaticamente quando li colleghi dalla schermata Sorgenti.",
     ));
     intro.set_wrap(true);
     intro.set_xalign(0.0);
@@ -266,14 +266,9 @@ fn present_setup_wizard(
         .title("Username admin")
         .text("lorenzo")
         .build();
-    let profiles_entry = adw::EntryRow::builder()
-        .title("Bridge iniziali")
-        .text("whatsapp,telegram,push")
-        .build();
     access_group.add(&access_row);
     access_group.add(&domain_row);
     access_group.add(&user_entry);
-    access_group.add(&profiles_entry);
     content.append(&access_group);
 
     {
@@ -323,15 +318,21 @@ fn present_setup_wizard(
                 1 => AccessMode::Tailscale,
                 _ => AccessMode::Domain,
             };
-            let target = if target_row.selected() == 0 {
+            let is_ssh_target = target_row.selected() == 1;
+            let ssh_dest_for_save = if is_ssh_target {
+                ssh_host_row.text().trim().to_string()
+            } else {
+                String::new()
+            };
+            let target = if !is_ssh_target {
                 let Some(script_path) = locate_local_setup_script() else {
                     status_ref.set_text("Script backend/confluo_setup.py non trovato in locale.");
                     return;
                 };
                 SetupTarget::LocalDocker { script_path }
             } else {
-                let dest = ssh_host_row.text().to_string();
-                if dest.trim().is_empty() {
+                let dest = ssh_dest_for_save.clone();
+                if dest.is_empty() {
                     status_ref.set_text("Inserisci l'host SSH (es. user@server).");
                     return;
                 }
@@ -341,20 +342,13 @@ fn present_setup_wizard(
                 }
             };
 
-            let profiles: Vec<String> = profiles_entry
-                .text()
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-
             let req = BackendSetupRequest {
                 target,
                 access_mode,
                 domain: domain_row.text().to_string(),
                 admin_user: user_entry.text().to_string(),
                 admin_password: String::new(),
-                profiles,
+                profiles: Vec::new(),
                 relay_url: "https://relay.getconfluo.it".into(),
             };
 
@@ -382,6 +376,7 @@ fn present_setup_wizard(
             let user_ui = username_row.clone();
             let pass_ui = password_row.clone();
             let dlg_ui = dialog_ref.clone();
+            let ctx_save = ctx.clone();
 
             gtk4::glib::spawn_future_local(async move {
                 while let Some(item) = rx.recv().await {
@@ -400,6 +395,11 @@ fn present_setup_wizard(
                             user_ui.set_text(&username);
                             if !admin_password.is_empty() {
                                 pass_ui.set_text(&admin_password);
+                            }
+                            if let Ok(mut data) = ctx_save.data.lock() {
+                                data.settings.backend_is_ssh = is_ssh_target;
+                                data.settings.backend_ssh_host = ssh_dest_for_save.clone();
+                                let _ = data.settings.save();
                             }
                             status_ui.set_text("Server pronto! Campi di accesso compilati.");
                             dlg_ui.close();

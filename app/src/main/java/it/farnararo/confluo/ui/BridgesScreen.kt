@@ -19,10 +19,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -105,30 +108,36 @@ fun BridgesScreen(
     onStartWizard: (BridgeStatus) -> Unit,
     onSwitchWizardToLink: () -> Unit,
     onSendWizardCommand: (String) -> Unit,
+    onRetryWizard: () -> Unit = {},
     onCloseWizard: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf<BridgeCategory?>(null) }
     var aiDisconnectTarget by remember { mutableStateOf<BridgeStatus?>(null) }
-    val filtered = remember(bridges, query) {
-        if (query.isBlank()) bridges
-        else bridges.filter {
-            it.network.displayName.contains(query, ignoreCase = true) ||
-                it.botUserId.contains(query, ignoreCase = true)
-        }
-    }
-    val grouped = remember(filtered) {
-        val order = listOf(
+    val displayCategories = remember {
+        listOf(
             BridgeCategory.MESSAGING,
             BridgeCategory.SOCIAL,
             BridgeCategory.MARKETPLACE,
             BridgeCategory.AI,
         )
-        order.mapNotNull { cat ->
+    }
+    val filtered = remember(bridges, query, selectedCategory) {
+        bridges.filter { bridge ->
+            val matchesCategory = selectedCategory == null || bridge.network.category == selectedCategory
+            val matchesQuery = query.isBlank() ||
+                bridge.network.displayName.contains(query, ignoreCase = true) ||
+                bridge.network.category.label.contains(query, ignoreCase = true)
+            matchesCategory && matchesQuery
+        }
+    }
+    val grouped = remember(filtered, displayCategories) {
+        displayCategories.mapNotNull { cat ->
             val list = filtered
                 .filter { it.network.category == cat }
                 .sortedWith(
                     compareBy<BridgeStatus> { it.isWorkInProgress }
-                        .thenBy { it.isConnected },
+                        .thenBy { !it.isConnected },
                 )
             if (list.isEmpty()) null else cat to list
         }
@@ -151,7 +160,7 @@ fun BridgesScreen(
                     }
                 },
                 title = {
-                    Text("Collega i tuoi account", color = ConfluoTextPrimary, fontWeight = FontWeight.Bold)
+                    Text("Sorgenti", color = ConfluoTextPrimary, fontWeight = FontWeight.Bold)
                 },
             )
         },
@@ -184,9 +193,31 @@ fun BridgesScreen(
                     color = ConfluoSuccess,
                 )
                 StatusCounterChip(
-                    label = "$availableCount non collegati",
+                    label = "$availableCount disponibili",
                     color = ConfluoPrimary,
                 )
+            }
+
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item(key = "cat_all") {
+                    CategoryFilterChip(
+                        label = "Tutti",
+                        selected = selectedCategory == null,
+                        onClick = { selectedCategory = null },
+                    )
+                }
+                items(displayCategories, key = { it.name }) { cat ->
+                    CategoryFilterChip(
+                        label = cat.label,
+                        selected = selectedCategory == cat,
+                        onClick = {
+                            selectedCategory = if (selectedCategory == cat) null else cat
+                        },
+                    )
+                }
             }
 
             val syncingBridges = remember(bridges, initialSyncState) {
@@ -266,10 +297,7 @@ fun BridgesScreen(
             state = wizardState,
             onSendCommand = onSendWizardCommand,
             onSwitchToLink = onSwitchWizardToLink,
-            onOpenBotChat = { roomId ->
-                onCloseWizard()
-                onOpenBotRoom(roomId)
-            },
+            onRetry = onRetryWizard,
             onDismiss = onCloseWizard,
         )
     }
@@ -328,6 +356,31 @@ private fun StatusCounterChip(label: String, color: Color) {
 }
 
 @Composable
+private fun CategoryFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        color = if (selected) ConfluoPrimary else ConfluoSurfaceElevated,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(
+            1.dp,
+            if (selected) ConfluoPrimary else ConfluoTextSecondary.copy(alpha = 0.25f),
+        ),
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.White else ConfluoTextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
 private fun BridgeAccountCard(
     bridge: BridgeStatus,
     onOpenBotRoom: (String) -> Unit,
@@ -345,13 +398,34 @@ private fun BridgeAccountCard(
         else -> ConfluoSurfaceElevated
     }
 
+    val cardAction: (() -> Unit)? = when {
+        bridge.isWorkInProgress -> null
+        bridge.network.category == BridgeCategory.AI -> {
+            if (bridge.isConnected && bridge.roomId != null) {
+                { onOpenBotRoom(bridge.roomId) }
+            } else {
+                { onConnectAiBot(bridge.botUserId, bridge.network.displayName) }
+            }
+        }
+        else -> {
+            { onStartWizard(bridge) }
+        }
+    }
+
     Surface(
         color = cardColor,
         shape = RoundedCornerShape(14.dp),
         border = border,
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (bridge.isWorkInProgress) 0.5f else 1f),
+            .alpha(if (bridge.isWorkInProgress) 0.5f else 1f)
+            .then(
+                if (cardAction != null) {
+                    Modifier.clickable(onClick = cardAction)
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -537,7 +611,7 @@ private fun BridgeWizardDialog(
     state: BridgeWizardState,
     onSendCommand: (String) -> Unit,
     onSwitchToLink: () -> Unit,
-    onOpenBotChat: (String) -> Unit,
+    onRetry: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var inputText by remember(state.step, state.botMessage) { mutableStateOf("") }
@@ -612,16 +686,7 @@ private fun BridgeWizardDialog(
                                 ) {
                                     Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text(if (syncSent) "Sincronizzazione inviata" else "Sincronizza chat")
-                                }
-                            }
-                            if (state.roomId != null) {
-                                OutlinedButton(
-                                    onClick = { onOpenBotChat(state.roomId) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text("Apri chat con il bot")
+                                    Text(if (syncSent) "Sincronizzazione avviata" else "Sincronizza chat")
                                 }
                             }
                             TextButton(
@@ -734,7 +799,7 @@ private fun BridgeWizardDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    "Altri metodi (cookie / web)",
+                                    "Altri metodi di accesso",
                                     color = ConfluoTextSecondary,
                                     fontSize = 12.sp,
                                 )
@@ -773,9 +838,9 @@ private fun BridgeWizardDialog(
                         CircularProgressIndicator(color = ConfluoPrimary)
                         Text(
                             text = if (state.step == WizardStep.CONNECTING_ROOM) {
-                                "Apertura collegamento..."
+                                "Preparazione collegamento con ${network.displayName}..."
                             } else {
-                                "In attesa di risposta..."
+                                "Connessione con ${network.displayName} in corso..."
                             },
                             color = ConfluoTextSecondary,
                             fontSize = 13.sp,
@@ -803,7 +868,7 @@ private fun BridgeWizardDialog(
                             }
                         }
                         Text(
-                            text = state.botMessage ?: "Inquadra il QR code con ${network.displayName}",
+                            text = "Apri ${network.displayName} sul telefono e inquadra questo codice QR.",
                             color = ConfluoTextSecondary,
                             fontSize = 13.sp,
                         )
@@ -817,451 +882,407 @@ private fun BridgeWizardDialog(
 
                     WizardStep.BOT_PROMPT -> {
                         val botText = state.botMessage.orEmpty()
-                        val pairingCode = remember(botText) { extractPairingCode(botText) }
+                        val parsed = remember(network, botText) {
+                            BridgePromptParser.parse(network, botText)
+                        }
                         val clipboardManager = LocalClipboardManager.current
-                        var copied by remember(pairingCode) { mutableStateOf(false) }
+                        val context = LocalContext.current
+                        var selectedCountry by remember { mutableStateOf(PhoneCountryCodes.inferDefaultCountry(context)) }
+                        var showCountryPicker by remember { mutableStateOf(false) }
 
-                        if (pairingCode != null) {
-                            Surface(
-                                color = ConfluoPrimary.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, ConfluoPrimary.copy(alpha = 0.45f)),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        val submitInput: (Boolean) -> Unit = { isPhone ->
+                            val payload = if (isPhone) {
+                                PhoneCountryCodes.composePhoneNumber(selectedCountry.dialCode, inputText)
+                            } else {
+                                inputText.trim()
+                            }
+                            if (payload.isNotBlank()) {
+                                onSendCommand(payload)
+                                inputText = ""
+                            }
+                        }
+
+                        when (parsed) {
+                            is SourceWizardPrompt.PairingCode -> {
+                                var copied by remember(parsed.code) { mutableStateOf(false) }
+                                Surface(
+                                    color = ConfluoPrimary.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, ConfluoPrimary.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier.fillMaxWidth(),
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                     ) {
-                                        SelectionContainer {
-                                            Text(
-                                                text = pairingCode,
-                                                color = ConfluoTextPrimary,
-                                                fontFamily = FontFamily.Monospace,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 20.sp,
-                                                letterSpacing = 1.5.sp,
-                                            )
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                clipboardManager.setText(AnnotatedString(pairingCode))
-                                                copied = true
-                                            },
-                                            shape = RoundedCornerShape(8.dp),
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier.fillMaxWidth(),
                                         ) {
-                                            Icon(
-                                                imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
-                                                contentDescription = "Copia codice",
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(if (copied) "Copiato" else "Copia")
+                                            SelectionContainer {
+                                                Text(
+                                                    text = parsed.code,
+                                                    color = ConfluoTextPrimary,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 20.sp,
+                                                    letterSpacing = 1.5.sp,
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    clipboardManager.setText(AnnotatedString(parsed.code))
+                                                    copied = true
+                                                },
+                                                shape = RoundedCornerShape(8.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+                                                    contentDescription = "Copia codice",
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(if (copied) "Copiato" else "Copia")
+                                            }
                                         }
-                                    }
-                                    if (network == BridgeNetwork.WHATSAPP) {
                                         Text(
-                                            text = "Apri WhatsApp → Dispositivi collegati → Collega un dispositivo → tocca «Collega con numero di telefono» in basso e incolla il codice.",
+                                            text = parsed.instruction,
                                             color = ConfluoTextSecondary,
                                             fontSize = 12.sp,
                                         )
                                     }
                                 }
-                            }
-                        }
-
-                        Surface(
-                            color = ConfluoSurfaceElevated,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            SelectionContainer {
-                                Text(
-                                    text = botText,
-                                    color = ConfluoTextPrimary,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.padding(12.dp),
-                                )
-                            }
-                        }
-                        val botLower = remember(botText) { botText.lowercase() }
-                        val isBrowserFallbackChoice = remember(botLower) {
-                            botLower.contains("continue in browser")
-                        }
-                        val isMessengerFlowChoice = remember(network, botLower) {
-                            network == BridgeNetwork.MESSENGER && botLower.contains("specify a login flow")
-                        }
-                        val messengerFlowOptions = remember(isMessengerFlowChoice, botLower) {
-                            if (!isMessengerFlowChoice) {
-                                emptyList()
-                            } else {
-                                listOf("facebook", "messenger").filter { botLower.contains(it) }
-                            }
-                        }
-                        val isCookiePrompt = remember(botLower) {
-                            !botLower.contains("specify a login flow") && (
-                                botLower.contains("cookie") ||
-                                    botLower.contains("li_at") ||
-                                    botLower.contains("jsessionid") ||
-                                    botLower.contains("curl") ||
-                                    botLower.contains("json")
-                                )
-                        }
-                        val ebayAuthUrl = remember(network, botText) {
-                            if (network != BridgeNetwork.EBAY) {
-                                null
-                            } else {
-                                Regex("""https://auth(?:\.sandbox)?\.ebay\.com/oauth2/authorize\?\S+""")
-                                    .find(botText)
-                                    ?.value
-                                    ?.trimEnd('.', ',', ';', ')', ']')
-                            }
-                        }
-                        val isEmailPrompt = remember(botLower, ebayAuthUrl) {
-                            !isCookiePrompt && ebayAuthUrl == null && (
-                                botLower.contains("email") ||
-                                    botLower.contains("username")
-                                )
-                        }
-                        val isPhonePrompt = remember(botText, isCookiePrompt, isEmailPrompt, ebayAuthUrl) {
-                            !isCookiePrompt && !isEmailPrompt && ebayAuthUrl == null &&
-                                PhoneCountryCodes.isPhoneNumberPrompt(botText)
-                        }
-                        val isCodePrompt = remember(botText, isCookiePrompt, ebayAuthUrl) {
-                            !isCookiePrompt && ebayAuthUrl == null &&
-                                PhoneCountryCodes.isVerificationCodePrompt(botText)
-                        }
-                        val isPasswordPrompt = remember(botText, isCookiePrompt, ebayAuthUrl) {
-                            !isCookiePrompt && ebayAuthUrl == null &&
-                                PhoneCountryCodes.isPasswordPrompt(botText)
-                        }
-                        val context = LocalContext.current
-                        var selectedCountry by remember { mutableStateOf(PhoneCountryCodes.inferDefaultCountry(context)) }
-                        var showCountryPicker by remember { mutableStateOf(false) }
-
-                        if (isBrowserFallbackChoice) {
-                            Button(
-                                onClick = { onSendCommand("Continue in browser") },
-                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Continua nel browser")
-                            }
-                            TextButton(
-                                onClick = { onSendCommand("Try email and password again") },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Riprova email e password", color = ConfluoTextSecondary, fontSize = 12.sp)
-                            }
-                        } else if (isPhonePrompt) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                OutlinedButton(
-                                    onClick = { showCountryPicker = true },
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text(
-                                        text = "${selectedCountry.flag} ${selectedCountry.dialCode}",
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = ConfluoTextPrimary,
+                                    CircularProgressIndicator(
+                                        color = ConfluoPrimary,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(14.dp),
                                     )
-                                    Icon(
-                                        imageVector = Icons.Default.ArrowDropDown,
-                                        contentDescription = "Cambia prefisso",
-                                        tint = ConfluoTextSecondary,
-                                        modifier = Modifier.size(18.dp),
+                                    Text(
+                                        text = "In attesa di conferma da ${network.displayName}...",
+                                        color = ConfluoTextSecondary,
+                                        fontSize = 12.sp,
                                     )
                                 }
-                                OutlinedTextField(
-                                    value = inputText,
-                                    onValueChange = { inputText = it },
-                                    label = { Text("Numero di telefono") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                    modifier = Modifier.weight(1f),
-                                )
                             }
-                            if (showCountryPicker) {
-                                CountryPickerDialog(
-                                    selected = selectedCountry,
-                                    onSelect = {
-                                        selectedCountry = it
-                                        showCountryPicker = false
-                                    },
-                                    onDismiss = { showCountryPicker = false },
+
+                            is SourceWizardPrompt.BrowserFallbackChoice -> {
+                                Text(
+                                    text = "Scegli come continuare l'accesso a ${network.displayName}:",
+                                    color = ConfluoTextSecondary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
-                            }
-                        } else if (messengerFlowOptions.isNotEmpty()) {
-                            messengerFlowOptions.forEach { flow ->
                                 Button(
-                                    onClick = { onSendCommand("login $flow") },
+                                    onClick = { onSendCommand("Continue in browser") },
                                     colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("Continua con $flow")
+                                    Text("Continua nel browser")
+                                }
+                                TextButton(
+                                    onClick = { onSendCommand("Try email and password again") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Riprova con email e password", color = ConfluoTextSecondary, fontSize = 12.sp)
                                 }
                             }
-                        } else if (isCookiePrompt && (network == BridgeNetwork.LINKEDIN || network == BridgeNetwork.MESSENGER)) {
-                            var showCookieWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
-                            Button(
-                                onClick = { showCookieWebView = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Apri browser ${network.displayName}")
-                            }
-                            if (showCookieWebView) {
-                                BridgeCookieWebViewDialog(
-                                    mode = if (network == BridgeNetwork.MESSENGER) {
-                                        BridgeCookieWebViewMode.MESSENGER
-                                    } else {
-                                        BridgeCookieWebViewMode.LINKEDIN
-                                    },
-                                    preferMessengerDomain = botLower.contains("messenger.com"),
-                                    onCapturedJson = { json ->
-                                        showCookieWebView = false
-                                        onSendCommand(json)
-                                    },
-                                    onDismiss = { showCookieWebView = false },
+
+                            is SourceWizardPrompt.MessengerFlowChoice -> {
+                                Text(
+                                    text = "Scegli il tipo di account con cui accedere:",
+                                    color = ConfluoTextSecondary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
+                                parsed.options.forEach { flow ->
+                                    val label = if (flow.equals("facebook", ignoreCase = true)) "Facebook" else "Messenger"
+                                    Button(
+                                        onClick = { onSendCommand("login $flow") },
+                                        colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("Continua con $label")
+                                    }
+                                }
                             }
-                        } else if (network == BridgeNetwork.EBAY && (ebayAuthUrl != null || isCookiePrompt)) {
-                            var showEbayWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
-                            Button(
-                                onClick = { showEbayWebView = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Apri browser eBay")
-                            }
-                            if (showEbayWebView) {
-                                EbayWebViewDialog(
-                                    authorizeUrl = ebayAuthUrl,
-                                    onCapturedJson = { json ->
-                                        showEbayWebView = false
-                                        onSendCommand("login $json")
-                                    },
-                                    onDismiss = { showEbayWebView = false },
+
+                            is SourceWizardPrompt.WebLogin -> {
+                                var showWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
+                                Text(
+                                    text = "Accedi al tuo account ${network.displayName} nel browser integrato. Il collegamento si completerà automaticamente.",
+                                    color = ConfluoTextSecondary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
+                                Button(
+                                    onClick = { showWebView = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Accedi a ${network.displayName}")
+                                }
+                                if (showWebView) {
+                                    when (network) {
+                                        BridgeNetwork.LINKEDIN, BridgeNetwork.MESSENGER -> {
+                                            BridgeCookieWebViewDialog(
+                                                mode = if (network == BridgeNetwork.MESSENGER) {
+                                                    BridgeCookieWebViewMode.MESSENGER
+                                                } else {
+                                                    BridgeCookieWebViewMode.LINKEDIN
+                                                },
+                                                preferMessengerDomain = parsed.preferMessengerDomain,
+                                                onCapturedJson = { json ->
+                                                    showWebView = false
+                                                    onSendCommand(json)
+                                                },
+                                                onDismiss = { showWebView = false },
+                                            )
+                                        }
+                                        BridgeNetwork.EBAY -> {
+                                            EbayWebViewDialog(
+                                                authorizeUrl = parsed.authorizeUrl,
+                                                onCapturedJson = { json ->
+                                                    showWebView = false
+                                                    onSendCommand("login $json")
+                                                },
+                                                onDismiss = { showWebView = false },
+                                            )
+                                        }
+                                        BridgeNetwork.SUBITO -> {
+                                            SubitoWebViewDialog(
+                                                onCapturedJson = { json ->
+                                                    showWebView = false
+                                                    onSendCommand("login $json")
+                                                },
+                                                onDismiss = { showWebView = false },
+                                            )
+                                        }
+                                        BridgeNetwork.VINTED -> {
+                                            VintedWebViewDialog(
+                                                onCapturedJson = { json ->
+                                                    showWebView = false
+                                                    onSendCommand("login $json")
+                                                },
+                                                onDismiss = { showWebView = false },
+                                            )
+                                        }
+                                        BridgeNetwork.AIRBNB -> {
+                                            AirbnbWebViewDialog(
+                                                onCapturedJson = { json ->
+                                                    showWebView = false
+                                                    onSendCommand("login $json")
+                                                },
+                                                onDismiss = { showWebView = false },
+                                            )
+                                        }
+                                        BridgeNetwork.WALLAPOP -> {
+                                            WallapopWebViewDialog(
+                                                onCapturedJson = { json ->
+                                                    showWebView = false
+                                                    onSendCommand("login $json")
+                                                },
+                                                onDismiss = { showWebView = false },
+                                            )
+                                        }
+                                        else -> Unit
+                                    }
+                                }
                             }
-                        } else if (isCookiePrompt && network == BridgeNetwork.SUBITO) {
-                            var showSubitoWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
-                            Button(
-                                onClick = { showSubitoWebView = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Apri browser Subito.it")
-                            }
-                            if (showSubitoWebView) {
-                                SubitoWebViewDialog(
-                                    onCapturedJson = { json ->
-                                        showSubitoWebView = false
-                                        onSendCommand("login $json")
-                                    },
-                                    onDismiss = { showSubitoWebView = false },
+
+                            is SourceWizardPrompt.PhoneInput -> {
+                                Text(
+                                    text = parsed.instruction,
+                                    color = ConfluoTextSecondary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { showCountryPicker = true },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
+                                    ) {
+                                        Text(
+                                            text = "${selectedCountry.flag} ${selectedCountry.dialCode}",
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = ConfluoTextPrimary,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowDropDown,
+                                            contentDescription = "Cambia prefisso",
+                                            tint = ConfluoTextSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    OutlinedTextField(
+                                        value = inputText,
+                                        onValueChange = { inputText = it },
+                                        label = { Text("Numero di telefono") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Phone,
+                                            imeAction = ImeAction.Done,
+                                        ),
+                                        keyboardActions = KeyboardActions(onDone = { submitInput(true) }),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                Button(
+                                    onClick = { submitInput(true) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Continua")
+                                }
+                                if (showCountryPicker) {
+                                    CountryPickerDialog(
+                                        selected = selectedCountry,
+                                        onSelect = {
+                                            selectedCountry = it
+                                            showCountryPicker = false
+                                        },
+                                        onDismiss = { showCountryPicker = false },
+                                    )
+                                }
                             }
-                        } else if (isCookiePrompt && network == BridgeNetwork.VINTED) {
-                            var showVintedWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
-                            Button(
-                                onClick = { showVintedWebView = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Apri browser Vinted")
-                            }
-                            if (showVintedWebView) {
-                                VintedWebViewDialog(
-                                    onCapturedJson = { json ->
-                                        showVintedWebView = false
-                                        onSendCommand("login $json")
-                                    },
-                                    onDismiss = { showVintedWebView = false },
+
+                            is SourceWizardPrompt.EmailOrUsername -> {
+                                Text(
+                                    text = parsed.instruction,
+                                    color = ConfluoTextSecondary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
-                            }
-                        } else if (isCookiePrompt && network == BridgeNetwork.AIRBNB) {
-                            var showAirbnbWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
-                            Button(
-                                onClick = { showAirbnbWebView = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Apri browser Airbnb")
-                            }
-                            if (showAirbnbWebView) {
-                                AirbnbWebViewDialog(
-                                    onCapturedJson = { json ->
-                                        showAirbnbWebView = false
-                                        onSendCommand("login $json")
-                                    },
-                                    onDismiss = { showAirbnbWebView = false },
+                                OutlinedTextField(
+                                    value = inputText,
+                                    onValueChange = { inputText = it },
+                                    label = { Text("Email o nome utente") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Email,
+                                        imeAction = ImeAction.Done,
+                                    ),
+                                    keyboardActions = KeyboardActions(onDone = { submitInput(false) }),
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
+                                Button(
+                                    onClick = { submitInput(false) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Continua")
+                                }
                             }
-                        } else if (isCookiePrompt && network == BridgeNetwork.WALLAPOP) {
-                            var showWallapopWebView by remember(state.step, state.botMessage) { mutableStateOf(true) }
-                            Button(
-                                onClick = { showWallapopWebView = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Apri browser Wallapop")
-                            }
-                            if (showWallapopWebView) {
-                                WallapopWebViewDialog(
-                                    onCapturedJson = { json ->
-                                        showWallapopWebView = false
-                                        onSendCommand("login $json")
-                                    },
-                                    onDismiss = { showWallapopWebView = false },
+
+                            is SourceWizardPrompt.Password -> {
+                                Text(
+                                    text = parsed.instruction,
+                                    color = ConfluoTextSecondary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
+                                OutlinedTextField(
+                                    value = inputText,
+                                    onValueChange = { inputText = it },
+                                    label = { Text(if (parsed.isTwoFactor) "Password 2FA" else "Password") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Password,
+                                        imeAction = ImeAction.Done,
+                                    ),
+                                    keyboardActions = KeyboardActions(onDone = { submitInput(false) }),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Button(
+                                    onClick = { submitInput(false) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Accedi")
+                                }
                             }
-                        } else if (isCookiePrompt) {
-                            OutlinedTextField(
-                                value = inputText,
-                                onValueChange = { inputText = it },
-                                label = { Text("Cookie / cURL / JSON") },
-                                minLines = 3,
-                                maxLines = 6,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        } else if (isEmailPrompt) {
-                            OutlinedTextField(
-                                value = inputText,
-                                onValueChange = { inputText = it },
-                                label = { Text("Email o username") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        } else if (isPasswordPrompt) {
-                            val passwordLabel = if (
-                                botLower.contains("2fa") || botLower.contains("two-factor")
-                            ) {
-                                "Password 2FA"
-                            } else {
-                                "Password"
-                            }
-                            OutlinedTextField(
-                                value = inputText,
-                                onValueChange = { inputText = it },
-                                label = { Text(passwordLabel) },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        } else if (isCodePrompt) {
-                            if (network == BridgeNetwork.TELEGRAM) {
+
+                            is SourceWizardPrompt.VerificationCode -> {
                                 Surface(
                                     color = ConfluoPrimary.copy(alpha = 0.12f),
                                     shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, ConfluoPrimary.copy(alpha = 0.4f)),
+                                    border = BorderStroke(1.dp, ConfluoPrimary.copy(alpha = 0.35f)),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
-                                        text = "Apri l'app Telegram sul telefono: troverai un messaggio di servizio con il codice/token di accesso. Inseriscilo qui sotto.",
+                                        text = parsed.instruction,
                                         color = ConfluoTextPrimary,
                                         fontSize = 12.sp,
                                         modifier = Modifier.padding(12.dp),
                                     )
                                 }
-                            }
-                            OutlinedTextField(
-                                value = inputText,
-                                onValueChange = { inputText = it },
-                                label = {
-                                    Text(
-                                        if (network == BridgeNetwork.TELEGRAM) "Codice / Token Telegram" else "Codice / Token",
-                                    )
-                                },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        } else if (network == BridgeNetwork.LINKEDIN) {
-                            Button(
-                                onClick = { onSendCommand("login cookies") },
-                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Accedi con LinkedIn (browser integrato)")
-                            }
-                        } else if (network == BridgeNetwork.MESSENGER) {
-                            Button(
-                                onClick = { onSendCommand("login") },
-                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Accedi con Messenger (browser integrato)")
-                            }
-                        } else {
-                            OutlinedTextField(
-                                value = inputText,
-                                onValueChange = { inputText = it },
-                                label = { Text("Risposta (es. codice, token)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        if (
-                            !isBrowserFallbackChoice &&
-                            messengerFlowOptions.isEmpty() &&
-                            !(isCookiePrompt && (
-                                network == BridgeNetwork.LINKEDIN ||
-                                    network == BridgeNetwork.MESSENGER ||
-                                    network == BridgeNetwork.SUBITO ||
-                                    network == BridgeNetwork.VINTED ||
-                                    network == BridgeNetwork.AIRBNB
-                                )) &&
-                            !(network == BridgeNetwork.EBAY && (ebayAuthUrl != null || isCookiePrompt))
-                        ) {
-                            Button(
-                                onClick = {
-                                    val payload = if (isPhonePrompt) {
-                                        PhoneCountryCodes.composePhoneNumber(selectedCountry.dialCode, inputText)
-                                    } else {
-                                        inputText.trim()
-                                    }
-                                    if (payload.isNotBlank()) {
-                                        onSendCommand(payload)
-                                        inputText = ""
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    when {
-                                        isCookiePrompt -> "Invia cookie"
-                                        isPasswordPrompt -> "Invia password"
-                                        isCodePrompt -> "Invia codice"
-                                        else -> "Invia"
-                                    },
+                                OutlinedTextField(
+                                    value = inputText,
+                                    onValueChange = { inputText = it },
+                                    label = { Text(parsed.fieldLabel) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(onDone = { submitInput(false) }),
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
+                                Button(
+                                    onClick = { submitInput(false) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Verifica")
+                                }
+                            }
+
+                            is SourceWizardPrompt.GenericInput -> {
+                                Text(
+                                    text = parsed.instruction,
+                                    color = ConfluoTextSecondary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = inputText,
+                                    onValueChange = { inputText = it },
+                                    label = { Text(parsed.fieldLabel) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(onDone = { submitInput(false) }),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Button(
+                                    onClick = { submitInput(false) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ConfluoPrimary),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Continua")
+                                }
                             }
                         }
                     }
 
                     WizardStep.SUCCESS -> {
+                        val accountLabel = remember(state.botMessage) {
+                            BridgePromptParser.extractConnectedAccountLabel(state.botMessage)
+                        }
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = null,
@@ -1273,16 +1294,17 @@ private fun BridgeWizardDialog(
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp,
                         )
+                        if (accountLabel != null) {
+                            Text(
+                                text = "Account: $accountLabel",
+                                color = ConfluoTextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
                         if (network.category != BridgeCategory.AI && network != BridgeNetwork.MATRIX) {
                             Text(
                                 text = "Le chat e i messaggi precedenti arriveranno progressivamente nella Inbox nei prossimi 1–2 minuti.",
-                                color = ConfluoTextSecondary,
-                                fontSize = 12.sp,
-                            )
-                        }
-                        if (!state.botMessage.isNullOrBlank()) {
-                            Text(
-                                text = state.botMessage,
                                 color = ConfluoTextSecondary,
                                 fontSize = 12.sp,
                             )
@@ -1301,20 +1323,19 @@ private fun BridgeWizardDialog(
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp,
                         )
-                        if (!state.botMessage.isNullOrBlank()) {
-                            Text(
-                                text = state.botMessage,
-                                color = ConfluoTextSecondary,
-                                fontSize = 12.sp,
-                            )
-                        }
+                        Text(
+                            text = "Puoi ricollegare il tuo account in qualsiasi momento da questa schermata.",
+                            color = ConfluoTextSecondary,
+                            fontSize = 12.sp,
+                        )
                     }
 
                     WizardStep.ERROR -> {
                         Text(
-                            text = state.errorMessage ?: "Errore durante il collegamento",
+                            text = state.errorMessage ?: "Errore durante il collegamento con ${network.displayName}. Riprova.",
                             color = ConfluoError,
                             fontSize = 13.sp,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
@@ -1325,9 +1346,9 @@ private fun BridgeWizardDialog(
                 TextButton(onClick = onDismiss) {
                     Text("Fatto", color = ConfluoPrimary, fontWeight = FontWeight.Bold)
                 }
-            } else if (state.step == WizardStep.ERROR && state.roomId != null) {
-                TextButton(onClick = { onOpenBotChat(state.roomId) }) {
-                    Text("Supporto manuale", color = ConfluoTextSecondary)
+            } else if (state.step == WizardStep.ERROR) {
+                TextButton(onClick = onRetry) {
+                    Text("Riprova", color = ConfluoPrimary, fontWeight = FontWeight.Bold)
                 }
             }
         },
@@ -1337,25 +1358,6 @@ private fun BridgeWizardDialog(
             }
         },
     )
-}
-
-private val PAIRING_CODE_HYPHEN_REGEX = Regex("""\b([A-Z0-9]{4}-[A-Z0-9]{4})\b""")
-private val PAIRING_CODE_LABEL_REGEX = Regex("""(?i)(?:pairing\s+code|code|codice)\s*(?:is|:)\s*`?([A-Za-z0-9-]{6,16})`?""")
-private val BACKTICK_CODE_REGEX = Regex("""`([A-Za-z0-9_-]{6,32})`""")
-private val IGNORED_COMMAND_TOKENS = setOf("login", "login-qr", "login_qr", "cancel", "logout", "list-logins")
-
-private fun extractPairingCode(message: String): String? {
-    if (message.isBlank()) return null
-    PAIRING_CODE_HYPHEN_REGEX.find(message)?.groupValues?.getOrNull(1)?.let { return it }
-    PAIRING_CODE_LABEL_REGEX.find(message)?.groupValues?.getOrNull(1)?.let { candidate ->
-        if (candidate.lowercase() !in IGNORED_COMMAND_TOKENS) return candidate
-    }
-    BACKTICK_CODE_REGEX.find(message)?.groupValues?.getOrNull(1)?.let { candidate ->
-        if (candidate.lowercase() !in IGNORED_COMMAND_TOKENS && !candidate.startsWith("!")) {
-            return candidate
-        }
-    }
-    return null
 }
 
 @Composable

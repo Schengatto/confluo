@@ -1,3 +1,5 @@
+using QRCoder;
+
 namespace Confluo.Core.Pairing;
 
 public sealed record PairingPayload(
@@ -112,6 +114,19 @@ public static class PairingUri
             string.IsNullOrWhiteSpace(push) ? null : push.Trim().TrimEnd('/'),
             string.IsNullOrWhiteSpace(rk) ? null : rk.Trim(),
             exp);
+    }
+
+    public static byte[] RenderQrPng(string content, int pixelsPerModule = 8)
+    {
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            throw new ArgumentException("Contenuto QR vuoto.", nameof(content));
+        }
+
+        using var generator = new QRCodeGenerator();
+        using var data = generator.CreateQrCode(content.Trim(), QRCodeGenerator.ECCLevel.M);
+        using var qrCode = new PngByteQRCode(data);
+        return qrCode.GetGraphic(pixelsPerModule);
     }
 
     private static bool IsAllowedHomeserver(string raw)

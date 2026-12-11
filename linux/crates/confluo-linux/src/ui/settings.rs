@@ -58,22 +58,40 @@ impl SettingsView {
         // Mobile pairing group
         let pairing_group = adw::PreferencesGroup::builder()
             .title("Collega telefono (Mobile Pairing)")
-            .description("Genera un link confluo://pair valido 5 minuti per configurare subito Confluo su Android o iOS.")
+            .description("Genera un QR code o link confluo://pair valido 5 minuti per configurare subito Confluo su Android o iOS.")
             .build();
         let pairing_uri_row = adw::ActionRow::builder()
-            .title("Link di pairing")
-            .subtitle("Premi 'Genera e copia' per creare un link temporaneo")
+            .title("QR code e link di pairing")
+            .subtitle("Premi 'Genera QR' per scansionare dal telefono o copiare il link")
             .build();
-        let pair_btn = gtk4::Button::with_label("Genera e copia");
+        let pair_btn = gtk4::Button::with_label("Genera QR");
         pair_btn.set_valign(gtk4::Align::Center);
         pair_btn.add_css_class("confluo-primary-btn");
         pairing_uri_row.add_suffix(&pair_btn);
         pairing_group.add(&pairing_uri_row);
+
+        let qr_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        qr_box.set_halign(gtk4::Align::Center);
+        qr_box.set_margin_top(12);
+        qr_box.set_margin_bottom(8);
+        qr_box.set_visible(false);
+        let qr_picture = gtk4::Picture::new();
+        qr_picture.set_size_request(220, 220);
+        qr_picture.set_can_shrink(true);
+        qr_box.append(&qr_picture);
+        let qr_hint = gtk4::Label::new(Some(
+            "Scansiona questo QR da Confluo su Android o iOS (valido 5 minuti)",
+        ));
+        qr_hint.add_css_class("confluo-caption");
+        qr_box.append(&qr_hint);
+        pairing_group.add(&qr_box);
         container.append(&pairing_group);
 
         {
             let ctx_pair = ctx.clone();
             let row_ref = pairing_uri_row.clone();
+            let qr_box_ref = qr_box.clone();
+            let qr_pic_ref = qr_picture.clone();
             pair_btn.connect_clicked(move |btn| {
                 let creds = ctx_pair.data.lock().unwrap().credentials.clone();
                 let Some(creds) = creds else {
@@ -91,8 +109,12 @@ impl SettingsView {
                     Ok(uri) => {
                         row_ref.set_subtitle(&uri);
                         btn.clipboard().set_text(&uri);
+                        if let Some(tex) = render_qr_texture(&uri, 6) {
+                            qr_pic_ref.set_paintable(Some(&tex));
+                            qr_box_ref.set_visible(true);
+                        }
                         ctx_pair.emit(UiEvent::InfoToast(
-                            "Link di pairing copiato (valido 5 minuti)".into(),
+                            "QR generato e link copiato (valido 5 minuti)".into(),
                         ));
                     }
                     Err(err) => {
@@ -236,6 +258,11 @@ impl SettingsView {
             .subtitle("Mantieni la sincronizzazione attiva alla chiusura della finestra")
             .active(initial_settings.minimize_to_tray)
             .build();
+        let incognito_row = adw::SwitchRow::builder()
+            .title("Modalità Incognito")
+            .subtitle("Leggi i messaggi senza inviare conferme di lettura né stato di scrittura")
+            .active(initial_settings.incognito_global)
+            .build();
 
         {
             let ctx_n = ctx.clone();
@@ -266,11 +293,20 @@ impl SettingsView {
                 let _ = data.settings.save();
             });
         }
+        {
+            let ctx_inc = ctx.clone();
+            incognito_row.connect_active_notify(move |row| {
+                let mut data = ctx_inc.data.lock().unwrap();
+                data.settings.incognito_global = row.is_active();
+                let _ = data.settings.save();
+            });
+        }
 
         prefs_group.add(&theme_row);
         prefs_group.add(&notif_row);
         prefs_group.add(&autostart_row);
         prefs_group.add(&tray_row);
+        prefs_group.add(&incognito_row);
         container.append(&prefs_group);
 
         // STT group
@@ -387,5 +423,66 @@ impl SettingsView {
         }
         self.sync_row.set_subtitle(data.sync_status.label());
         let _ = &self.recovery_status;
+    }
+}
+
+fn render_qr_rgba(text: &str, module_px: usize) -> Option<(u32, u32, Vec<u8>)> {
+    let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
+    let width = code.width();
+    let quiet = 4usize;
+    let total_modules = width + quiet * 2;
+    let img_dim = total_modules * module_px;
+    let mut rgba = vec![255u8; img_dim * img_dim * 4];
+
+    for y in 0..width {
+        for x in 0..width {
+            if code[(x, y)] == qrcode::Color::Dark {
+                let px_y0 = (y + quiet) * module_px;
+                let px_x0 = (x + quiet) * module_px;
+                for dy in 0..module_px {
+                    let row_start = (px_y0 + dy) * img_dim;
+                    for dx in 0..module_px {
+                        let idx = (row_start + px_x0 + dx) * 4;
+                        rgba[idx] = 0;
+                        rgba[idx + 1] = 0;
+                        rgba[idx + 2] = 0;
+                        rgba[idx + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+
+    Some((img_dim as u32, img_dim as u32, rgba))
+}
+
+fn render_qr_texture(text: &str, module_px: usize) -> Option<gtk4::gdk::MemoryTexture> {
+    let (w, h, rgba) = render_qr_rgba(text, module_px)?;
+    let bytes = gtk4::glib::Bytes::from_owned(rgba);
+    let stride = (w as usize) * 4;
+    Some(gtk4::gdk::MemoryTexture::new(
+        w as i32,
+        h as i32,
+        gtk4::gdk::MemoryFormat::R8g8b8a8,
+        &bytes,
+        stride,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_pairing_qr_rgba_with_quiet_zone() {
+        let (w, h, rgba) = render_qr_rgba("confluo://pair?v=1&hs=https%3A%2F%2Fexample.it&u=lorenzo", 4)
+            .expect("qr should render");
+        assert_eq!(w, h);
+        assert!(w >= 100);
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
+        // Top-left corner is inside quiet zone -> white
+        assert_eq!(&rgba[0..4], &[255, 255, 255, 255]);
+        // Must contain dark modules
+        assert!(rgba.chunks_exact(4).any(|px| px == [0, 0, 0, 255]));
     }
 }

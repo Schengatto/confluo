@@ -23,8 +23,7 @@ object NotificationHelper {
     private const val CHANNEL_ID = "confluo_messages"
     private const val CHANNEL_NAME = "Messaggi"
     private const val STATUS_CHANNEL_ID = "confluo_sync_status"
-    private const val STATUS_CHANNEL_NAME = "Connessione in background"
-    const val FOREGROUND_NOTIFICATION_ID = 1002
+    private const val STATUS_CHANNEL_NAME = "Controllo in background"
     const val BACKGROUND_CHECK_NOTIFICATION_ID = 1003
     const val EXTRA_ROOM_ID = "confluo_room_id"
 
@@ -42,33 +41,11 @@ object NotificationHelper {
             STATUS_CHANNEL_NAME,
             NotificationManager.IMPORTANCE_MIN,
         ).apply {
-            description = "Stato connessione attiva per notifiche istantanee"
+            description = "Stato controllo messaggi in background"
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
         manager.createNotificationChannel(statusChannel)
-    }
-
-    fun buildForegroundSyncNotification(context: Context): Notification {
-        createChannel(context)
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            FOREGROUND_NOTIFICATION_ID,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        return NotificationCompat.Builder(context, STATUS_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.sym_action_chat)
-            .setContentTitle("Confluo attivo")
-            .setContentText("Notifiche istantanee attive")
-            .setOngoing(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setContentIntent(pendingIntent)
-            .build()
     }
 
     /** Notifica (API < 31) mostrata mentre un worker expedited controlla i nuovi messaggi. */

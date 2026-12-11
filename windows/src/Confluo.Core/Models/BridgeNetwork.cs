@@ -95,7 +95,8 @@ public static class BridgeNetworkCatalog
             "#0084FF",
             BridgeCategory.Messaging,
             new[] { "facebookbot", "metabot", "messengerbot" },
-            new[] { "@meta_", "@facebook_", "@fb_", "facebookbot", "metabot", "messenger" }),
+            new[] { "@meta_", "@facebook_", "@fb_", "facebookbot", "metabot", "messenger" },
+            WebViewLoginUrl: "https://www.facebook.com/login"),
         new(
             BridgeNetwork.Telegram,
             "Telegram",
@@ -159,7 +160,8 @@ public static class BridgeNetworkCatalog
             "#0A66C2",
             BridgeCategory.Social,
             new[] { "linkedinbot" },
-            new[] { "@linkedin_", "linkedinbot", "linkedin" }),
+            new[] { "@linkedin_", "linkedinbot", "linkedin" },
+            WebViewLoginUrl: "https://www.linkedin.com/login"),
         new(
             BridgeNetwork.X,
             "X",

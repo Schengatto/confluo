@@ -182,6 +182,37 @@ class ContactNameResolverTest {
                 ),
             ),
         )
+
+        // A duplicate room where only the peer spoke is a strict subset and must not mark the peer as own.
+        assertEquals(
+            emptySet<String>(),
+            findOwnBridgeGhostIds(
+                mapOf(
+                    BridgeNetwork.VINTED to listOf(
+                        setOf(peer),
+                        setOf(own, peer),
+                    ),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun detectsMultipleOwnBridgeGhostsForSameNetwork() {
+        val ownPhone = "@whatsapp_393330000000:matrix.farnararo.it"
+        val ownLid = "@whatsapp_lid-108293355778217:matrix.farnararo.it"
+
+        val detected = findOwnBridgeGhostIds(
+            mapOf(
+                BridgeNetwork.WHATSAPP to listOf(
+                    setOf(ownPhone, "@whatsapp_barbara:matrix.farnararo.it"),
+                    setOf(ownPhone, "@whatsapp_pietro:matrix.farnararo.it"),
+                    setOf(ownLid, "@whatsapp_carlo:matrix.farnararo.it"),
+                    setOf(ownLid, "@whatsapp_davide:matrix.farnararo.it"),
+                ),
+            ),
+        )
+        assertEquals(setOf(ownPhone, ownLid), detected)
     }
 
     @Test

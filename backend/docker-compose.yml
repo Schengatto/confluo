@@ -153,26 +153,6 @@ services:
     volumes:
       - ./data/bridges/slack:/data
 
-  # --- Optional Push (enable via --profile push) ---
-  # ntfy fa sia da server UnifiedPush sia da gateway push Matrix
-  # (https://ntfy.example.com/_matrix/push/v1/notify): Sygnal non serve.
-
-  ntfy:
-    image: binwiederhier/ntfy:latest
-    profiles: ["push"]
-    command: serve
-    restart: unless-stopped
-    environment:
-      NTFY_BASE_URL: ${NTFY_BASE_URL:-https://ntfy.example.com}
-      NTFY_BEHIND_PROXY: "true"
-      NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
-      NTFY_CACHE_DURATION: 12h
-    volumes:
-      - ./data/ntfy/cache:/var/cache/ntfy
-      - ./data/ntfy/etc:/etc/ntfy
-    ports:
-      - "127.0.0.1:8090:80"
-
   # --- Optional AI assistants (enable via --profile ai) ---
   # Un solo processo che gestisce @claudebot, @chatgptbot, @grokbot e @musebot.
   # Ogni bot parte solo se in .env ci sono la sua password Matrix e la sua chiave/URL.
@@ -332,5 +312,4 @@ services:
       CONFLUO_RELAY_URL: ${CONFLUO_RELAY_URL:-https://relay.getconfluo.it}
       CONFLUO_RELAY_TOKEN: ${CONFLUO_RELAY_TOKEN:?Set CONFLUO_RELAY_TOKEN in .env}
       SYNAPSE_UPSTREAM: http://synapse:8008
-      NTFY_UPSTREAM: http://ntfy:80
       STT_UPSTREAM: ${STT_UPSTREAM:-http://confluo-stt:8092}

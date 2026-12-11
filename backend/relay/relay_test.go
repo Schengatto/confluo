@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,7 +31,6 @@ func TestPolicyAllowlist(t *testing.T) {
 		{"/_matrix/client/v3/sync", policy.TargetSynapse, "/_matrix/client/v3/sync"},
 		{"/_matrix/media/v3/download/a/b", policy.TargetSynapse, "/_matrix/media/v3/download/a/b"},
 		{"/.well-known/matrix/client", policy.TargetSynapse, "/.well-known/matrix/client"},
-		{"/_confluo/push/topic123", policy.TargetNtfy, "/topic123"},
 		{"/_confluo/stt/transcribe", policy.TargetStt, "/transcribe"},
 		{"/_confluo/stt/transcriptions/$ev1", policy.TargetStt, "/transcriptions/$ev1"},
 		{"/_matrix/federation/v1/version", policy.TargetDeny, ""},
@@ -46,7 +47,7 @@ func TestPolicyAllowlist(t *testing.T) {
 }
 
 func TestEndToEndRelayTunnelAndBilling(t *testing.T) {
-	// Mock local Synapse and ntfy backends on user's home PC.
+	// Mock local Synapse and STT backends on user's home PC.
 	mockSynapse := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/_matrix/client/versions" {
 			w.Header().Set("Content-Type", "application/json")
@@ -56,13 +57,6 @@ func TestEndToEndRelayTunnelAndBilling(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer mockSynapse.Close()
-
-	mockNtfy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Ntfy-Path", r.URL.Path)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"pushed":true}`))
-	}))
-	defer mockNtfy.Close()
 
 	mockStt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Stt-Path", r.URL.Path)
@@ -116,7 +110,6 @@ func TestEndToEndRelayTunnelAndBilling(t *testing.T) {
 		RelayURL:        ts.URL,
 		Token:           trial.Token,
 		SynapseUpstream: mockSynapse.URL,
-		NtfyUpstream:    mockNtfy.URL,
 		SttUpstream:     mockStt.URL,
 		PingInterval:    5 * time.Second,
 	})
@@ -159,19 +152,7 @@ func TestEndToEndRelayTunnelAndBilling(t *testing.T) {
 		t.Fatalf("unexpected matrix response (%d): %s", mResp.StatusCode, string(body))
 	}
 
-	// 4. Push gateway route works and strips /_confluo/push prefix.
-	pushReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/_confluo/push/my-topic", bytes.NewBufferString("ping"))
-	pushReq.Host = trial.Domain
-	pResp, err := http.DefaultClient.Do(pushReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = pResp.Body.Close()
-	if pResp.StatusCode != http.StatusOK || pResp.Header.Get("X-Ntfy-Path") != "/my-topic" {
-		t.Fatalf("unexpected push response: status=%d path=%q", pResp.StatusCode, pResp.Header.Get("X-Ntfy-Path"))
-	}
-
-	// 4b. STT route works and strips /_confluo/stt prefix.
+	// 4. STT route works and strips /_confluo/stt prefix.
 	sttReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/_confluo/stt/transcribe", bytes.NewBufferString("audio"))
 	sttReq.Host = trial.Domain
 	sResp, err := http.DefaultClient.Do(sttReq)
@@ -252,5 +233,97 @@ func TestEndToEndRelayTunnelAndBilling(t *testing.T) {
 	_ = rResp.Body.Close()
 	if rResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 OK after billing activation, got %d", rResp.StatusCode)
+	}
+
+	// 9. Admin endpoints are not exposed on the public listener.
+	pubAdminResp, err := http.Get(ts.URL + "/admin/summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pubAdminResp.Body.Close()
+	if pubAdminResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on public /admin/summary, got %d", pubAdminResp.StatusCode)
+	}
+
+	// 10. Dedicated AdminHandler requires token and reports live stats and UI.
+	adminToken := "super-secret-admin-token"
+	adminTS := httptest.NewServer(relaySrv.AdminHandler(adminToken))
+	defer adminTS.Close()
+
+	unauthResp, err := http.Get(adminTS.URL + "/admin/summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without admin token, got %d", unauthResp.StatusCode)
+	}
+
+	sumReq, _ := http.NewRequest(http.MethodGet, adminTS.URL+"/admin/summary", nil)
+	sumReq.Header.Set("Authorization", "Bearer "+adminToken)
+	sumResp, err := http.DefaultClient.Do(sumReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sumResp.Body.Close()
+	if sumResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from /admin/summary, got %d", sumResp.StatusCode)
+	}
+	var summary server.AdminSummary
+	if err := json.NewDecoder(sumResp.Body).Decode(&summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary.Counts.AccountsTotal != 1 || summary.Counts.Connected != 1 || summary.Counts.Active != 1 {
+		t.Fatalf("unexpected admin counts: %+v", summary.Counts)
+	}
+	if summary.Totals.Requests < 3 || summary.Totals.BytesOut == 0 {
+		t.Fatalf("unexpected admin totals: %+v", summary.Totals)
+	}
+	if len(summary.Accounts) != 1 || summary.Accounts[0].Slug != trial.Slug || !summary.Accounts[0].Connected {
+		t.Fatalf("unexpected admin accounts: %+v", summary.Accounts)
+	}
+
+	// Login flow for /admin/ui sets cookie and serves dashboard HTML.
+	noRedirectClient := &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	form := url.Values{"token": {adminToken}}
+	loginResp, err := noRedirectClient.PostForm(adminTS.URL+"/admin/login", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = loginResp.Body.Close()
+	if loginResp.StatusCode != http.StatusSeeOther || len(loginResp.Cookies()) == 0 {
+		t.Fatalf("expected 303 + cookie on /admin/login, got %d", loginResp.StatusCode)
+	}
+	uiReq, _ := http.NewRequest(http.MethodGet, adminTS.URL+"/admin/ui", nil)
+	for _, c := range loginResp.Cookies() {
+		uiReq.AddCookie(c)
+	}
+	uiResp, err := http.DefaultClient.Do(uiReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uiBody, _ := io.ReadAll(uiResp.Body)
+	_ = uiResp.Body.Close()
+	if uiResp.StatusCode != http.StatusOK || !strings.Contains(string(uiBody), "Confluo Relay Ops") {
+		t.Fatalf("unexpected /admin/ui response: status=%d", uiResp.StatusCode)
+	}
+
+	// Disconnect client and confirm connected count drops to 0.
+	cancel()
+	deadline = time.Now().Add(3 * time.Second)
+	disconnected := false
+	for time.Now().Before(deadline) {
+		if relaySrv.BuildAdminSummary().Counts.Connected == 0 {
+			disconnected = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !disconnected {
+		t.Fatal("expected connected count to drop to 0 after client cancel")
 	}
 }

@@ -106,10 +106,24 @@
 
                         <Button
                             Grid.Column="1"
-                            Content="Genera e copia"
+                            Content="Genera QR"
                             Style="{StaticResource ConfluoPrimaryButtonStyle}"
                             Click="GeneratePairingUri_Click" />
                     </Grid>
+
+                    <Border
+                        x:Name="PairingQrBorder"
+                        Visibility="Collapsed"
+                        HorizontalAlignment="Center"
+                        Background="White"
+                        CornerRadius="12"
+                        Padding="10">
+                        <Image
+                            x:Name="PairingQrImage"
+                            Width="200"
+                            Height="200"
+                            Stretch="Uniform" />
+                    </Border>
 
                     <InfoBar
                         x:Name="PairingInfoBar"
@@ -281,6 +295,25 @@
                             OnContent="Attivo"
                             OffContent="Disattivo"
                             Toggled="StartupToggle_Toggled" />
+                    </Grid>
+
+                    <Border Height="1" Background="{ThemeResource ConfluoBorderBrush}" />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="Modalità Incognito" FontSize="13" Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
+                            <TextBlock Text="Leggi i messaggi senza inviare conferme di lettura né stato di scrittura." FontSize="12" Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
+                        </StackPanel>
+                        <ToggleSwitch
+                            x:Name="IncognitoToggle"
+                            Grid.Column="1"
+                            OnContent="Attiva"
+                            OffContent="Disattiva"
+                            Toggled="IncognitoToggle_Toggled" />
                     </Grid>
                 </StackPanel>
             </Border>

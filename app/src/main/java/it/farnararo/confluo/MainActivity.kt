@@ -448,6 +448,7 @@ private fun ConfluoRootContent(
     val recoveryState by vm.recoveryState.collectAsState()
     val verificationState by vm.verificationState.collectAsState()
     val pushSettings by vm.pushSettings.collectAsState()
+    val incognitoSettings by vm.incognitoSettings.collectAsState()
     val sttSettings by vm.sttSettings.collectAsState()
     val transcriptions by vm.transcriptions.collectAsState()
     val transcribingEventIds by vm.transcribingEventIds.collectAsState()
@@ -516,6 +517,8 @@ private fun ConfluoRootContent(
                 onTogglePin = vm::togglePinRoom,
                 onToggleArchive = vm::toggleArchiveRoom,
                 onToggleUnread = vm::toggleUnreadRoom,
+                incognitoSettings = incognitoSettings,
+                onToggleIncognito = vm::toggleRoomIncognito,
                 onSearchUsers = vm::searchUsers,
                 onClearUserSearch = vm::clearUserSearch,
                 onStartDirectChat = { userId, title ->
@@ -622,6 +625,14 @@ private fun ConfluoRootContent(
                 onRedactMessage = vm::redactMessage,
                 onToggleReaction = vm::toggleReaction,
                 onTypingChanged = vm::onTypingChanged,
+                isIncognito = it.farnararo.confluo.data.IncognitoPolicy.isIncognito(
+                    settings = incognitoSettings,
+                    roomId = roomId,
+                    memberRoomIds = editingGroup?.roomIds.orEmpty(),
+                ),
+                isGlobalIncognito = incognitoSettings.globalEnabled,
+                onToggleIncognito = { vm.toggleRoomIncognito(roomId) },
+                onMarkAsRead = { vm.markRoomExplicitlyRead(roomId) },
                 onSelectOutgoingRoom = vm::setActiveOutgoingRoom,
                 onToggleNetworkFilter = vm::setActiveTimelineNetworkFilter,
                 onUpdateMergedGroup = vm::updateMergedGroup,
@@ -702,6 +713,7 @@ private fun ConfluoRootContent(
                 onStartWizard = vm::startBridgeWizard,
                 onSwitchWizardToLink = vm::switchWizardToLink,
                 onSendWizardCommand = vm::runWizardCommand,
+                onRetryWizard = vm::retryWizard,
                 onCloseWizard = vm::closeBridgeWizard,
             )
         }
@@ -716,6 +728,8 @@ private fun ConfluoRootContent(
                 appLockSettings = appLockSettings,
                 onToggleAppLock = vm::setAppLockEnabled,
                 onSelectAppLockTimeout = vm::setAppLockTimeout,
+                incognitoSettings = incognitoSettings,
+                onToggleGlobalIncognito = vm::setGlobalIncognito,
                 hasPushDistributor = remember { vm.hasPushDistributor() },
                 hasContactsPermission = hasContactsPermission,
                 onRequestContactsPermission = requestContactsPermission,
@@ -732,7 +746,6 @@ private fun ConfluoRootContent(
                 onSaveSttSettings = vm::saveSttSettings,
                 onRecoverEncryption = vm::recoverEncryption,
                 onSavePushSettings = vm::savePushSettings,
-                onToggleAlwaysConnected = vm::setAlwaysConnected,
                 onClearCacheAndResync = vm::clearCacheAndResync,
                 onOpenOnboarding = vm::openOnboarding,
                 onLogout = vm::logout,
@@ -748,10 +761,8 @@ private fun ConfluoRootContent(
             connectedBridgesCount = bridgeStatuses.count { it.isConnected },
             hasNotificationsPermission = hasNotificationsPermission,
             hasPushDistributor = remember { vm.hasPushDistributor() },
-            alwaysConnected = pushSettings.alwaysConnected,
             hasContactsPermission = hasContactsPermission,
             onRequestNotificationsPermission = requestNotificationsPermission,
-            onEnableAlwaysConnected = { vm.setAlwaysConnected(true) },
             onRequestContactsPermission = requestContactsPermission,
             onOpenBridges = {
                 vm.completeOnboarding()

@@ -6,15 +6,21 @@ import WebKit
 public struct BridgeWebViewSheet: View {
     let network: BridgeNetwork
     let initialURL: URL
+    let onCapturedPayload: ((String) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var blockedHostMessage: String?
     @State private var isLoading: Bool = true
     @State private var currentHost: String = ""
 
-    public init(network: BridgeNetwork, initialURL: URL) {
+    public init(
+        network: BridgeNetwork,
+        initialURL: URL,
+        onCapturedPayload: ((String) -> Void)? = nil
+    ) {
         self.network = network
         self.initialURL = initialURL
+        self.onCapturedPayload = onCapturedPayload
     }
 
     public var body: some View {
@@ -33,7 +39,11 @@ public struct BridgeWebViewSheet: View {
                         initialURL: initialURL,
                         isLoading: $isLoading,
                         currentHost: $currentHost,
-                        blockedHostMessage: $blockedHostMessage
+                        blockedHostMessage: $blockedHostMessage,
+                        onCapturedPayload: { payload in
+                            onCapturedPayload?(payload)
+                            dismiss()
+                        }
                     )
 
                     if isLoading {
@@ -76,6 +86,7 @@ private struct PolicyEnforcedWebView: UIViewRepresentable {
     @Binding var isLoading: Bool
     @Binding var currentHost: String
     @Binding var blockedHostMessage: String?
+    let onCapturedPayload: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -94,6 +105,7 @@ private struct PolicyEnforcedWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         let parent: PolicyEnforcedWebView
+        private var didCapture = false
 
         init(parent: PolicyEnforcedWebView) {
             self.parent = parent
@@ -131,6 +143,57 @@ private struct PolicyEnforcedWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             parent.isLoading = false
             parent.currentHost = webView.url?.host ?? ""
+            guard !didCapture, let url = webView.url else { return }
+            let network = parent.network
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+                guard let self, !self.didCapture else { return }
+                var map: [String: String] = [:]
+                for cookie in cookies where !cookie.name.isEmpty && !cookie.value.isEmpty {
+                    map[cookie.name] = cookie.value
+                }
+                if let payload = Self.buildCapturedPayload(network: network, url: url, cookies: map) {
+                    self.didCapture = true
+                    DispatchQueue.main.async {
+                        self.parent.onCapturedPayload(payload)
+                    }
+                }
+            }
+        }
+
+        private static func buildCapturedPayload(
+            network: BridgeNetwork,
+            url: URL,
+            cookies: [String: String]
+        ) -> String? {
+            let lower = url.absoluteString.lowercased()
+            switch network {
+            case .linkedin:
+                guard !lower.contains("/login"), !lower.contains("/checkpoint"),
+                      let liAt = cookies["li_at"], let jsession = cookies["JSESSIONID"],
+                      let data = try? JSONSerialization.data(withJSONObject: ["li_at": liAt, "JSESSIONID": jsession]),
+                      let json = String(data: data, encoding: .utf8) else { return nil }
+                return json
+            case .messenger:
+                guard !lower.contains("/login"), !lower.contains("/checkpoint"),
+                      cookies["c_user"] != nil, cookies["xs"] != nil,
+                      let data = try? JSONSerialization.data(withJSONObject: cookies),
+                      let json = String(data: data, encoding: .utf8) else { return nil }
+                return json
+            case .vinted:
+                guard !lower.contains("/login"), !lower.contains("/member/signup"),
+                      cookies["access_token_web"] != nil || cookies["_vinted_fr_session"] != nil,
+                      let data = try? JSONSerialization.data(withJSONObject: cookies),
+                      let json = String(data: data, encoding: .utf8) else { return nil }
+                return "login \(json)"
+            case .airbnb:
+                guard !lower.contains("/login"),
+                      cookies["_aat"] != nil,
+                      let data = try? JSONSerialization.data(withJSONObject: cookies),
+                      let json = String(data: data, encoding: .utf8) else { return nil }
+                return "login \(json)"
+            default:
+                return nil
+            }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -149,6 +212,7 @@ private struct PolicyEnforcedWebView: NSViewRepresentable {
     @Binding var isLoading: Bool
     @Binding var currentHost: String
     @Binding var blockedHostMessage: String?
+    let onCapturedPayload: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -167,6 +231,7 @@ private struct PolicyEnforcedWebView: NSViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         let parent: PolicyEnforcedWebView
+        private var didCapture = false
 
         init(parent: PolicyEnforcedWebView) {
             self.parent = parent
@@ -204,6 +269,57 @@ private struct PolicyEnforcedWebView: NSViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             parent.isLoading = false
             parent.currentHost = webView.url?.host ?? ""
+            guard !didCapture, let url = webView.url else { return }
+            let network = parent.network
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+                guard let self, !self.didCapture else { return }
+                var map: [String: String] = [:]
+                for cookie in cookies where !cookie.name.isEmpty && !cookie.value.isEmpty {
+                    map[cookie.name] = cookie.value
+                }
+                if let payload = Self.buildCapturedPayload(network: network, url: url, cookies: map) {
+                    self.didCapture = true
+                    DispatchQueue.main.async {
+                        self.parent.onCapturedPayload(payload)
+                    }
+                }
+            }
+        }
+
+        private static func buildCapturedPayload(
+            network: BridgeNetwork,
+            url: URL,
+            cookies: [String: String]
+        ) -> String? {
+            let lower = url.absoluteString.lowercased()
+            switch network {
+            case .linkedin:
+                guard !lower.contains("/login"), !lower.contains("/checkpoint"),
+                      let liAt = cookies["li_at"], let jsession = cookies["JSESSIONID"],
+                      let data = try? JSONSerialization.data(withJSONObject: ["li_at": liAt, "JSESSIONID": jsession]),
+                      let json = String(data: data, encoding: .utf8) else { return nil }
+                return json
+            case .messenger:
+                guard !lower.contains("/login"), !lower.contains("/checkpoint"),
+                      cookies["c_user"] != nil, cookies["xs"] != nil,
+                      let data = try? JSONSerialization.data(withJSONObject: cookies),
+                      let json = String(data: data, encoding: .utf8) else { return nil }
+                return json
+            case .vinted:
+                guard !lower.contains("/login"), !lower.contains("/member/signup"),
+                      cookies["access_token_web"] != nil || cookies["_vinted_fr_session"] != nil,
+                      let data = try? JSONSerialization.data(withJSONObject: cookies),
+                      let json = String(data: data, encoding: .utf8) else { return nil }
+                return "login \(json)"
+            case .airbnb:
+                guard !lower.contains("/login"),
+                      cookies["_aat"] != nil,
+                      let data = try? JSONSerialization.data(withJSONObject: cookies),
+                      let json = String(data: data, encoding: .utf8) else { return nil }
+                return "login \(json)"
+            default:
+                return nil
+            }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

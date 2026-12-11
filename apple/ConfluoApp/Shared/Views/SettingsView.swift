@@ -1,4 +1,6 @@
 import ConfluoCore
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import SwiftUI
 #if os(macOS)
 import AppKit
@@ -15,7 +17,9 @@ public struct SettingsView: View {
     @State private var recoveryStatusMessage: String?
     @State private var recoveryStatusIsError: Bool = false
     @State private var generatedPairingUri: String?
+    @State private var generatedPairingQR: Image?
     @State private var pairingStatusText: String?
+    private static let qrCIContext = CIContext()
     @AppStorage("confluo.pushGatewayURL") private var pushGatewayURL: String = ""
     @AppStorage(ThemeMode.userDefaultsKey) private var themeModeRaw: String = ThemeMode.system.rawValue
     private let recoveryKeyStore = KeychainRecoveryKeyStore()
@@ -113,6 +117,23 @@ public struct SettingsView: View {
                 .foregroundStyle(ConfluoColors.textSecondary)
 
             if let uri = generatedPairingUri {
+                if let qrImage = generatedPairingQR {
+                    HStack {
+                        Spacer()
+                        qrImage
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 200, height: 200)
+                            .padding(12)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(Color.white)
+                            )
+                        Spacer()
+                    }
+                }
+
                 Text(uri)
                     .font(.caption2.monospaced())
                     .foregroundStyle(ConfluoColors.textPrimary)
@@ -126,7 +147,7 @@ public struct SettingsView: View {
             }
 
             HStack {
-                Button("Genera link di pairing") {
+                Button("Genera QR") {
                     guard let creds = store.credentials else {
                         pairingStatusText = "Effettua prima l'accesso."
                         return
@@ -138,8 +159,9 @@ public struct SettingsView: View {
                             pushUrl: pushGatewayURL.isEmpty ? nil : pushGatewayURL
                         )
                         generatedPairingUri = uri
+                        generatedPairingQR = renderQRCodeImage(from: uri)
                         copyToClipboard(uri)
-                        pairingStatusText = "Link copiato negli appunti (valido 5 minuti)."
+                        pairingStatusText = "QR generato e link copiato negli appunti (valido 5 minuti)."
                     } catch {
                         pairingStatusText = error.localizedDescription
                     }
@@ -156,6 +178,17 @@ public struct SettingsView: View {
         }
         .padding(16)
         .background(cardBackground)
+    }
+
+    private func renderQRCodeImage(from text: String) -> Image? {
+        guard let data = text.data(using: .utf8) else { return nil }
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = data
+        filter.correctionLevel = "M"
+        guard let outputImage = filter.outputImage else { return nil }
+        let scaled = outputImage.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        guard let cgImage = Self.qrCIContext.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return Image(decorative: cgImage, scale: 1.0)
     }
 
     private var appearanceCard: some View {
@@ -309,6 +342,20 @@ public struct SettingsView: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(ConfluoColors.textPrimary)
                     Text("Mostra un avviso locale quando arrivano nuovi messaggi in background.")
+                        .font(.caption)
+                        .foregroundStyle(ConfluoColors.textSecondary)
+                }
+            }
+            .tint(ConfluoColors.primary)
+
+            Divider().overlay(ConfluoColors.divider)
+
+            Toggle(isOn: $store.incognitoGlobal) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Modalità Incognito")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(ConfluoColors.textPrimary)
+                    Text("Leggi i messaggi senza inviare conferme di lettura né stato di scrittura.")
                         .font(.caption)
                         .foregroundStyle(ConfluoColors.textSecondary)
                 }

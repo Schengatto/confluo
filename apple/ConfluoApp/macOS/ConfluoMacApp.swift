@@ -78,7 +78,7 @@ struct ConfluoMacApp: App {
 
                 Divider()
 
-                Button("Hub Bridge") {
+                Button("Sorgenti") {
                     selectedSection = .bridges
                 }
                 .keyboardShortcut("4", modifiers: .command)

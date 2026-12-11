@@ -5,49 +5,33 @@ import android.util.Log
 import it.farnararo.confluo.BuildConfig
 import it.farnararo.confluo.ConfluoApp
 import kotlinx.coroutines.launch
-import org.unifiedpush.android.connector.UnifiedPush
-import java.net.URI
 
 /**
- * Collega UnifiedPush (distributore sul telefono, es. l'app ntfy) al pusher Matrix sul homeserver.
+ * Collega Firebase Cloud Messaging (FCM) al pusher Matrix sul homeserver tramite Sygnal.
  *
- * Flusso: [register] chiede un endpoint al distributore → [ConfluoPushService.onNewEndpoint]
- * → [syncPusher] registra sul homeserver un pusher con pushkey = endpoint e url = gateway Matrix
- * (ntfy espone il gateway su /_matrix/push/v1/notify). Synapse notifica il gateway, il gateway
- * inoltra all'endpoint, il distributore sveglia [ConfluoPushService].
+ * Flusso: [register] ottiene il token FCM → [onFcmToken] lo salva e chiama [syncPusher] →
+ * Synapse invia sveglie silenziose (`event_id_only`) al gateway Sygnal → FCM sveglia
+ * [ConfluoFcmService], che lancia [PushSyncWorker.runNow] per leggere i messaggi dal homeserver.
  */
 object PushRegistrar {
     private const val TAG = "ConfluoPush"
-    private const val NTFY_PACKAGE = "io.heckel.ntfy"
     const val MATRIX_GATEWAY_PATH = "/_matrix/push/v1/notify"
 
-    /** Distributori UnifiedPush installati, esclusa l'app stessa. */
-    fun distributors(context: Context): List<String> =
-        UnifiedPush.getDistributors(context).filter { it != context.packageName }
+    /** True se [endpoint] è un vecchio URL UnifiedPush (da sostituire con il token FCM). */
+    fun isLegacyUnifiedPushEndpoint(endpoint: String): Boolean =
+        endpoint.startsWith("http://") || endpoint.startsWith("https://")
 
-    /** True se è disponibile UnifiedPush oppure Firebase Cloud Messaging. */
-    fun hasInstantPushProvider(context: Context): Boolean =
-        distributors(context).isNotEmpty() || FcmPushHelper.isAvailable(context)
+    /** True se Firebase Cloud Messaging è disponibile in questa build e su questo dispositivo. */
+    fun hasInstantPushProvider(context: Context): Boolean = FcmPushHelper.isAvailable(context)
 
-    /** Avvia la registrazione (UnifiedPush se presente, altrimenti FCM via Sygnal). */
+    /** Avvia la registrazione FCM verso Sygnal. */
     fun register(context: Context): Boolean {
-        val available = distributors(context)
-        if (available.isNotEmpty()) {
-            val current = UnifiedPush.getAckDistributor(context)
-            if (current == null || current !in available) {
-                UnifiedPush.saveDistributor(context, available.firstOrNull { it == NTFY_PACKAGE } ?: available.first())
-            }
-            UnifiedPush.register(context, messageForDistributor = "Confluo")
-            return true
+        if (!FcmPushHelper.isAvailable(context)) return false
+        val app = context.applicationContext as? ConfluoApp ?: return false
+        FcmPushHelper.fetchToken(context) { token ->
+            app.appScope.launch { onFcmToken(app, token) }
         }
-        if (FcmPushHelper.isAvailable(context)) {
-            val app = context.applicationContext as? ConfluoApp ?: return false
-            FcmPushHelper.fetchToken(context) { token ->
-                app.appScope.launch { onFcmToken(app, token) }
-            }
-            return true
-        }
-        return false
+        return true
     }
 
     /** Salva il token FCM ricevuto e aggiorna il pusher su Synapse verso Sygnal. */
@@ -69,40 +53,32 @@ object PushRegistrar {
         return manager.isLoggedIn.value || manager.tryRestoreSession()
     }
 
-    /** Toglie la registrazione UnifiedPush e il pusher dal homeserver (se il client è connesso). */
+    /** Toglie il pusher dal homeserver (se il client è connesso) e azzera lo stato locale. */
     suspend fun unregister(app: ConfluoApp) {
         val settings = app.sessionStore.pushSettings()
         if (settings.endpoint.isNotBlank()) {
             app.matrixManager.unregisterPusher(settings.endpoint)
         }
-        runCatching { UnifiedPush.unregister(app) }
         app.sessionStore.setPushEndpoint(null)
         app.sessionStore.setRegisteredGateway(null)
     }
 
-    /** Gateway Matrix da usare: override manuale, host dell'endpoint UnifiedPush, oppure Sygnal per FCM. */
-    fun gatewayFor(endpoint: String, override: String): String? {
+    /** Gateway Matrix Sygnal da usare: override manuale o default di build. */
+    fun gatewayFor(override: String): String {
         if (override.isNotBlank()) {
             val trimmed = override.trim().removeSuffix("/")
             return if (trimmed.endsWith(MATRIX_GATEWAY_PATH)) trimmed else trimmed + MATRIX_GATEWAY_PATH
         }
-        if (!endpoint.startsWith("http://") && !endpoint.startsWith("https://")) {
-            return BuildConfig.SYGNAL_GATEWAY_URL
-        }
-        return runCatching {
-            val uri = URI(endpoint)
-            val port = if (uri.port == -1) "" else ":${uri.port}"
-            "${uri.scheme}://${uri.host}$port$MATRIX_GATEWAY_PATH"
-        }.getOrNull()
+        return BuildConfig.SYGNAL_GATEWAY_URL
     }
 
-    /** Registra (o aggiorna) il pusher sul homeserver con l'endpoint salvato. */
+    /** Registra (o aggiorna) il pusher sul homeserver con il token FCM salvato. */
     suspend fun syncPusher(app: ConfluoApp) {
         val settings = app.sessionStore.pushSettings()
-        if (!settings.enabled || settings.endpoint.isBlank()) return
+        if (!settings.enabled || settings.endpoint.isBlank() || isLegacyUnifiedPushEndpoint(settings.endpoint)) return
         val manager = app.matrixManager
         if (!manager.isLoggedIn.value && !manager.tryRestoreSession()) return
-        val gateway = gatewayFor(settings.endpoint, settings.gatewayUrl) ?: return
+        val gateway = gatewayFor(settings.gatewayUrl)
         manager.registerPusher(settings.endpoint, gateway)
             .onSuccess { app.sessionStore.setRegisteredGateway(gateway) }
             .onFailure {

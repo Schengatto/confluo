@@ -262,6 +262,12 @@ impl WebViewHostPolicy {
         }
         let host = parsed.host_str();
         match network {
+            BridgeNetwork::LinkedIn => ["linkedin.com", "licdn.com"]
+                .iter()
+                .any(|d| Self::host_matches_domain(host, d)),
+            BridgeNetwork::Messenger => ["facebook.com", "messenger.com", "fbcdn.net", "meta.com"]
+                .iter()
+                .any(|d| Self::host_matches_domain(host, d)),
             BridgeNetwork::Subito => Self::is_allowed_subito_navigation_host(host),
             BridgeNetwork::Vinted => Self::is_allowed_vinted_navigation_host(host),
             BridgeNetwork::Ebay => Self::is_allowed_ebay_navigation_host(host, oauth_redirect_host),

@@ -63,10 +63,8 @@ fun OnboardingScreen(
     connectedBridgesCount: Int,
     hasNotificationsPermission: Boolean,
     hasPushDistributor: Boolean,
-    alwaysConnected: Boolean = false,
     hasContactsPermission: Boolean,
     onRequestNotificationsPermission: () -> Unit,
-    onEnableAlwaysConnected: () -> Unit = {},
     onRequestContactsPermission: () -> Unit,
     onOpenBridges: () -> Unit,
     onFinish: () -> Unit,
@@ -140,18 +138,12 @@ fun OnboardingScreen(
                 description = if (hasPushDistributor) {
                     "Ricevi avvisi immediati quando arriva un nuovo messaggio."
                 } else {
-                    "Ricevi avvisi quando arriva un messaggio. Senza server push esterni puoi attivare la modalità sempre connessa per ricevere notifiche istantanee direttamente dal tuo PC."
+                    "Ricevi avvisi quando arriva un nuovo messaggio."
                 },
-                completed = hasNotificationsPermission && (hasPushDistributor || alwaysConnected),
-                completedLabel = if (alwaysConnected && !hasPushDistributor) "Sempre connesso" else "Notifiche attive",
-                actionLabel = if (!hasNotificationsPermission) "Attiva notifiche" else "Attiva sempre connessa",
-                onAction = {
-                    if (!hasNotificationsPermission) {
-                        onRequestNotificationsPermission()
-                    } else {
-                        onEnableAlwaysConnected()
-                    }
-                },
+                completed = hasNotificationsPermission,
+                completedLabel = "Notifiche attive",
+                actionLabel = "Attiva notifiche",
+                onAction = onRequestNotificationsPermission,
             )
 
             OnboardingStepCard(

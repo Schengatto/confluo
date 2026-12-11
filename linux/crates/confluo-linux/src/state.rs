@@ -141,6 +141,18 @@ pub enum UiEvent {
         event_id: String,
         error: String,
     },
+    SourceWizardRoomReady {
+        network: BridgeNetwork,
+        room_id: String,
+    },
+    SourceWizardQrReady {
+        network: BridgeNetwork,
+        bytes: Vec<u8>,
+    },
+    SourceWizardError {
+        network: BridgeNetwork,
+        message: String,
+    },
     LoggedOut,
 }
 
@@ -243,7 +255,12 @@ impl AppData {
         let mut dm_ghosts_by_network: HashMap<BridgeNetwork, Vec<BTreeSet<String>>> =
             HashMap::new();
         for (room_id, room) in &self.rooms {
-            if !(2..=4).contains(&room.joined_members_count) {
+            // Direct rooms can hold up to 5 members / 3 non-bot ghosts when a bridge migrates
+            // between two own ghost IDs (e.g. WhatsApp phone + LID); keep non-direct rooms tighter
+            // so small group chats cannot promote a shared contact as an own ghost.
+            let max_joined = if room.is_direct { 5 } else { 4 };
+            let max_non_bot = if room.is_direct { 3 } else { 2 };
+            if !(2..=max_joined).contains(&room.joined_members_count) {
                 continue;
             }
             let mut candidates: HashSet<&str> = HashSet::new();
@@ -270,7 +287,7 @@ impl AppData {
                         && localpart != "subito_subito"
                 })
                 .collect();
-            if !(1..=2).contains(&non_bot.len()) {
+            if !(1..=max_non_bot).contains(&non_bot.len()) {
                 continue;
             }
             let mut ghosts_by_net: HashMap<BridgeNetwork, BTreeSet<String>> = HashMap::new();

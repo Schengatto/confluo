@@ -1,0 +1,22 @@
+pkgbase = confluo-bin
+	pkgdesc = Unified self-hosted Matrix inbox for Linux (GTK4/Libadwaita)
+	pkgver = 1.0.4
+	pkgrel = 1
+	url = https://getconfluo.it
+	arch = x86_64
+	license = MIT
+	depends = gtk4
+	depends = libadwaita
+	depends = webkitgtk-6.0
+	optdepends = org.freedesktop.secrets: store credentials in the system keyring
+	provides = confluo
+	conflicts = confluo
+	conflicts = confluo-git
+	options = !debug
+	options = !strip
+	source = confluo-1.0.4-linux-x86_64.tar.gz::https://github.com/getconfluo/confluo/releases/download/v1.0.4/confluo-linux-x86_64.tar.gz
+	source = LICENSE-1.0.4::https://raw.githubusercontent.com/getconfluo/confluo/v1.0.4/LICENSE
+	sha256sums = e65f563ac3ee564810109c3046e4b776a1e043ef91c2ac598fa8169d20f1c1ed
+	sha256sums = ddd9cbe2c68180fc0cc8b36c43ea9bc2ca9fd44a969f3cd2b3968c0a59cdf977
+
+pkgname = confluo-bin

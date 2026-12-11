@@ -28,14 +28,13 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 data class PushSettings(
     val enabled: Boolean = false,
-    /** Gateway push Matrix scelto a mano; vuoto = ricavato dall'endpoint UnifiedPush. */
+    /** Gateway push Matrix (Sygnal) scelto a mano; vuoto = default di build. */
     val gatewayUrl: String = "",
-    /** Endpoint UnifiedPush attuale (vuoto se nessun distributore è registrato). */
+    /** Token FCM attuale (vuoto se non ancora registrato). */
     val endpoint: String = "",
     /** Gateway con cui il pusher è registrato sul homeserver. */
     val registeredGateway: String = "",
     val pollingIntervalMinutes: Int = 15,
-    val alwaysConnected: Boolean = false,
 )
 
 enum class ThemeMode(val label: String) {
@@ -68,6 +67,35 @@ object AppLockPolicy {
     }
 }
 
+data class IncognitoSettings(
+    val globalEnabled: Boolean = false,
+    val incognitoRoomIds: Set<String> = emptySet(),
+)
+
+object IncognitoPolicy {
+    fun isIncognito(
+        settings: IncognitoSettings,
+        roomId: String,
+        memberRoomIds: Collection<String> = emptyList(),
+    ): Boolean {
+        if (settings.globalEnabled) return true
+        if (roomId in settings.incognitoRoomIds) return true
+        return memberRoomIds.any { it in settings.incognitoRoomIds }
+    }
+
+    fun shouldSendAutoReadReceipt(
+        settings: IncognitoSettings,
+        roomId: String,
+        memberRoomIds: Collection<String> = emptyList(),
+    ): Boolean = !isIncognito(settings, roomId, memberRoomIds)
+
+    fun shouldSendTyping(
+        settings: IncognitoSettings,
+        roomId: String,
+        memberRoomIds: Collection<String> = emptyList(),
+    ): Boolean = !isIncognito(settings, roomId, memberRoomIds)
+}
+
 class SessionStore(private val context: Context) {
 
     companion object {
@@ -87,7 +115,6 @@ class SessionStore(private val context: Context) {
         private val KEY_DISCONNECTED_BRIDGES = stringSetPreferencesKey("disconnected_bridges")
         private val KEY_MERGED_CHATS_JSON = stringPreferencesKey("merged_chats_json")
         private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
-        private val KEY_ALWAYS_CONNECTED = booleanPreferencesKey("always_connected")
         private val KEY_APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
         private val KEY_APP_LOCK_TIMEOUT = stringPreferencesKey("app_lock_timeout")
         private val KEY_ROOM_DRAFTS_JSON = stringPreferencesKey("room_drafts_json")
@@ -99,6 +126,8 @@ class SessionStore(private val context: Context) {
         private val KEY_WIDGET_SNAPSHOT_JSON = stringPreferencesKey("widget_snapshot_json")
         private val KEY_STT_AUTO_TRANSCRIBE = booleanPreferencesKey("stt_auto_transcribe")
         private val KEY_STT_BASE_URL = stringPreferencesKey("stt_base_url")
+        private val KEY_INCOGNITO_GLOBAL = booleanPreferencesKey("incognito_global")
+        private val KEY_INCOGNITO_ROOM_IDS = stringSetPreferencesKey("incognito_room_ids")
         private val jsonCodec = Json { ignoreUnknownKeys = true }
     }
 
@@ -161,7 +190,6 @@ class SessionStore(private val context: Context) {
             gatewayUrl = prefs[KEY_GATEWAY_URL] ?: "",
             endpoint = prefs[KEY_UP_ENDPOINT] ?: "",
             registeredGateway = prefs[KEY_REGISTERED_GATEWAY] ?: "",
-            alwaysConnected = prefs[KEY_ALWAYS_CONNECTED] ?: false,
         )
     }
 
@@ -218,7 +246,6 @@ class SessionStore(private val context: Context) {
             prefs.remove(KEY_DISCONNECTED_BRIDGES)
             prefs.remove(KEY_MERGED_CHATS_JSON)
             prefs.remove(KEY_ONBOARDING_COMPLETED)
-            prefs.remove(KEY_ALWAYS_CONNECTED)
             prefs.remove(KEY_APP_LOCK_ENABLED)
             prefs.remove(KEY_APP_LOCK_TIMEOUT)
             prefs.remove(KEY_ROOM_DRAFTS_JSON)
@@ -228,6 +255,8 @@ class SessionStore(private val context: Context) {
             prefs.remove(KEY_REMINDERS_JSON)
             prefs.remove(KEY_WIDGET_SNAPSHOT_JSON)
             prefs.remove(KEY_LAST_NOTIFIED_EVENT)
+            prefs.remove(KEY_INCOGNITO_GLOBAL)
+            prefs.remove(KEY_INCOGNITO_ROOM_IDS)
         }
     }
 
@@ -299,12 +328,6 @@ class SessionStore(private val context: Context) {
     suspend fun setOnboardingCompleted(completed: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[KEY_ONBOARDING_COMPLETED] = completed
-        }
-    }
-
-    suspend fun setAlwaysConnected(enabled: Boolean) {
-        context.dataStore.edit { prefs ->
-            prefs[KEY_ALWAYS_CONNECTED] = enabled
         }
     }
 
@@ -436,6 +459,32 @@ class SessionStore(private val context: Context) {
                 prefs.remove(KEY_STT_BASE_URL)
             } else {
                 prefs[KEY_STT_BASE_URL] = trimmed
+            }
+        }
+    }
+
+    val incognitoSettingsFlow: Flow<IncognitoSettings> = context.dataStore.data.map { prefs ->
+        IncognitoSettings(
+            globalEnabled = prefs[KEY_INCOGNITO_GLOBAL] ?: false,
+            incognitoRoomIds = prefs[KEY_INCOGNITO_ROOM_IDS] ?: emptySet(),
+        )
+    }
+
+    suspend fun setGlobalIncognito(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_INCOGNITO_GLOBAL] = enabled
+        }
+    }
+
+    suspend fun setRoomsIncognito(roomIds: Collection<String>, enabled: Boolean) {
+        if (roomIds.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val current = prefs[KEY_INCOGNITO_ROOM_IDS] ?: emptySet()
+            val updated = if (enabled) current + roomIds else current - roomIds.toSet()
+            if (updated.isEmpty()) {
+                prefs.remove(KEY_INCOGNITO_ROOM_IDS)
+            } else {
+                prefs[KEY_INCOGNITO_ROOM_IDS] = updated
             }
         }
     }

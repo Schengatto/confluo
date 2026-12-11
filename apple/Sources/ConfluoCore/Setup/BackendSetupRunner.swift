@@ -26,7 +26,7 @@ public struct BackendSetupRequest: Equatable, Sendable {
         domain: String = "",
         adminUser: String = "lorenzo",
         adminPassword: String = "",
-        profiles: [String] = ["whatsapp", "telegram", "push"],
+        profiles: [String] = [],
         relayUrl: String = "https://relay.getconfluo.it"
     ) {
         self.target = target
@@ -91,6 +91,144 @@ public enum BackendSetupRunner {
             return ("/usr/bin/ssh", ["-o", "BatchMode=yes", "--", destination, quoted])
         }
     }
+
+    public static func dockerProfile(for network: BridgeNetwork) -> String? {
+        switch network {
+        case .whatsapp: return "whatsapp"
+        case .telegram: return "telegram"
+        case .signal: return "signal"
+        case .messenger: return "meta"
+        case .instagram: return "instagram"
+        case .discord: return "discord"
+        case .linkedin: return "linkedin"
+        case .googleMessages: return "gmessages"
+        case .slack: return "slack"
+        case .subito, .vinted, .ebay, .wallapop, .airbnb: return "custom"
+        case .claude, .chatgpt, .grok, .muse: return "ai"
+        default: return nil
+        }
+    }
+
+    public static func buildAddProfileCommand(
+        target: BackendSetupTarget,
+        profile: String
+    ) -> (executable: String, arguments: [String]) {
+        let pyArgs = ["--add-profile", profile.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), "--json-events"]
+        switch target {
+        case .localDocker(let scriptPath):
+            return ("/usr/bin/env", ["python3", scriptPath] + pyArgs)
+        case .sshRemote(let destination, let remoteScript):
+            let scriptArg = remoteScript.hasPrefix("~/")
+                ? "\"$HOME/\"\(shellQuote(String(remoteScript.dropFirst(2))))"
+                : shellQuote(remoteScript)
+            let quoted = (["python3", scriptArg] + pyArgs.map(shellQuote)).joined(separator: " ")
+            return ("/usr/bin/ssh", ["-o", "BatchMode=yes", "--", destination, quoted])
+        }
+    }
+
+    #if os(macOS)
+    public static func locateLocalSetupScript() -> String? {
+        let fm = FileManager.default
+        var roots: [URL] = [
+            URL(fileURLWithPath: fm.currentDirectoryPath),
+            Bundle.main.bundleURL,
+        ]
+        if let resURL = Bundle.main.resourceURL {
+            roots.append(resURL)
+        }
+        for root in roots {
+            var dir = root
+            for _ in 0..<8 {
+                let candidate = dir.appendingPathComponent("backend/confluo_setup.py").path
+                if fm.fileExists(atPath: candidate) {
+                    return candidate
+                }
+                let parent = dir.deletingLastPathComponent()
+                if parent.path == dir.path { break }
+                dir = parent
+            }
+        }
+        return nil
+    }
+
+    public static func isLocalBackendConfigured(scriptPath: String) -> Bool {
+        let fm = FileManager.default
+        let dir = URL(fileURLWithPath: scriptPath).deletingLastPathComponent()
+        let envPath = dir.appendingPathComponent(".env").path
+        let hsPath = dir.appendingPathComponent("data/synapse/homeserver.yaml").path
+        return fm.fileExists(atPath: envPath) && fm.fileExists(atPath: hsPath)
+    }
+
+    public static func addProfile(
+        target: BackendSetupTarget,
+        profile: String,
+        onEvent: @escaping @MainActor (BackendSetupEvent) -> Void
+    ) async throws {
+        let cmd = buildAddProfileCommand(target: target, profile: profile)
+        try await Task.detached(priority: .userInitiated) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: cmd.executable)
+            process.arguments = cmd.arguments
+            let stdoutPipe = Pipe()
+            let stderrPipe = Pipe()
+            process.standardOutput = stdoutPipe
+            process.standardError = stderrPipe
+            try process.run()
+
+            // Drain stderr concurrently to avoid pipe buffer deadlock during docker pull/build.
+            let stderrGroup = DispatchGroup()
+            let stderrLock = NSLock()
+            var errData = Data()
+            stderrGroup.enter()
+            DispatchQueue.global(qos: .utility).async {
+                let data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                stderrLock.lock()
+                errData = data
+                stderrLock.unlock()
+                stderrGroup.leave()
+            }
+
+            let stdoutHandle = stdoutPipe.fileHandleForReading
+            var buffer = Data()
+            while true {
+                let chunk = stdoutHandle.availableData
+                if chunk.isEmpty { break }
+                buffer.append(chunk)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let lineData = buffer.subdata(in: buffer.startIndex..<nl)
+                    buffer.removeSubrange(buffer.startIndex...nl)
+                    if let line = String(data: lineData, encoding: .utf8),
+                       let ev = parseEventLine(line) {
+                        Task { @MainActor in onEvent(ev) }
+                    }
+                }
+            }
+            if !buffer.isEmpty,
+               let line = String(data: buffer, encoding: .utf8),
+               let ev = parseEventLine(line) {
+                Task { @MainActor in onEvent(ev) }
+            }
+
+            process.waitUntilExit()
+            stderrGroup.wait()
+            stderrLock.lock()
+            let finalErrData = errData
+            stderrLock.unlock()
+            if process.terminationStatus != 0 {
+                let errText = String(data: finalErrData, encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let msg = errText.isEmpty
+                    ? "Attivazione sorgente terminata con codice \(process.terminationStatus)."
+                    : errText
+                throw NSError(
+                    domain: "Confluo.BackendSetup",
+                    code: Int(process.terminationStatus),
+                    userInfo: [NSLocalizedDescriptionKey: msg]
+                )
+            }
+        }.value
+    }
+    #endif
 
     public static func parseEventLine(_ line: String) -> BackendSetupEvent? {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
