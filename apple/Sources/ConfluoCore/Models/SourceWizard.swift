@@ -385,6 +385,7 @@ public enum SourceWizardParser {
             if !logins.isEmpty {
                 return .selectLogoutLogin(logins)
             }
+            return .logoutSuccess
         }
 
         if lower.contains("successfully logged in")

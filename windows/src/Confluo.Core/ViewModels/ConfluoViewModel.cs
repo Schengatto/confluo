@@ -1921,14 +1921,23 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
 
     private static bool IsBotLogoutMessage(string? message)
     {
-        var lower = (message ?? string.Empty).Trim().ToLowerInvariant();
+        var raw = message ?? string.Empty;
+        var lower = raw.Trim().ToLowerInvariant();
         return lower.Contains("successfully logged out", StringComparison.Ordinal) ||
             lower.Contains("you have been logged out", StringComparison.Ordinal) ||
             lower.Contains("logout successful", StringComparison.Ordinal) ||
             lower == "logged out" ||
             lower.StartsWith("logged out ", StringComparison.Ordinal) ||
             lower.Contains("deleted login", StringComparison.Ordinal) ||
-            lower.Contains("removed login", StringComparison.Ordinal);
+            lower.Contains("removed login", StringComparison.Ordinal) ||
+            lower.Contains("not logged in", StringComparison.Ordinal) ||
+            lower.Contains("no usable logins", StringComparison.Ordinal) ||
+            lower.Contains("no active logins", StringComparison.Ordinal) ||
+            lower.Contains("don't have any logins", StringComparison.Ordinal) ||
+            lower.Contains("have no logins", StringComparison.Ordinal) ||
+            ((lower.Contains("your logins:", StringComparison.Ordinal) ||
+              lower.Contains("logout <login id>", StringComparison.Ordinal)) &&
+             SourceWizardParser.ParseBridgeLogins(raw).Count == 0);
     }
 
     private List<BridgeNetwork> GetNetworksWithOrphanedLogoutChats()

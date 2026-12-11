@@ -1703,8 +1703,8 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
 
         if (isLogoutCommand && (bodyLower.contains("your logins:") || bodyLower.contains("logout <login id>"))) {
             val logins = parseBridgeLogins(latestBot.body)
+            ignoredWizardBotMsgIds.add(latestBot.id)
             if (logins.isNotEmpty()) {
-                ignoredWizardBotMsgIds.add(latestBot.id)
                 if (logins.size == 1 && lastWizardCommand.equals("logout", ignoreCase = true)) {
                     runWizardCommand("logout ${logins.first().id}")
                 } else {
@@ -1717,6 +1717,21 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
                 }
                 return
             }
+            val network = state.bridge.network
+            viewModelScope.launch {
+                manager.markBridgeDisconnected(network, true)
+                manager.clearNetworkChats(network)
+                if (_selectedNetwork.value == network) {
+                    _selectedNetwork.value = null
+                }
+            }
+            _wizardState.value = state.copy(
+                step = WizardStep.DISCONNECT_SUCCESS,
+                botMessage = latestBot.body,
+                qrImageBytes = null,
+                logoutLogins = emptyList(),
+            )
+            return
         }
 
         if (bodyLower.contains("successfully logged in") ||

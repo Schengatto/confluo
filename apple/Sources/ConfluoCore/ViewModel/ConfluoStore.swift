@@ -1359,6 +1359,13 @@ public final class ConfluoStore {
             || lower.hasPrefix("logged out ")
             || lower.contains("deleted login")
             || lower.contains("removed login")
+            || lower.contains("not logged in")
+            || lower.contains("no usable logins")
+            || lower.contains("no active logins")
+            || lower.contains("don't have any logins")
+            || lower.contains("have no logins")
+            || ((lower.contains("your logins:") || lower.contains("logout <login id>"))
+                && SourceWizardParser.parseBridgeLogins(from: msg).isEmpty)
     }
 
     private func networksWithOrphanedLogoutChats() -> [BridgeNetwork] {

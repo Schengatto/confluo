@@ -415,6 +415,13 @@ impl AppData {
             || lower.starts_with("logged out ")
             || lower.contains("deleted login")
             || lower.contains("removed login")
+            || lower.contains("not logged in")
+            || lower.contains("no usable logins")
+            || lower.contains("no active logins")
+            || lower.contains("don't have any logins")
+            || lower.contains("have no logins")
+            || ((lower.contains("your logins:") || lower.contains("logout <login id>"))
+                && confluo_core::source_wizard::parse_bridge_logins(msg).is_empty())
     }
 
     /// Returns non-AI bridge networks whose management bot room confirms a logout
@@ -920,5 +927,18 @@ mod tests {
             ..Default::default()
         });
         assert!(!data.rooms.contains_key("!wa_chat"));
+    }
+
+    #[test]
+    fn bot_logout_message_detects_empty_logins_and_not_logged_in() {
+        assert!(AppData::is_bot_logout_message(
+            "Usage: `!wa logout <login ID>`\n\nYour logins:"
+        ));
+        assert!(AppData::is_bot_logout_message(
+            "⚠️ Your message was not bridged: You're not logged in (no usable logins found)"
+        ));
+        assert!(!AppData::is_bot_logout_message(
+            "Usage: `!wa logout <login ID>`\n\nYour logins:\n* `393331234567` (Lorenzo)"
+        ));
     }
 }

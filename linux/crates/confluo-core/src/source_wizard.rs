@@ -493,6 +493,7 @@ pub fn classify_bot_message(
         if !logins.is_empty() {
             return WizardReplyAction::SelectLogoutLogin { logins };
         }
+        return WizardReplyAction::LogoutSuccess;
     }
 
     if lower.contains("successfully logged in")
@@ -633,5 +634,18 @@ mod tests {
         assert_eq!(logins[0].id, "393331234567");
         assert_eq!(logins[0].label, "Lorenzo");
         assert_eq!(logins[1].id, "393339999999");
+    }
+
+    #[test]
+    fn classifies_empty_logout_logins_as_logout_success() {
+        let msg = bot_msg("Usage: `!wa logout <login ID>`\n\nYour logins:");
+        let action = classify_bot_message(
+            BridgeNetwork::WhatsApp,
+            &msg,
+            Some("logout"),
+            false,
+            false,
+        );
+        assert_eq!(action, WizardReplyAction::LogoutSuccess);
     }
 }

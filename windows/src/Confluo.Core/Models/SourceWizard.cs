@@ -456,6 +456,7 @@ public static class SourceWizardParser
             {
                 return new SourceWizardReplyAction(SourceWizardReplyKind.SelectLogoutLogin, LogoutLogins: logins);
             }
+            return new SourceWizardReplyAction(SourceWizardReplyKind.LogoutSuccess);
         }
 
         if (lower.Contains("successfully logged in") ||
