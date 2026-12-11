@@ -88,7 +88,7 @@ struct ConfluoMacApp: App {
         Settings {
             SettingsView(store: store)
                 .preferredColorScheme(ThemeMode.from(rawValue: themeModeRaw).preferredColorScheme)
-                .frame(width: 540, height: 520)
+                .frame(minWidth: 360, idealWidth: 500, maxWidth: 680, minHeight: 420, idealHeight: 540)
         }
 
         MenuBarExtra {
@@ -174,7 +174,7 @@ private struct ConfluoMacRootView: View {
                         BridgesHubView(store: store) { botRoom in
                             store.selectRoom(botRoom.id)
                         }
-                        .navigationSplitViewColumnWidth(min: 260, ideal: 360, max: 520)
+                        .navigationSplitViewColumnWidth(min: 200, ideal: 320, max: 520)
                     }
                 } detail: {
                     if let room = store.activeRoom {

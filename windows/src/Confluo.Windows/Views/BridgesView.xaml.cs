@@ -32,6 +32,7 @@ public sealed partial class BridgesView : UserControl
     private ConfluoViewModel? _viewModel;
     private BridgeCategory? _selectedCategory;
     private string _searchQuery = string.Empty;
+    private int _currentColumns = 3;
 
     private ContentDialog? _wizardDialog;
     private StackPanel? _wizardBody;
@@ -44,7 +45,21 @@ public sealed partial class BridgesView : UserControl
     {
         InitializeComponent();
         BuildCategoryFilters();
+        SizeChanged += BridgesView_SizeChanged;
     }
+
+    private void BridgesView_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var desired = ComputeColumns(e.NewSize.Width);
+        if (desired != _currentColumns)
+        {
+            _currentColumns = desired;
+            RebuildSections();
+        }
+    }
+
+    private static int ComputeColumns(double width) =>
+        width > 0 && width < 580 ? 1 : (width > 0 && width < 900 ? 2 : 3);
 
     public void Bind(ConfluoViewModel viewModel)
     {
@@ -154,7 +169,7 @@ public sealed partial class BridgesView : UserControl
             });
 
             var grid = new Grid { ColumnSpacing = 14, RowSpacing = 14 };
-            const int columns = 3;
+            var columns = Math.Max(1, _currentColumns);
             for (var c = 0; c < columns; c++)
             {
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });

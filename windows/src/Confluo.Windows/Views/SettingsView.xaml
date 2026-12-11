@@ -3,17 +3,23 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <ScrollViewer Background="{ThemeResource ConfluoBackgroundBrush}" Padding="28,24">
-        <StackPanel Spacing="20" MaxWidth="740" HorizontalAlignment="Left">
+    <ScrollViewer
+        Background="{ThemeResource ConfluoBackgroundBrush}"
+        HorizontalScrollBarVisibility="Disabled"
+        HorizontalScrollMode="Disabled"
+        Padding="20,20">
+        <StackPanel Spacing="20" MaxWidth="740" HorizontalAlignment="Stretch">
             <StackPanel Spacing="6">
                 <TextBlock
                     Text="Impostazioni"
                     FontSize="26"
                     FontWeight="Bold"
+                    TextWrapping="Wrap"
                     Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
                 <TextBlock
                     Text="Gestisci il tuo account Matrix, la cifratura end-to-end e le preferenze desktop di Windows."
                     FontSize="13"
+                    TextWrapping="Wrap"
                     Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
             </StackPanel>
 
@@ -35,6 +41,7 @@
                             <TextBlock
                                 x:Name="UserIdText"
                                 FontSize="14"
+                                TextWrapping="Wrap"
                                 Foreground="{ThemeResource ConfluoPrimaryBrush}"
                                 FontWeight="SemiBold" />
                         </StackPanel>
@@ -67,12 +74,12 @@
 
                         <StackPanel Grid.Column="0" Spacing="2">
                             <TextBlock Text="Homeserver" FontSize="11" Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
-                            <TextBlock x:Name="HomeserverText" FontSize="13" Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
+                            <TextBlock x:Name="HomeserverText" FontSize="13" TextWrapping="Wrap" Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
                         </StackPanel>
 
                         <StackPanel Grid.Column="1" Spacing="2">
                             <TextBlock Text="ID Dispositivo" FontSize="11" Foreground="{ThemeResource ConfluoTextSecondaryBrush}" />
-                            <TextBlock x:Name="DeviceIdText" FontSize="13" Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
+                            <TextBlock x:Name="DeviceIdText" FontSize="13" TextWrapping="Wrap" Foreground="{ThemeResource ConfluoTextPrimaryBrush}" />
                         </StackPanel>
                     </Grid>
                 </StackPanel>

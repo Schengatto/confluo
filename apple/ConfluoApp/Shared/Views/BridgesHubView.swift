@@ -113,7 +113,7 @@ public struct BridgesHubView: View {
                         .padding(.horizontal, 16)
 
                         LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: 250), spacing: 12)],
+                            columns: [GridItem(.adaptive(minimum: 200), spacing: 12)],
                             spacing: 12
                         ) {
                             ForEach(statuses) { status in

@@ -19,23 +19,27 @@ pub struct SettingsView {
 impl SettingsView {
     pub fn new(ctx: AppContext) -> Self {
         let scrolled = gtk4::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .hscrollbar_policy(gtk4::PolicyType::Automatic)
+            .propagate_natural_width(false)
             .vexpand(true)
             .hexpand(true)
             .build();
 
         let clamp = adw::Clamp::new();
         clamp.set_maximum_size(680);
-        clamp.set_margin_top(20);
+        clamp.set_tightening_threshold(320);
+        clamp.set_margin_top(16);
         clamp.set_margin_bottom(32);
-        clamp.set_margin_start(20);
-        clamp.set_margin_end(20);
+        clamp.set_margin_start(14);
+        clamp.set_margin_end(14);
 
         let container = gtk4::Box::new(gtk4::Orientation::Vertical, 20);
 
         let title = gtk4::Label::new(Some("Impostazioni"));
         title.add_css_class("title-1");
         title.set_halign(gtk4::Align::Start);
+        title.set_wrap(true);
+        title.set_xalign(0.0);
         container.append(&title);
 
         // Account group
@@ -46,10 +50,14 @@ impl SettingsView {
         let account_row = adw::ActionRow::builder()
             .title("Utente")
             .subtitle("Non connesso")
+            .title_lines(0)
+            .subtitle_lines(0)
             .build();
         let sync_row = adw::ActionRow::builder()
             .title("Stato sincronizzazione")
             .subtitle("Disconnesso")
+            .title_lines(0)
+            .subtitle_lines(0)
             .build();
         account_group.add(&account_row);
         account_group.add(&sync_row);
@@ -184,6 +192,7 @@ impl SettingsView {
         recovery_status.add_css_class("confluo-caption");
         recovery_status.set_hexpand(true);
         recovery_status.set_halign(gtk4::Align::Start);
+        recovery_status.set_xalign(0.0);
         recovery_status.set_wrap(true);
 
         let save_key_btn = gtk4::Button::with_label("Verifica e salva");
