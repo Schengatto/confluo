@@ -259,7 +259,8 @@ fn present_setup_wizard(
         .model(&access_model)
         .build();
     let domain_row = adw::EntryRow::builder()
-        .title("Dominio / Hostname (opzionale con Relay)")
+        .title("Dominio / Hostname")
+        .visible(false)
         .build();
     let user_entry = adw::EntryRow::builder()
         .title("Username admin")
@@ -279,6 +280,21 @@ fn present_setup_wizard(
         let ssh_ref = ssh_host_row.clone();
         target_row.connect_selected_notify(move |combo| {
             ssh_ref.set_visible(combo.selected() == 1);
+        });
+    }
+
+    {
+        let domain_ref = domain_row.clone();
+        access_row.connect_selected_notify(move |combo| match combo.selected() {
+            0 => domain_ref.set_visible(false),
+            1 => {
+                domain_ref.set_title("Hostname Tailscale");
+                domain_ref.set_visible(true);
+            }
+            _ => {
+                domain_ref.set_title("Dominio HTTPS");
+                domain_ref.set_visible(true);
+            }
         });
     }
 

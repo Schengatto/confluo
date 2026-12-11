@@ -49,13 +49,15 @@ public sealed partial class LoginView : UserControl
         };
         var sshBox = new TextBox
         {
-            Header = "Host SSH (solo per server remoto)",
+            Header = "Host SSH",
             PlaceholderText = "es. user@192.168.1.10",
+            Visibility = Visibility.Collapsed,
         };
         var domainBox = new TextBox
         {
-            Header = "Dominio / Hostname (opzionale con Relay)",
+            Header = "Dominio / Hostname",
             PlaceholderText = "es. pc-casa.tail1234.ts.net",
+            Visibility = Visibility.Collapsed,
         };
         var userBox = new TextBox
         {
@@ -66,6 +68,33 @@ public sealed partial class LoginView : UserControl
         {
             TextWrapping = TextWrapping.Wrap,
             Text = "Pronto a configurare Synapse + bridge Mautrix tramite backend/confluo_setup.py.",
+        };
+
+        targetCombo.SelectionChanged += (_, _) =>
+        {
+            sshBox.Visibility = targetCombo.SelectedIndex == 1
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        };
+
+        accessCombo.SelectionChanged += (_, _) =>
+        {
+            switch (accessCombo.SelectedIndex)
+            {
+                case 0:
+                    domainBox.Visibility = Visibility.Collapsed;
+                    break;
+                case 1:
+                    domainBox.Header = "Hostname Tailscale";
+                    domainBox.PlaceholderText = "es. pc-casa.tail1234.ts.net";
+                    domainBox.Visibility = Visibility.Visible;
+                    break;
+                default:
+                    domainBox.Header = "Dominio HTTPS";
+                    domainBox.PlaceholderText = "es. matrix.tuodominio.it";
+                    domainBox.Visibility = Visibility.Visible;
+                    break;
+            }
         };
 
         var panel = new StackPanel { Spacing = 10 };
@@ -106,7 +135,7 @@ public sealed partial class LoginView : UserControl
             IsSshRemote: isSsh,
             ScriptOrRemoteTarget: targetValue,
             AccessMode: mode,
-            Domain: domainBox.Text.Trim(),
+            Domain: mode == BackendAccessMode.Relay ? string.Empty : domainBox.Text.Trim(),
             AdminUser: userBox.Text.Trim(),
             Profiles: new[] { "whatsapp", "telegram", "push" });
 
