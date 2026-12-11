@@ -56,8 +56,12 @@ public sealed class ConfluoViewModelTests
             return Task.CompletedTask;
         }
 
+        public Func<string?, int, CancellationToken, Task<SyncResult>>? SyncHandler { get; set; }
+
         public Task<SyncResult> SyncAsync(string? sinceToken, int timeoutMs = 25000, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new SyncResult("batch_1", Array.Empty<RoomSyncUpdate>(), Array.Empty<string>(), Array.Empty<string>()));
+            SyncHandler is not null
+                ? SyncHandler(sinceToken, timeoutMs, cancellationToken)
+                : Task.FromResult(new SyncResult("batch_1", Array.Empty<RoomSyncUpdate>(), Array.Empty<string>(), Array.Empty<string>()));
 
         public Task<RoomTimelinePage> GetRoomMessagesAsync(string roomId, string? fromToken = null, int limit = 50, CancellationToken cancellationToken = default) =>
             Task.FromResult(new RoomTimelinePage(roomId, Array.Empty<ChatMessage>(), null));
@@ -238,5 +242,91 @@ public sealed class ConfluoViewModelTests
 
         vm.SelectedTab = InboxTab.Archive;
         Assert.Single(vm.FilteredRooms);
+    }
+
+    [Fact]
+    public async Task SyncLoop_WaitsForAsyncUiDispatcherAndAdvancesNextBatchToken()
+    {
+        var fake = new FakeMatrixClient();
+        var seenTokens = new List<string?>();
+        var secondSyncStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var vm = new ConfluoViewModel(fake, new InMemoryCredentialStore());
+        fake.SyncHandler = (since, _, ct) =>
+        {
+            seenTokens.Add(since);
+            if (seenTokens.Count == 1)
+            {
+                return Task.FromResult(new SyncResult(
+                    "batch_1",
+                    new[] { MakeRoom("!r1", "Marco", BridgeNetwork.WhatsApp, 1000) },
+                    Array.Empty<string>(),
+                    Array.Empty<string>()));
+            }
+
+            secondSyncStarted.TrySetResult(vm.FilteredRooms.Count == 1);
+            return Task.Delay(Timeout.Infinite, ct).ContinueWith(
+                _ => new SyncResult("batch_2", Array.Empty<RoomSyncUpdate>(), Array.Empty<string>(), Array.Empty<string>()),
+                ct);
+        };
+
+        vm.UiDispatcher = action => _ = Task.Run(async () =>
+        {
+            await Task.Delay(40);
+            action();
+        });
+
+        vm.StartSyncLoop();
+        var appliedBeforeSecondSync = await secondSyncStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.StopSyncLoop();
+
+        Assert.True(appliedBeforeSecondSync);
+        Assert.Equal(new string?[] { null, "batch_1" }, seenTokens);
+    }
+
+    [Fact]
+    public async Task SyncLoop_ClearsConnectionErrorBannerAfterRecovery()
+    {
+        var fake = new FakeMatrixClient();
+        var calls = 0;
+        var recovered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        fake.SyncHandler = (_, _, ct) =>
+        {
+            calls++;
+            if (calls == 1)
+            {
+                throw new HttpRequestException("dial tcp 172.18.0.3:8008: connect: connection refused");
+            }
+
+            if (calls == 2)
+            {
+                return Task.FromResult(new SyncResult("batch_recovered", Array.Empty<RoomSyncUpdate>(), Array.Empty<string>(), Array.Empty<string>()));
+            }
+
+            recovered.TrySetResult(true);
+            return Task.Delay(Timeout.Infinite, ct).ContinueWith(
+                _ => new SyncResult("batch_next", Array.Empty<RoomSyncUpdate>(), Array.Empty<string>(), Array.Empty<string>()),
+                ct);
+        };
+
+        using var vm = new ConfluoViewModel(fake, new InMemoryCredentialStore());
+        var sawConnectionError = false;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ConfluoViewModel.ErrorMessage) &&
+                vm.ErrorMessage?.StartsWith("Connessione persa:", StringComparison.Ordinal) == true)
+            {
+                sawConnectionError = true;
+            }
+        };
+
+        vm.StartSyncLoop();
+        await recovered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.StopSyncLoop();
+
+        Assert.True(sawConnectionError);
+        Assert.Null(vm.ErrorMessage);
+        Assert.Equal(SyncStatus.Running, vm.SyncStatus);
     }
 }

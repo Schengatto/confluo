@@ -37,7 +37,17 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
 
-        _viewModel.UiDispatcher = action => DispatcherQueue.TryEnqueue(() => action());
+        _viewModel.UiDispatcher = action =>
+        {
+            if (DispatcherQueue.HasThreadAccess)
+            {
+                action();
+            }
+            else
+            {
+                DispatcherQueue.TryEnqueue(() => action());
+            }
+        };
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
         _viewModel.ActiveMessages.CollectionChanged += ActiveMessages_CollectionChanged;
 

@@ -39,7 +39,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
 
     private CancellationTokenSource? _syncCts;
     private Task? _syncTask;
-    private string? _nextBatchToken;
+    private volatile string? _nextBatchToken;
     private bool _hasCompletedInitialSync;
 
     private bool _isAuthenticated;
@@ -557,6 +557,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     private async Task SyncLoopAsync(CancellationToken ct)
     {
         var backoffMs = 1500;
+        var hadSyncError = false;
         while (!ct.IsCancellationRequested)
         {
             try
@@ -569,17 +570,46 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
                     }
                 });
 
-                var result = await _matrixClient.SyncAsync(_nextBatchToken, 25000, ct);
-                backoffMs = 1500;
-                RunOnUi(() =>
+                var sinceToken = _nextBatchToken;
+                var syncStartedMs = Environment.TickCount64;
+                var result = await _matrixClient.SyncAsync(sinceToken, 25000, ct).ConfigureAwait(false);
+                var syncElapsedMs = Environment.TickCount64 - syncStartedMs;
+                var tokenStalled = !string.IsNullOrEmpty(sinceToken) &&
+                    syncElapsedMs < 2000 &&
+                    (string.IsNullOrEmpty(result.NextBatch) ||
+                     string.Equals(result.NextBatch, sinceToken, StringComparison.Ordinal));
+
+                if (!string.IsNullOrEmpty(result.NextBatch))
+                {
+                    _nextBatchToken = result.NextBatch;
+                }
+
+                await RunOnUiAsync(() =>
                 {
                     ApplySyncResult(result);
                     SyncStatus = SyncStatus.Running;
-                });
+                    if (hadSyncError &&
+                        (ErrorMessage?.StartsWith("Connessione persa:", StringComparison.Ordinal) == true ||
+                         ErrorMessage?.StartsWith("Errore di sincronizzazione:", StringComparison.Ordinal) == true))
+                    {
+                        ErrorMessage = null;
+                    }
+                }, ct).ConfigureAwait(false);
+                hadSyncError = false;
 
                 if (_matrixClient.CurrentSession is { } session && !string.IsNullOrEmpty(result.NextBatch))
                 {
-                    await _credentialStore.SaveAsync(session with { SyncToken = result.NextBatch }, ct);
+                    await _credentialStore.SaveAsync(session with { SyncToken = result.NextBatch }, ct).ConfigureAwait(false);
+                }
+
+                if (tokenStalled)
+                {
+                    await Task.Delay(backoffMs, ct).ConfigureAwait(false);
+                    backoffMs = Math.Min(backoffMs * 2, 15000);
+                }
+                else
+                {
+                    backoffMs = 1500;
                 }
             }
             catch (OperationCanceledException)
@@ -588,6 +618,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
             }
             catch (HttpRequestException ex)
             {
+                hadSyncError = true;
                 RunOnUi(() =>
                 {
                     SyncStatus = SyncStatus.Offline;
@@ -598,6 +629,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
             }
             catch (Exception ex)
             {
+                hadSyncError = true;
                 RunOnUi(() =>
                 {
                     SyncStatus = SyncStatus.Error;
@@ -615,7 +647,10 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     /// </summary>
     public void ApplySyncResult(SyncResult result)
     {
-        _nextBatchToken = result.NextBatch;
+        if (!string.IsNullOrEmpty(result.NextBatch))
+        {
+            _nextBatchToken = result.NextBatch;
+        }
         var notificationsToRaise = new List<(ChatRoomSummary Room, ChatMessage Message)>();
 
         foreach (var leftId in result.LeftRoomIds)
@@ -776,27 +811,24 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
             }
         }
 
-        RunOnUi(() =>
+        foreach (var net in GetNetworksWithOrphanedLogoutChats())
         {
-            foreach (var net in GetNetworksWithOrphanedLogoutChats())
-            {
-                _disconnectedNetworks.Add(net);
-                ClearNetworkChats(net);
-            }
+            _disconnectedNetworks.Add(net);
+            ClearNetworkChats(net);
+        }
 
-            RebuildFilteredRooms();
-            RebuildBridges();
-            OnPropertyChanged(nameof(TotalUnreadCount));
-            OnPropertyChanged(nameof(ActiveNetworks));
-            ProcessSourceWizardSync();
+        RebuildFilteredRooms();
+        RebuildBridges();
+        OnPropertyChanged(nameof(TotalUnreadCount));
+        OnPropertyChanged(nameof(ActiveNetworks));
+        ProcessSourceWizardSync();
 
-            if (ActiveRoom is not null && _roomsById.TryGetValue(ActiveRoom.Id, out var updatedActive))
-            {
-                ActiveRoom = updatedActive;
-                SyncActiveMessagesCollection(updatedActive.Id);
-                UpdateTypingText(updatedActive.Id);
-            }
-        });
+        if (ActiveRoom is not null && _roomsById.TryGetValue(ActiveRoom.Id, out var updatedActive))
+        {
+            ActiveRoom = updatedActive;
+            SyncActiveMessagesCollection(updatedActive.Id);
+            UpdateTypingText(updatedActive.Id);
+        }
 
         var domain = _matrixClient.CurrentSession?.HomeserverDomain ?? string.Empty;
         HashSet<string> ownGhostsSnapshot;
@@ -2340,6 +2372,37 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
         {
             action();
         }
+    }
+
+    private async Task RunOnUiAsync(Action action, CancellationToken ct)
+    {
+        if (UiDispatcher is null)
+        {
+            action();
+            return;
+        }
+
+        var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
+        UiDispatcher(() =>
+        {
+            if (ct.IsCancellationRequested)
+            {
+                tcs.TrySetCanceled(ct);
+                return;
+            }
+
+            try
+            {
+                action();
+                tcs.TrySetResult(null);
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+        });
+        await tcs.Task.ConfigureAwait(false);
     }
 
     public void Dispose()
