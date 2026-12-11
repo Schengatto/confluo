@@ -97,6 +97,8 @@ Confluo connects to **your own** Matrix homeserver (Synapse with native Sliding 
 
 Confluo communicates exclusively with the Matrix homeserver you configure at login. See [`PRIVACY.md`](PRIVACY.md) for details.
 
-## License
+## License & Trademarks
 
-This project is licensed under the [MIT License](LICENSE).
+The source code of this project is licensed under the [MIT License](LICENSE).
+
+The **Confluo** name, logo, and app icons are **All Rights Reserved** and are not covered by the MIT License. See [`TRADEMARK.md`](TRADEMARK.md) for permitted and restricted uses (forks must change the app name and replace the brand assets).

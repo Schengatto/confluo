@@ -1,0 +1,29 @@
+<UserControl
+    x:Class="Confluo.Windows.Views.BridgesView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <ScrollViewer Background="{StaticResource ConfluoBackgroundBrush}" Padding="28,24">
+        <StackPanel Spacing="24" MaxWidth="1120" HorizontalAlignment="Left">
+            <!-- Header -->
+            <StackPanel Spacing="6">
+                <TextBlock
+                    Text="Bridge e Canali"
+                    FontSize="26"
+                    FontWeight="Bold"
+                    Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
+                <TextBlock
+                    Text="Collega le tue reti di messaggistica, social, marketplace e assistenti AI tramite i bridge Mautrix del tuo homeserver."
+                    FontSize="13"
+                    Foreground="{StaticResource ConfluoTextSecondaryBrush}"
+                    TextWrapping="Wrap" />
+            </StackPanel>
+
+            <!-- Category filter bar -->
+            <StackPanel x:Name="CategoryFilterBar" Orientation="Horizontal" Spacing="8" />
+
+            <!-- Categorized bridge sections populated dynamically -->
+            <StackPanel x:Name="CategoriesHost" Spacing="24" />
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>
