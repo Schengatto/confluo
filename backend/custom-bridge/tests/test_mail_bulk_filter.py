@@ -79,3 +79,12 @@ def test_missing_from_not_bulk():
     message["Subject"] = "x"
     message.set_content("x")
     assert not is_bulk(message)
+
+
+@pytest.mark.parametrize("return_path", ["<>", " < > "])
+def test_is_bulk_null_return_path(return_path):
+    assert is_bulk(build_message(Return_Path=return_path))
+
+
+def test_return_path_with_address_not_bulk():
+    assert not is_bulk(build_message(Return_Path="<anna@example.org>"))

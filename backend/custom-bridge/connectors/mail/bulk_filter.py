@@ -38,10 +38,16 @@ def _is_auto_submitted(message: EmailMessage) -> bool:
     return value is not None and str(value).strip().lower() != "no"
 
 
+def _has_null_return_path(message: EmailMessage) -> bool:
+    return_path = message.get("Return-Path")
+    return return_path is not None and "".join(str(return_path).split()) == "<>"
+
+
 def is_bulk(message: EmailMessage) -> bool:
-    """Return True for newsletters, notifications, list mail and auto-replies."""
+    """Return True for newsletters, notifications, list mail, auto-replies and bounces."""
     return (
         _has_bulk_headers(message)
         or _is_auto_submitted(message)
         or _has_automated_sender(message)
+        or _has_null_return_path(message)
     )
