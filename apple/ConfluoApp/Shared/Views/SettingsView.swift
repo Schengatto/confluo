@@ -1,5 +1,10 @@
 import ConfluoCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#elseif canImport(UIKit)
+import UIKit
+#endif
 
 /// Account, sync status, E2EE recovery, notification preferences, and sign-out controls.
 public struct SettingsView: View {
@@ -9,6 +14,8 @@ public struct SettingsView: View {
     @State private var recoveryKeyInput: String = ""
     @State private var recoveryStatusMessage: String?
     @State private var recoveryStatusIsError: Bool = false
+    @State private var generatedPairingUri: String?
+    @State private var pairingStatusText: String?
     @AppStorage("confluo.pushGatewayURL") private var pushGatewayURL: String = ""
     private let recoveryKeyStore = KeychainRecoveryKeyStore()
 
@@ -20,6 +27,7 @@ public struct SettingsView: View {
         ScrollView {
             VStack(spacing: 18) {
                 accountCard
+                pairingCard
                 syncAndSecurityCard
                 notificationsCard
                 logoutCard
@@ -89,6 +97,71 @@ public struct SettingsView: View {
         }
         .padding(16)
         .background(cardBackground)
+    }
+
+    private var pairingCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Collega telefono (Mobile Pairing)", systemImage: "qrcode")
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(ConfluoColors.textPrimary)
+
+            Text("Genera un link confluo://pair valido 5 minuti per collegare subito un telefono Android o iOS.")
+                .font(.caption)
+                .foregroundStyle(ConfluoColors.textSecondary)
+
+            if let uri = generatedPairingUri {
+                Text(uri)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(ConfluoColors.textPrimary)
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(ConfluoColors.surfaceElevated)
+                    )
+            }
+
+            HStack {
+                Button("Genera link di pairing") {
+                    guard let creds = store.credentials else {
+                        pairingStatusText = "Effettua prima l'accesso."
+                        return
+                    }
+                    do {
+                        let uri = try PairingUri.build(
+                            homeserver: creds.homeserverURL,
+                            username: creds.userId,
+                            pushUrl: pushGatewayURL.isEmpty ? nil : pushGatewayURL
+                        )
+                        generatedPairingUri = uri
+                        copyToClipboard(uri)
+                        pairingStatusText = "Link copiato negli appunti (valido 5 minuti)."
+                    } catch {
+                        pairingStatusText = error.localizedDescription
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(ConfluoColors.primary)
+
+                if let status = pairingStatusText {
+                    Text(status)
+                        .font(.caption2)
+                        .foregroundStyle(ConfluoColors.textSecondary)
+                }
+            }
+        }
+        .padding(16)
+        .background(cardBackground)
+    }
+
+    private func copyToClipboard(_ value: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        #elseif canImport(UIKit)
+        UIPasteboard.general.string = value
+        #endif
     }
 
     private var syncAndSecurityCard: some View {

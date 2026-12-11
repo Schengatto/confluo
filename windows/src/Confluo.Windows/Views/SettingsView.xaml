@@ -78,6 +78,47 @@
                 </StackPanel>
             </Border>
 
+            <!-- Mobile Pairing -->
+            <Border Style="{StaticResource ConfluoCardStyle}">
+                <StackPanel Spacing="12">
+                    <TextBlock
+                        Text="Collega telefono (Mobile Pairing)"
+                        FontSize="15"
+                        FontWeight="SemiBold"
+                        Foreground="{StaticResource ConfluoTextPrimaryBrush}" />
+                    <TextBlock
+                        Text="Genera un link confluo://pair valido 5 minuti per configurare subito Confluo su Android o iOS."
+                        FontSize="12"
+                        Foreground="{StaticResource ConfluoTextSecondaryBrush}"
+                        TextWrapping="Wrap" />
+
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <TextBox
+                            x:Name="PairingUriBox"
+                            Grid.Column="0"
+                            IsReadOnly="True"
+                            PlaceholderText="Premi 'Genera e copia' per creare il link…" />
+
+                        <Button
+                            Grid.Column="1"
+                            Content="Genera e copia"
+                            Style="{StaticResource ConfluoPrimaryButtonStyle}"
+                            Click="GeneratePairingUri_Click" />
+                    </Grid>
+
+                    <InfoBar
+                        x:Name="PairingInfoBar"
+                        IsOpen="False"
+                        IsClosable="True"
+                        Severity="Success" />
+                </StackPanel>
+            </Border>
+
             <!-- E2EE Recovery Key -->
             <Border Style="{StaticResource ConfluoCardStyle}">
                 <StackPanel Spacing="12">

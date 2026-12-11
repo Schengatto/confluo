@@ -1,3 +1,4 @@
+using Confluo.Core.Setup;
 using Confluo.Core.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -23,6 +24,124 @@ public sealed partial class LoginView : UserControl
     private async void LoginButton_Click(object sender, RoutedEventArgs e)
     {
         await SubmitLoginAsync();
+    }
+
+    private async void SetupWizardButton_Click(object sender, RoutedEventArgs e)
+    {
+        var accessCombo = new ComboBox
+        {
+            Header = "Accesso remoto",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = new[]
+            {
+                "Confluo Relay (30 gg gratis, poi €2,99/mese o €29/anno)",
+                "Tailscale (gratis, richiede app Tailscale)",
+                "Dominio proprio (HTTPS/Caddy)",
+            },
+            SelectedIndex = 0,
+        };
+        var targetCombo = new ComboBox
+        {
+            Header = "Destinazione",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = new[] { "Questo PC (Docker Desktop)", "Server remoto (SSH)" },
+            SelectedIndex = 0,
+        };
+        var sshBox = new TextBox
+        {
+            Header = "Host SSH (solo per server remoto)",
+            PlaceholderText = "es. user@192.168.1.10",
+        };
+        var domainBox = new TextBox
+        {
+            Header = "Dominio / Hostname (opzionale con Relay)",
+            PlaceholderText = "es. pc-casa.tail1234.ts.net",
+        };
+        var userBox = new TextBox
+        {
+            Header = "Username admin",
+            Text = "lorenzo",
+        };
+        var statusText = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Text = "Pronto a configurare Synapse + bridge Mautrix tramite backend/confluo_setup.py.",
+        };
+
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(targetCombo);
+        panel.Children.Add(sshBox);
+        panel.Children.Add(accessCombo);
+        panel.Children.Add(domainBox);
+        panel.Children.Add(userBox);
+        panel.Children.Add(statusText);
+
+        var dialog = new ContentDialog
+        {
+            Title = "Configura server Confluo",
+            Content = panel,
+            PrimaryButtonText = "Avvia installazione",
+            CloseButtonText = "Annulla",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        var isSsh = targetCombo.SelectedIndex == 1;
+        var mode = accessCombo.SelectedIndex switch
+        {
+            0 => BackendAccessMode.Relay,
+            1 => BackendAccessMode.Tailscale,
+            _ => BackendAccessMode.Domain,
+        };
+        var targetValue = isSsh
+            ? sshBox.Text.Trim()
+            : Path.Combine(AppContext.BaseDirectory, "backend", "confluo_setup.py");
+
+        var req = new BackendSetupRequest(
+            IsSshRemote: isSsh,
+            ScriptOrRemoteTarget: targetValue,
+            AccessMode: mode,
+            Domain: domainBox.Text.Trim(),
+            AdminUser: userBox.Text.Trim(),
+            Profiles: new[] { "whatsapp", "telegram", "push" });
+
+        ErrorInfoBar.IsOpen = false;
+        LoginButton.IsEnabled = false;
+        try
+        {
+            await BackendSetupRunner.RunAsync(req, ev =>
+            {
+                if (ev.Event == "ready" && !string.IsNullOrWhiteSpace(ev.Homeserver))
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        HomeserverBox.Text = ev.Homeserver;
+                        if (!string.IsNullOrWhiteSpace(ev.Username))
+                        {
+                            UsernameBox.Text = ev.Username;
+                        }
+                        if (!string.IsNullOrWhiteSpace(ev.AdminPassword))
+                        {
+                            PasswordBox.Password = ev.AdminPassword;
+                        }
+                    });
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            ErrorInfoBar.Message = $"Setup non riuscito: {ex.Message}";
+            ErrorInfoBar.IsOpen = true;
+        }
+        finally
+        {
+            LoginButton.IsEnabled = true;
+        }
     }
 
     private async void Input_KeyDown(object sender, KeyRoutedEventArgs e)

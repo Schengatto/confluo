@@ -285,3 +285,19 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+
+  # --- Optional Confluo Relay (enable via --profile relay) ---
+  # Tunnel HTTPS cifrato in uscita verso Confluo Relay (nessuna porta router, nessuna VPN sul telefono).
+  # Il traffico dei bridge Mautrix resta sempre sull'IP di casa dell'utente.
+
+  confluo-relay:
+    build: ./relay
+    profiles: ["relay"]
+    restart: unless-stopped
+    depends_on:
+      - synapse
+    environment:
+      CONFLUO_RELAY_URL: ${CONFLUO_RELAY_URL:-https://relay.fixora.it}
+      CONFLUO_RELAY_TOKEN: ${CONFLUO_RELAY_TOKEN:?Set CONFLUO_RELAY_TOKEN in .env}
+      SYNAPSE_UPSTREAM: http://synapse:8008
+      NTFY_UPSTREAM: http://ntfy:80

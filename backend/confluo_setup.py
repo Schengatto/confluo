@@ -21,11 +21,14 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent
+DEFAULT_RELAY_URL = "https://relay.fixora.it"
+PAIRING_TTL_SECONDS = 300
 
 MAUTRIX_BRIDGES = {
     "whatsapp": "mautrix-whatsapp",
@@ -67,6 +70,7 @@ ALL_PROFILES = [
     "ai",
     "custom",
     "subito",
+    "relay",
 ]
 
 # UID/GID con cui girano i container ai-bot e custom-bridge (vedi i rispettivi Dockerfile).
@@ -91,6 +95,119 @@ class SetupConfig:
     telegram_api_hash: str = ""
     configure_tailscale: bool = True
     ntfy_port: int = 8443
+    access_mode: str = "tailscale"  # "relay" | "tailscale" | "domain"
+    relay_url: str = DEFAULT_RELAY_URL
+    relay_token: str = ""
+    relay_trial_expires: str = ""
+    json_events: bool = False
+
+
+def emit_event(json_events: bool, event_type: str, **payload: object) -> None:
+    """Emette un evento JSON strutturato su stdout se `--json-events` è attivo."""
+    if json_events:
+        record = {"event": event_type, **payload}
+        print(json.dumps(record, ensure_ascii=False), flush=True)
+
+
+def build_pairing_uri(
+    homeserver_url: str,
+    username: str,
+    *,
+    login_token: str = "",
+    push_url: str = "",
+    recovery_key: str = "",
+    ttl_seconds: int = PAIRING_TTL_SECONDS,
+    now_ts: int | None = None,
+) -> str:
+    """Genera un URI `confluo://pair?...` compatibile con tutti i client nativi Confluo.
+
+    Non include mai la password in chiaro: supporta `t` (login token monouso) e `exp`
+    per la scadenza breve (default 5 minuti).
+    """
+    hs = homeserver_url.strip().rstrip("/")
+    user = username.strip()
+    if not hs or not user:
+        raise ValueError("homeserver_url e username sono obbligatori per il pairing URI")
+    parsed = urllib.parse.urlparse(hs)
+    is_local_http = parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost")
+    if not (parsed.scheme == "https" and bool(parsed.hostname)) and not is_local_http:
+        raise ValueError("homeserver_url deve usare https://")
+
+    params: list[tuple[str, str]] = [("v", "1"), ("hs", hs), ("u", user)]
+    if login_token:
+        params.append(("t", login_token.strip()))
+    if push_url:
+        params.append(("p", push_url.strip().rstrip("/")))
+    if recovery_key:
+        params.append(("rk", recovery_key.strip()))
+    if ttl_seconds > 0:
+        base_ts = int(time.time()) if now_ts is None else int(now_ts)
+        params.append(("exp", str(base_ts + ttl_seconds)))
+    return "confluo://pair?" + urllib.parse.urlencode(params)
+
+
+def parse_pairing_uri(uri: str, *, now_ts: int | None = None) -> dict[str, str]:
+    """Valida e decodifica un URI `confluo://pair?...`."""
+    parsed = urllib.parse.urlparse(uri.strip())
+    if parsed.scheme != "confluo" or parsed.netloc != "pair":
+        raise ValueError("URI di pairing non valido (atteso confluo://pair?...)")
+    query = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=False))
+    if query.get("v", "1") != "1":
+        raise ValueError(f"Versione pairing non supportata: {query.get('v')}")
+    hs = query.get("hs", "").strip().rstrip("/")
+    user = query.get("u", "").strip()
+    if not hs or not user:
+        raise ValueError("URI di pairing incompleto: mancano hs o u")
+    hs_parsed = urllib.parse.urlparse(hs)
+    is_local_http = hs_parsed.scheme == "http" and hs_parsed.hostname in ("127.0.0.1", "localhost")
+    if not (hs_parsed.scheme == "https" and bool(hs_parsed.hostname)) and not is_local_http:
+        raise ValueError("Homeserver non sicuro nel pairing URI")
+    if "exp" in query:
+        try:
+            exp_ts = int(query["exp"])
+        except ValueError as err:
+            raise ValueError("Timestamp exp non valido") from err
+        current = int(time.time()) if now_ts is None else int(now_ts)
+        if current > exp_ts:
+            raise ValueError("QR di pairing scaduto: generane uno nuovo dal client desktop")
+    return {
+        "homeserver": hs,
+        "username": user,
+        "login_token": query.get("t", ""),
+        "push_url": query.get("p", ""),
+        "recovery_key": query.get("rk", ""),
+        "expires_at": query.get("exp", ""),
+    }
+
+
+def provision_relay_trial(relay_api_url: str = DEFAULT_RELAY_URL, timeout_sec: int = 15) -> dict[str, str]:
+    """Richiede una prova gratuita di 30 giorni (senza carta) al servizio Confluo Relay."""
+    endpoint = relay_api_url.strip().rstrip("/") + "/api/v1/trials"
+    req = urllib.request.Request(
+        endpoint,
+        data=b"{}",
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as err:
+        raise SystemExit(f"Impossibile attivare la prova Confluo Relay su {endpoint}: {err}") from err
+
+    domain = str(payload.get("domain", "")).strip()
+    token = str(payload.get("token", "")).strip()
+    if not domain or not token:
+        raise SystemExit("Risposta non valida dal server Confluo Relay (domain/token mancanti).")
+    return {
+        "slug": str(payload.get("slug", "")),
+        "domain": domain,
+        "homeserver_url": str(payload.get("homeserver_url", f"https://{domain}")),
+        "push_url": str(payload.get("push_url", f"https://{domain}/_confluo/push")),
+        "token": token,
+        "trial_expires_at": str(payload.get("trial_expires_at", "")),
+        "checkout_url": str(payload.get("checkout_url", "")),
+    }
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
@@ -754,9 +871,18 @@ def execute_setup(cfg: SetupConfig) -> None:
         pg_pass = secrets.token_hex(24)
 
     admin_mxid = f"@{cfg.admin_user}:{cfg.domain}"
-    ntfy_url = f"https://{cfg.domain}:{cfg.ntfy_port}"
+    if cfg.access_mode == "relay":
+        ntfy_url = f"https://{cfg.domain}/_confluo/push"
+    else:
+        ntfy_url = f"https://{cfg.domain}:{cfg.ntfy_port}"
 
-    print("\n[1/5] Scrittura configurazione .env...")
+    active_profiles = list(cfg.profiles)
+    if cfg.access_mode == "relay" and "relay" not in active_profiles:
+        active_profiles.append("relay")
+
+    emit_event(cfg.json_events, "step", step=1, total=5, id="env", message="Scrittura configurazione .env")
+    if not cfg.json_events:
+        print("\n[1/5] Scrittura configurazione .env...")
     env_updates = {
         "MATRIX_DOMAIN": cfg.domain,
         "POSTGRES_USER": pg_user,
@@ -765,6 +891,13 @@ def execute_setup(cfg: SetupConfig) -> None:
         "NTFY_BASE_URL": ntfy_url,
         "ALLOWED_USERS": admin_mxid,
     }
+    if cfg.access_mode == "relay":
+        env_updates["CONFLUO_RELAY_URL"] = cfg.relay_url
+        if cfg.relay_token:
+            env_updates["CONFLUO_RELAY_TOKEN"] = cfg.relay_token
+        env_updates["CONFLUO_RELAY_DOMAIN"] = cfg.domain
+        if cfg.relay_trial_expires:
+            env_updates["CONFLUO_RELAY_TRIAL_EXPIRES"] = cfg.relay_trial_expires
     host_ids = linux_host_user_ids()
     if host_ids is not None:
         env_updates["HOST_UID"] = str(host_ids[0])
@@ -780,22 +913,24 @@ def execute_setup(cfg: SetupConfig) -> None:
     appservices_dir.mkdir(parents=True, exist_ok=True)
     homeserver_yaml = synapse_dir / "homeserver.yaml"
 
-    print("[2/5] Generazione e configurazione Synapse (PostgreSQL + Sliding Sync)...")
+    emit_event(cfg.json_events, "step", step=2, total=5, id="synapse", message="Generazione e configurazione Synapse")
+    if not cfg.json_events:
+        print("[2/5] Generazione e configurazione Synapse (PostgreSQL + Sliding Sync)...")
     if not homeserver_yaml.exists():
         run_cmd(["docker", "compose", "run", "--rm", "--no-deps", "synapse", "generate"])
 
     appservice_paths: list[str] = []
-    if "custom" in cfg.profiles or "subito" in cfg.profiles:
+    if "custom" in active_profiles or "subito" in active_profiles:
         custom_reg = setup_custom_bridge(appservices_dir)
         if custom_reg:
             appservice_paths.append(custom_reg)
 
     dp_token = ""
-    if any(p in MAUTRIX_BRIDGES for p in cfg.profiles):
+    if any(p in MAUTRIX_BRIDGES for p in active_profiles):
         dp_reg, dp_token = ensure_double_puppet_appservice(appservices_dir, cfg.domain)
         appservice_paths.append(dp_reg)
 
-    for prof in cfg.profiles:
+    for prof in active_profiles:
         if prof in MAUTRIX_BRIDGES:
             reg = setup_mautrix_bridge(
                 profile=prof,
@@ -822,48 +957,80 @@ def execute_setup(cfg: SetupConfig) -> None:
     # Contiene la password di PostgreSQL e le chiavi di Synapse.
     restrict_secret_file(homeserver_yaml, synapse_dir)
 
-    if "ai" in cfg.profiles:
+    if "ai" in active_profiles:
         prepare_container_dir(BACKEND_DIR / "data" / "ai-bot")
 
-    print("[3/5] Avvio stack Docker...")
+    emit_event(cfg.json_events, "step", step=3, total=5, id="docker", message="Avvio stack Docker")
+    if not cfg.json_events:
+        print("[3/5] Avvio stack Docker...")
     # ai-bot parte solo dopo la registrazione dei suoi utenti Matrix (passo 4).
-    first_profiles = [p for p in cfg.profiles if p != "ai"]
+    first_profiles = [p for p in active_profiles if p != "ai"]
     up_cmd = compose_base_cmd(first_profiles) + ["up", "-d"]
-    if any(p in first_profiles for p in ("custom", "subito")):
+    if any(p in first_profiles for p in ("custom", "subito", "relay")):
         up_cmd.append("--build")
     run_cmd(up_cmd)
     if hs_changed:
         run_cmd(["docker", "compose", "restart", "synapse"])
 
-    print("[4/5] Attesa Synapse e creazione utente...")
+    emit_event(cfg.json_events, "step", step=4, total=5, id="user", message="Attesa Synapse e creazione utente")
+    if not cfg.json_events:
+        print("[4/5] Attesa Synapse e creazione utente...")
     sliding_ok = wait_for_synapse(timeout_sec=90)
     ensure_matrix_user(cfg.admin_user, cfg.admin_password, admin=True)
 
-    if "ai" in cfg.profiles:
+    if "ai" in active_profiles:
         env_now = parse_env_file(env_path)
         for bot_user, pass_key, _ in AI_BOTS:
             bot_pass = env_now.get(pass_key, "")
             if bot_pass:
                 ensure_matrix_user(bot_user, bot_pass, admin=False)
-        run_cmd(compose_base_cmd(cfg.profiles) + ["up", "-d", "--build", "ai-bot"])
+        run_cmd(compose_base_cmd(active_profiles) + ["up", "-d", "--build", "ai-bot"])
 
     ts_ok = False
-    if cfg.configure_tailscale:
-        print("[5/5] Configurazione Tailscale Serve (HTTPS)...")
-        ts_ok = configure_tailscale_serve("push" in cfg.profiles, cfg.ntfy_port)
+    emit_event(cfg.json_events, "step", step=5, total=5, id="access", message=f"Configurazione accesso remoto ({cfg.access_mode})")
+    if cfg.access_mode == "tailscale" and cfg.configure_tailscale:
+        if not cfg.json_events:
+            print("[5/5] Configurazione Tailscale Serve (HTTPS)...")
+        ts_ok = configure_tailscale_serve("push" in active_profiles, cfg.ntfy_port)
+
+    homeserver_url = f"https://{cfg.domain}"
+    pairing_uri = build_pairing_uri(
+        homeserver_url,
+        cfg.admin_user,
+        push_url=ntfy_url if "push" in active_profiles else "",
+    )
+
+    if cfg.json_events:
+        emit_event(
+            True,
+            "ready",
+            homeserver=homeserver_url,
+            username=cfg.admin_user,
+            admin_password=cfg.admin_password,
+            access_mode=cfg.access_mode,
+            sliding_sync=sliding_ok,
+            push_url=ntfy_url if "push" in active_profiles else "",
+            pairing_uri=pairing_uri,
+            relay_trial_expires=cfg.relay_trial_expires,
+        )
+        return
 
     print("\n=== Setup completato ===")
     print(f"Sliding Sync nativo (MSC4186): {'OK' if sliding_ok else 'IN ATTESA (verifica log Synapse)'}")
     print(f"\nDati per accedere dall'app Confluo:")
-    print(f"  Server:   https://{cfg.domain}")
+    print(f"  Server:   {homeserver_url}")
     print(f"  Username: {cfg.admin_user}")
     print(f"  Password: {cfg.admin_password}")
-    if "push" in cfg.profiles:
+    if "push" in active_profiles:
         print(f"  ntfy URL: {ntfy_url}")
-    if not ts_ok:
+    if cfg.access_mode == "relay" and cfg.relay_trial_expires:
+        print(f"  Relay:    prova gratuita 30 giorni attiva fino a {cfg.relay_trial_expires} (poi €2,99/mese o €29/anno)")
+    print(f"\nLink di pairing mobile (valido 5 minuti):")
+    print(f"  {pairing_uri}")
+    if cfg.access_mode == "tailscale" and not ts_ok:
         print("\nPer esporre in HTTPS sulla tua rete Tailscale esegui:")
         print("  tailscale serve --bg 8008")
-        if "push" in cfg.profiles:
+        if "push" in active_profiles:
             print(f"  tailscale serve --bg --https={cfg.ntfy_port} 8090")
 
 
@@ -887,24 +1054,69 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--profiles", default="", help="Profili separati da virgola (es. whatsapp,push,custom)")
     parser.add_argument("--telegram-api-id", default="", help="Telegram api_id")
     parser.add_argument("--telegram-api-hash", default="", help="Telegram api_hash")
+    parser.add_argument(
+        "--access-mode",
+        choices=("relay", "tailscale", "domain"),
+        default="tailscale",
+        help="Modalità di accesso remoto: relay (Confluo Relay 30gg gratis), tailscale, domain",
+    )
+    parser.add_argument("--relay-url", default=DEFAULT_RELAY_URL, help="URL base del server Confluo Relay")
+    parser.add_argument("--relay-token", default="", help="Token Confluo Relay esistente (vuoto = avvia prova 30gg)")
     parser.add_argument("--no-tailscale", action="store_true", help="Non eseguire tailscale serve automaticamente")
     parser.add_argument("--non-interactive", action="store_true", help="Modalità senza prompt interattivi")
+    parser.add_argument("--json-events", action="store_true", help="Emette eventi di stato NDJSON su stdout per i client desktop")
+    parser.add_argument("--pair", action="store_true", help="Stampa un link confluo://pair per collegare il client mobile")
     parser.add_argument("--check", action="store_true", help="Esegue solo l'healthcheck locale")
     return parser
+
+
+def run_pair_from_env(json_events: bool = False) -> int:
+    """Genera un link di pairing mobile a partire dal file .env esistente."""
+    env_now = parse_env_file(BACKEND_DIR / ".env")
+    domain = env_now.get("MATRIX_DOMAIN", "").strip()
+    if not domain or domain == "example.com":
+        raise SystemExit("Backend non ancora configurato (.env mancante o MATRIX_DOMAIN non impostato).")
+    allowed = env_now.get("ALLOWED_USERS", "").split(",")[0].strip()
+    username = allowed.lstrip("@").split(":")[0] if allowed else "lorenzo"
+    push_url = env_now.get("NTFY_BASE_URL", "").strip()
+    uri = build_pairing_uri(f"https://{domain}", username, push_url=push_url)
+    if json_events:
+        emit_event(True, "pairing", homeserver=f"https://{domain}", username=username, pairing_uri=uri)
+    else:
+        print(uri)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
     if args.check:
         return run_healthcheck()
+    if args.pair:
+        return run_pair_from_env(json_events=args.json_events)
 
     check_prerequisites()
     detected_ts = detect_tailscale_domain()
 
-    if args.non_interactive or args.domain:
-        domain = (args.domain or detected_ts or "").strip().rstrip(".")
+    if args.non_interactive or args.domain or args.access_mode == "relay":
+        relay_token = args.relay_token
+        relay_expires = ""
+        domain = (args.domain or "").strip().rstrip(".")
+        if args.access_mode == "relay":
+            existing_env = parse_env_file(BACKEND_DIR / ".env")
+            if not relay_token:
+                relay_token = existing_env.get("CONFLUO_RELAY_TOKEN", "")
+            if not domain:
+                domain = existing_env.get("CONFLUO_RELAY_DOMAIN", "")
+            relay_expires = existing_env.get("CONFLUO_RELAY_TRIAL_EXPIRES", "")
+            if not relay_token or not domain:
+                trial = provision_relay_trial(args.relay_url)
+                domain = trial["domain"]
+                relay_token = trial["token"]
+                relay_expires = trial["trial_expires_at"]
+        else:
+            domain = domain or (detected_ts or "").strip().rstrip(".")
         if not domain:
-            raise SystemExit("Specifica --domain oppure collega Tailscale prima di avviare in modalità non-interattiva.")
+            raise SystemExit("Specifica --domain, collega Tailscale oppure usa --access-mode relay.")
         profiles = (
             [p.strip().lower() for p in args.profiles.split(",") if p.strip().lower() in ALL_PROFILES]
             if args.profiles
@@ -918,7 +1130,12 @@ def main(argv: list[str] | None = None) -> int:
             profiles=profiles,
             telegram_api_id=args.telegram_api_id,
             telegram_api_hash=args.telegram_api_hash,
-            configure_tailscale=not args.no_tailscale,
+            configure_tailscale=(args.access_mode == "tailscale" and not args.no_tailscale),
+            access_mode=args.access_mode,
+            relay_url=args.relay_url,
+            relay_token=relay_token,
+            relay_trial_expires=relay_expires,
+            json_events=args.json_events,
         )
     else:
         cfg = prompt_interactive(detected_ts)

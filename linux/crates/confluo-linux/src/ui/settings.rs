@@ -1,4 +1,7 @@
-use confluo_core::{format_recovery_key, validate_recovery_key, MatrixSession};
+use confluo_core::{
+    build_pairing_uri, format_recovery_key, validate_recovery_key, MatrixSession,
+    DEFAULT_PAIRING_TTL_SECS,
+};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -51,6 +54,53 @@ impl SettingsView {
         account_group.add(&account_row);
         account_group.add(&sync_row);
         container.append(&account_group);
+
+        // Mobile pairing group
+        let pairing_group = adw::PreferencesGroup::builder()
+            .title("Collega telefono (Mobile Pairing)")
+            .description("Genera un link confluo://pair valido 5 minuti per configurare subito Confluo su Android o iOS.")
+            .build();
+        let pairing_uri_row = adw::ActionRow::builder()
+            .title("Link di pairing")
+            .subtitle("Premi 'Genera e copia' per creare un link temporaneo")
+            .build();
+        let pair_btn = gtk4::Button::with_label("Genera e copia");
+        pair_btn.set_valign(gtk4::Align::Center);
+        pair_btn.add_css_class("confluo-primary-btn");
+        pairing_uri_row.add_suffix(&pair_btn);
+        pairing_group.add(&pairing_uri_row);
+        container.append(&pairing_group);
+
+        {
+            let ctx_pair = ctx.clone();
+            let row_ref = pairing_uri_row.clone();
+            pair_btn.connect_clicked(move |btn| {
+                let creds = ctx_pair.data.lock().unwrap().credentials.clone();
+                let Some(creds) = creds else {
+                    ctx_pair.emit(UiEvent::ErrorToast("Effettua prima l'accesso.".into()));
+                    return;
+                };
+                match build_pairing_uri(
+                    &creds.homeserver,
+                    &creds.user_id,
+                    None,
+                    None,
+                    None,
+                    DEFAULT_PAIRING_TTL_SECS,
+                ) {
+                    Ok(uri) => {
+                        row_ref.set_subtitle(&uri);
+                        btn.clipboard().set_text(&uri);
+                        ctx_pair.emit(UiEvent::InfoToast(
+                            "Link di pairing copiato (valido 5 minuti)".into(),
+                        ));
+                    }
+                    Err(err) => {
+                        ctx_pair.emit(UiEvent::ErrorToast(err.to_string()));
+                    }
+                }
+            });
+        }
 
         // E2EE Recovery Key group
         let e2ee_group = adw::PreferencesGroup::builder()

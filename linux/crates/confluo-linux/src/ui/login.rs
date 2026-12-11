@@ -1,7 +1,11 @@
-use confluo_core::MatrixSession;
+use confluo_core::{
+    locate_local_setup_script, run_backend_setup, AccessMode, BackendSetupRequest, MatrixSession,
+    SetupEvent, SetupTarget,
+};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
+use std::path::PathBuf;
 
 use crate::secret_store::SecretStore;
 use crate::state::{AppContext, UiEvent};
@@ -89,6 +93,20 @@ impl LoginView {
         submit_btn.set_hexpand(true);
         card.append(&submit_btn);
 
+        let setup_btn = gtk4::Button::with_label("Configura nuovo server Confluo…");
+        setup_btn.set_hexpand(true);
+        card.append(&setup_btn);
+
+        {
+            let ctx_wiz = ctx.clone();
+            let hs_ref = homeserver_row.clone();
+            let user_ref = username_row.clone();
+            let pass_ref = password_row.clone();
+            setup_btn.connect_clicked(move |btn| {
+                present_setup_wizard(btn, ctx_wiz.clone(), hs_ref.clone(), user_ref.clone(), pass_ref.clone());
+            });
+        }
+
         let footer = gtk4::Label::new(Some(
             "Le credenziali sono salvate in modo sicuro nel portachiavi di sistema (Secret Service).",
         ));
@@ -174,4 +192,217 @@ impl LoginView {
         self.submit_btn.set_sensitive(true);
         self.error_label.set_visible(false);
     }
+}
+
+fn present_setup_wizard(
+    parent_widget: &impl IsA<gtk4::Widget>,
+    ctx: AppContext,
+    homeserver_row: adw::EntryRow,
+    username_row: adw::EntryRow,
+    password_row: adw::PasswordEntryRow,
+) {
+    let dialog = adw::Dialog::builder()
+        .title("Configura server Confluo")
+        .content_width(480)
+        .build();
+
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    toolbar.add_top_bar(&header);
+
+    let scrolled = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(560)
+        .build();
+
+    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+    content.set_margin_top(16);
+    content.set_margin_bottom(20);
+    content.set_margin_start(18);
+    content.set_margin_end(18);
+
+    let intro = gtk4::Label::new(Some(
+        "Avvia lo stack Docker Confluo (Synapse + bridge Mautrix) su questo PC o su un server remoto via SSH.",
+    ));
+    intro.set_wrap(true);
+    intro.set_xalign(0.0);
+    intro.add_css_class("confluo-muted");
+    content.append(&intro);
+
+    let target_group = adw::PreferencesGroup::builder()
+        .title("Dove installare il backend")
+        .build();
+    let target_model = gtk4::StringList::new(&["Questo PC (Docker locale)", "Server remoto (via SSH)"]);
+    let target_row = adw::ComboRow::builder()
+        .title("Destinazione")
+        .model(&target_model)
+        .build();
+    let ssh_host_row = adw::EntryRow::builder()
+        .title("Host SSH (es. user@192.168.1.10)")
+        .visible(false)
+        .build();
+    target_group.add(&target_row);
+    target_group.add(&ssh_host_row);
+    content.append(&target_group);
+
+    let access_group = adw::PreferencesGroup::builder()
+        .title("Accesso remoto per il telefono")
+        .build();
+    let access_model = gtk4::StringList::new(&[
+        "Confluo Relay (30 gg gratis, poi €2,99/mese o €29/anno)",
+        "Tailscale (gratis, richiede app Tailscale)",
+        "Dominio proprio (HTTPS/Caddy)",
+    ]);
+    let access_row = adw::ComboRow::builder()
+        .title("Modalità")
+        .model(&access_model)
+        .build();
+    let domain_row = adw::EntryRow::builder()
+        .title("Dominio / Hostname (opzionale con Relay)")
+        .build();
+    let user_entry = adw::EntryRow::builder()
+        .title("Username admin")
+        .text("lorenzo")
+        .build();
+    let profiles_entry = adw::EntryRow::builder()
+        .title("Bridge iniziali")
+        .text("whatsapp,telegram,push")
+        .build();
+    access_group.add(&access_row);
+    access_group.add(&domain_row);
+    access_group.add(&user_entry);
+    access_group.add(&profiles_entry);
+    content.append(&access_group);
+
+    {
+        let ssh_ref = ssh_host_row.clone();
+        target_row.connect_selected_notify(move |combo| {
+            ssh_ref.set_visible(combo.selected() == 1);
+        });
+    }
+
+    let progress = gtk4::ProgressBar::new();
+    progress.set_visible(false);
+    content.append(&progress);
+
+    let status_label = gtk4::Label::new(None);
+    status_label.set_wrap(true);
+    status_label.set_xalign(0.0);
+    status_label.add_css_class("confluo-caption");
+    content.append(&status_label);
+
+    let start_btn = gtk4::Button::with_label("Avvia installazione");
+    start_btn.add_css_class("confluo-primary-btn");
+    content.append(&start_btn);
+
+    {
+        let dialog_ref = dialog.clone();
+        let progress_ref = progress.clone();
+        let status_ref = status_label.clone();
+        let start_ref = start_btn.clone();
+        start_btn.connect_clicked(move |_| {
+            let access_mode = match access_row.selected() {
+                0 => AccessMode::Relay,
+                1 => AccessMode::Tailscale,
+                _ => AccessMode::Domain,
+            };
+            let target = if target_row.selected() == 0 {
+                let Some(script_path) = locate_local_setup_script() else {
+                    status_ref.set_text("Script backend/confluo_setup.py non trovato in locale.");
+                    return;
+                };
+                SetupTarget::LocalDocker { script_path }
+            } else {
+                let dest = ssh_host_row.text().to_string();
+                if dest.trim().is_empty() {
+                    status_ref.set_text("Inserisci l'host SSH (es. user@server).");
+                    return;
+                }
+                SetupTarget::SshRemote {
+                    destination: dest,
+                    remote_script: "~/confluo/backend/confluo_setup.py".into(),
+                }
+            };
+
+            let profiles: Vec<String> = profiles_entry
+                .text()
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+
+            let req = BackendSetupRequest {
+                target,
+                access_mode,
+                domain: domain_row.text().to_string(),
+                admin_user: user_entry.text().to_string(),
+                admin_password: String::new(),
+                profiles,
+                relay_url: "https://relay.fixora.it".into(),
+            };
+
+            start_ref.set_sensitive(false);
+            progress_ref.set_visible(true);
+            progress_ref.set_fraction(0.05);
+            status_ref.set_text("Avvio provisioning backend…");
+
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<SetupEvent, String>>();
+            ctx.runtime.spawn(async move {
+                let tx_ev = tx.clone();
+                let res = run_backend_setup(&req, move |ev| {
+                    let _ = tx_ev.send(Ok(ev));
+                })
+                .await;
+                if let Err(err) = res {
+                    let _ = tx.send(Err(err));
+                }
+            });
+
+            let progress_ui = progress_ref.clone();
+            let status_ui = status_ref.clone();
+            let start_ui = start_ref.clone();
+            let hs_ui = homeserver_row.clone();
+            let user_ui = username_row.clone();
+            let pass_ui = password_row.clone();
+            let dlg_ui = dialog_ref.clone();
+
+            gtk4::glib::spawn_future_local(async move {
+                while let Some(item) = rx.recv().await {
+                    match item {
+                        Ok(SetupEvent::Step { step, total, message, .. }) => {
+                            let frac = (step as f64 / total.max(1) as f64).clamp(0.0, 1.0);
+                            progress_ui.set_fraction(frac);
+                            status_ui.set_text(&format!("[{step}/{total}] {message}"));
+                        }
+                        Ok(SetupEvent::Log { message }) => {
+                            status_ui.set_text(&message);
+                        }
+                        Ok(SetupEvent::Ready { homeserver, username, admin_password, .. }) => {
+                            progress_ui.set_fraction(1.0);
+                            hs_ui.set_text(&homeserver);
+                            user_ui.set_text(&username);
+                            if !admin_password.is_empty() {
+                                pass_ui.set_text(&admin_password);
+                            }
+                            status_ui.set_text("Server pronto! Campi di accesso compilati.");
+                            dlg_ui.close();
+                            break;
+                        }
+                        Ok(SetupEvent::Error { message }) | Err(message) => {
+                            status_ui.set_text(&format!("Errore: {message}"));
+                            start_ui.set_sensitive(true);
+                            break;
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    let _ = PathBuf::new();
+    scrolled.set_child(Some(&content));
+    toolbar.set_content(Some(&scrolled));
+    dialog.set_child(Some(&toolbar));
+    dialog.present(Some(parent_widget));
 }

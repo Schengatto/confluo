@@ -1,0 +1,477 @@
+package server
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/baldarn/confluo/relay/internal/policy"
+	"github.com/baldarn/confluo/relay/internal/protocol"
+	"github.com/baldarn/confluo/relay/internal/store"
+)
+
+type Config struct {
+	BaseDomain     string // e.g. "relay.confluo.app" (subdomains: <slug>.relay.confluo.app)
+	CheckoutBase   string // e.g. "https://confluo.app/relay/checkout?slug="
+	WebhookSecret  string
+	RequestTimeout time.Duration
+}
+
+type tunnelSession struct {
+	slug    string
+	conn    *protocol.Conn
+	mu      sync.Mutex
+	pending map[string]chan protocol.Frame
+	closed  chan struct{}
+}
+
+func newTunnelSession(slug string, conn *protocol.Conn) *tunnelSession {
+	return &tunnelSession{
+		slug:    slug,
+		conn:    conn,
+		pending: make(map[string]chan protocol.Frame),
+		closed:  make(chan struct{}),
+	}
+}
+
+func (ts *tunnelSession) readLoop(onClose func()) {
+	defer func() {
+		ts.mu.Lock()
+		for id, ch := range ts.pending {
+			close(ch)
+			delete(ts.pending, id)
+		}
+		ts.mu.Unlock()
+		close(ts.closed)
+		_ = ts.conn.Close()
+		onClose()
+	}()
+
+	for {
+		frame, err := ts.conn.ReadFrame()
+		if err != nil {
+			return
+		}
+		switch frame.Type {
+		case protocol.FramePing:
+			_ = ts.conn.WriteFrame(protocol.Frame{Type: protocol.FramePong})
+		case protocol.FramePong:
+			// heartbeat acknowledged
+		case protocol.FrameResponse:
+			ts.mu.Lock()
+			ch, ok := ts.pending[frame.ID]
+			if ok {
+				delete(ts.pending, frame.ID)
+			}
+			ts.mu.Unlock()
+			if ok {
+				ch <- frame
+				close(ch)
+			}
+		}
+	}
+}
+
+func (ts *tunnelSession) roundTrip(req protocol.Frame, timeout time.Duration) (protocol.Frame, error) {
+	ch := make(chan protocol.Frame, 1)
+	ts.mu.Lock()
+	select {
+	case <-ts.closed:
+		ts.mu.Unlock()
+		return protocol.Frame{}, fmt.Errorf("tunnel closed")
+	default:
+		ts.pending[req.ID] = ch
+	}
+	ts.mu.Unlock()
+
+	if err := ts.conn.WriteFrame(req); err != nil {
+		ts.mu.Lock()
+		delete(ts.pending, req.ID)
+		ts.mu.Unlock()
+		return protocol.Frame{}, err
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case resp, ok := <-ch:
+		if !ok {
+			return protocol.Frame{}, fmt.Errorf("tunnel disconnected")
+		}
+		return resp, nil
+	case <-timer.C:
+		ts.mu.Lock()
+		delete(ts.pending, req.ID)
+		ts.mu.Unlock()
+		return protocol.Frame{}, fmt.Errorf("upstream timeout")
+	}
+}
+
+type Server struct {
+	cfg       Config
+	store     *store.Store
+	mu        sync.RWMutex
+	sessions  map[string]*tunnelSession
+	trialMu   sync.Mutex
+	trialHits map[string][]time.Time
+}
+
+func New(cfg Config, st *store.Store) *Server {
+	if cfg.BaseDomain == "" {
+		cfg.BaseDomain = "relay.confluo.app"
+	}
+	if cfg.CheckoutBase == "" {
+		cfg.CheckoutBase = "https://confluo.app/relay/checkout?slug="
+	}
+	if cfg.RequestTimeout <= 0 {
+		cfg.RequestTimeout = 65 * time.Second // accommodates Matrix long-poll / sliding sync
+	}
+	return &Server{
+		cfg:       cfg,
+		store:     st,
+		sessions:  make(map[string]*tunnelSession),
+		trialHits: make(map[string][]time.Time),
+	}
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	host := stripPort(r.Host)
+	if slug, ok := s.extractSlug(host); ok {
+		s.handleSubdomainProxy(w, r, slug)
+		return
+	}
+
+	switch {
+	case r.URL.Path == "/healthz" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case r.URL.Path == "/api/v1/trials" && r.Method == http.MethodPost:
+		s.handleCreateTrial(w, r)
+	case r.URL.Path == "/api/v1/status" && r.Method == http.MethodGet:
+		s.handleStatus(w, r)
+	case r.URL.Path == "/api/v1/webhooks/billing" && r.Method == http.MethodPost:
+		s.handleBillingWebhook(w, r)
+	case r.URL.Path == "/tunnel/connect" && r.Method == http.MethodGet:
+		s.handleTunnelConnect(w, r)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func stripPort(host string) string {
+	h, _, err := net.SplitHostPort(host)
+	if err == nil {
+		return strings.ToLower(h)
+	}
+	return strings.ToLower(host)
+}
+
+func (s *Server) extractSlug(host string) (string, bool) {
+	suffix := "." + strings.ToLower(s.cfg.BaseDomain)
+	if !strings.HasSuffix(host, suffix) {
+		return "", false
+	}
+	slug := strings.TrimSuffix(host, suffix)
+	if slug == "" || strings.Contains(slug, ".") {
+		return "", false
+	}
+	return slug, true
+}
+
+func bearerToken(r *http.Request) string {
+	auth := r.Header.Get("Authorization")
+	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		return strings.TrimSpace(auth[7:])
+	}
+	return ""
+}
+
+func (s *Server) allowTrialRequest(remoteAddr string) bool {
+	ip := stripPort(remoteAddr)
+	now := s.store.Now()
+	cutoff := now.Add(-1 * time.Hour)
+
+	s.trialMu.Lock()
+	defer s.trialMu.Unlock()
+	kept := s.trialHits[ip][:0]
+	for _, ts := range s.trialHits[ip] {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= 5 {
+		s.trialHits[ip] = kept
+		return false
+	}
+	s.trialHits[ip] = append(kept, now)
+	return true
+}
+
+func (s *Server) handleCreateTrial(w http.ResponseWriter, r *http.Request) {
+	if !s.allowTrialRequest(r.RemoteAddr) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many trial requests, try again later"})
+		return
+	}
+	acc, token, err := s.store.CreateTrial()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to provision trial"})
+		return
+	}
+	domain := fmt.Sprintf("%s.%s", acc.Slug, s.cfg.BaseDomain)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"slug":             acc.Slug,
+		"domain":           domain,
+		"homeserver_url":   "https://" + domain,
+		"push_url":         "https://" + domain + policy.PushPrefix,
+		"token":            token,
+		"status":           "trial",
+		"trial_expires_at": acc.TrialExpiresAt.Format(time.RFC3339),
+		"checkout_url":     s.cfg.CheckoutBase + acc.Slug,
+		"pricing":          store.DefaultPricing(),
+	})
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	acc, ok := s.store.Authenticate(bearerToken(r))
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid relay token"})
+		return
+	}
+	now := s.store.Now()
+	s.mu.RLock()
+	_, connected := s.sessions[acc.Slug]
+	s.mu.RUnlock()
+
+	domain := fmt.Sprintf("%s.%s", acc.Slug, s.cfg.BaseDomain)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"slug":             acc.Slug,
+		"domain":           domain,
+		"status":           acc.EffectiveStatus(now),
+		"connected":        connected,
+		"days_remaining":   acc.DaysRemaining(now),
+		"trial_expires_at": acc.TrialExpiresAt.Format(time.RFC3339),
+		"checkout_url":     s.cfg.CheckoutBase + acc.Slug,
+		"pricing":          store.DefaultPricing(),
+	})
+}
+
+type billingWebhookPayload struct {
+	Slug      string    `json:"slug"`
+	Event     string    `json:"event"`
+	PaidUntil time.Time `json:"paid_until,omitempty"`
+}
+
+func (s *Server) handleBillingWebhook(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.WebhookSecret == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "webhook secret not configured"})
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+		return
+	}
+	sig := strings.TrimPrefix(r.Header.Get("X-Confluo-Signature"), "sha256=")
+	mac := hmac.New(sha256.New, []byte(s.cfg.WebhookSecret))
+	mac.Write(body)
+	expected := hex.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(sig), []byte(expected)) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid signature"})
+		return
+	}
+
+	var payload billingWebhookPayload
+	if err := json.Unmarshal(body, &payload); err != nil || payload.Slug == "" || payload.Event == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid webhook payload"})
+		return
+	}
+	acc, err := s.store.ApplyBillingEvent(payload.Slug, payload.Event, payload.PaidUntil)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"slug":   acc.Slug,
+		"status": acc.EffectiveStatus(s.store.Now()),
+	})
+}
+
+func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), protocol.UpgradeProtocol) {
+		writeJSON(w, http.StatusUpgradeRequired, map[string]any{"error": "upgrade required"})
+		return
+	}
+	acc, ok := s.store.Authenticate(bearerToken(r))
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid relay token"})
+		return
+	}
+	status := acc.EffectiveStatus(s.store.Now())
+	if status == "expired" || status == "suspended" {
+		writeJSON(w, http.StatusPaymentRequired, map[string]any{
+			"error":        "relay trial or subscription expired",
+			"checkout_url": s.cfg.CheckoutBase + acc.Slug,
+		})
+		return
+	}
+
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "hijacking not supported", http.StatusInternalServerError)
+		return
+	}
+	rawConn, rw, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+
+	_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Upgrade: " + protocol.UpgradeProtocol + "\r\n\r\n")
+	if err := rw.Flush(); err != nil {
+		_ = rawConn.Close()
+		return
+	}
+
+	session := newTunnelSession(acc.Slug, protocol.NewConn(rawConn, rw.Reader))
+
+	s.mu.Lock()
+	if prev, exists := s.sessions[acc.Slug]; exists {
+		_ = prev.conn.Close()
+	}
+	s.sessions[acc.Slug] = session
+	s.mu.Unlock()
+
+	log.Printf("relay: tunnel connected slug=%s", acc.Slug)
+	go session.readLoop(func() {
+		s.mu.Lock()
+		if s.sessions[acc.Slug] == session {
+			delete(s.sessions, acc.Slug)
+		}
+		s.mu.Unlock()
+		log.Printf("relay: tunnel disconnected slug=%s", acc.Slug)
+	})
+}
+
+func (s *Server) handleSubdomainProxy(w http.ResponseWriter, r *http.Request, slug string) {
+	acc, ok := s.store.GetBySlug(slug)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown relay endpoint"})
+		return
+	}
+
+	status := acc.EffectiveStatus(s.store.Now())
+	if status == "expired" {
+		writeJSON(w, http.StatusPaymentRequired, map[string]any{
+			"error":        "Confluo Relay trial expired. Renew to restore remote access.",
+			"checkout_url": s.cfg.CheckoutBase + acc.Slug,
+			"pricing":      store.DefaultPricing(),
+		})
+		return
+	}
+	if status == "suspended" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "relay endpoint suspended"})
+		return
+	}
+
+	target, routedPath := policy.RoutePath(r.URL.Path)
+	if target == policy.TargetDeny {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "path not permitted through Confluo Relay (Matrix client API and push only)",
+		})
+		return
+	}
+
+	s.mu.RLock()
+	session, connected := s.sessions[slug]
+	s.mu.RUnlock()
+	if !connected {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "home server is currently offline",
+		})
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, protocol.MaxBodyBytes+1))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "failed to read request body"})
+		return
+	}
+	if len(body) > protocol.MaxBodyBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "request body exceeds 20 MiB relay limit"})
+		return
+	}
+
+	reqID := randomID()
+	headers := make(map[string][]string, len(r.Header))
+	for k, v := range r.Header {
+		if isHopByHop(k) {
+			continue
+		}
+		headers[k] = append([]string(nil), v...)
+	}
+
+	resp, err := session.roundTrip(protocol.Frame{
+		Type:    protocol.FrameRequest,
+		ID:      reqID,
+		Target:  string(target),
+		Method:  r.Method,
+		Path:    routedPath,
+		Query:   r.URL.RawQuery,
+		Headers: headers,
+		Body:    body,
+	}, s.cfg.RequestTimeout)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	if resp.Error != "" {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": resp.Error})
+		return
+	}
+
+	for k, vals := range resp.Headers {
+		if isHopByHop(k) {
+			continue
+		}
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
+	if resp.Status == 0 {
+		resp.Status = http.StatusOK
+	}
+	w.WriteHeader(resp.Status)
+	_, _ = w.Write(resp.Body)
+}
+
+func randomID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func isHopByHop(h string) bool {
+	switch strings.ToLower(h) {
+	case "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade":
+		return true
+	default:
+		return false
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}

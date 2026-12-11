@@ -100,6 +100,12 @@
                     </StackPanel>
                 </Button>
 
+                <Button
+                    x:Name="SetupWizardButton"
+                    Content="Configura nuovo server Confluo…"
+                    HorizontalAlignment="Stretch"
+                    Click="SetupWizardButton_Click" />
+
                 <TextBlock
                     Text="Le credenziali vengono cifrate localmente tramite Windows DPAPI."
                     FontSize="11"

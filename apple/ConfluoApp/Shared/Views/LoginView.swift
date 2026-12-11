@@ -9,6 +9,10 @@ public struct LoginView: View {
     @State private var username: String = ""
     @State private var password: String = ""
     @State private var showPassword: Bool = false
+    @State private var showPairingSheet: Bool = false
+    @State private var showSetupInfoSheet: Bool = false
+    @State private var pairingInput: String = ""
+    @State private var pairingMessage: String?
 
     public init(store: ConfluoStore) {
         self.store = store
@@ -94,6 +98,13 @@ public struct LoginView: View {
                             isURL: false
                         )
 
+                        if let pairingMessage {
+                            Text(pairingMessage)
+                                .font(.caption)
+                                .foregroundStyle(ConfluoColors.primary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
                         if let error = store.errorMessage {
                             ConfluoErrorBanner(message: error) {
                                 store.dismissError()
@@ -136,6 +147,34 @@ public struct LoginView: View {
                         .buttonStyle(.plain)
                         .disabled(!canSubmit)
                         .padding(.top, 4)
+
+                        Button {
+                            showPairingSheet = true
+                        } label: {
+                            Label("Collega da Desktop (link / QR)", systemImage: "qrcode")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 42)
+                                .foregroundStyle(ConfluoColors.textPrimary)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(ConfluoColors.surfaceElevated)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .strokeBorder(ConfluoColors.divider, lineWidth: 1)
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            showSetupInfoSheet = true
+                        } label: {
+                            Text("Non hai ancora un server? Configuralo in 2 minuti")
+                                .font(.caption)
+                                .foregroundStyle(ConfluoColors.textSecondary)
+                        }
+                        .buttonStyle(.plain)
                     }
                     .padding(22)
                     .background(
@@ -172,6 +211,61 @@ public struct LoginView: View {
         }
         .preferredColorScheme(.dark)
         .animation(.spring(response: 0.32, dampingFraction: 0.85), value: store.errorMessage)
+        .onOpenURL { url in
+            applyPairingUri(url.absoluteString)
+        }
+        .sheet(isPresented: $showPairingSheet) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Collega da Confluo Desktop")
+                    .font(.title3.bold())
+                Text("Incolla il link confluo://pair generato dal client desktop (valido 5 minuti).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField("confluo://pair?...", text: $pairingInput)
+                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    Spacer()
+                    Button("Annulla") { showPairingSheet = false }
+                    Button("Applica") {
+                        applyPairingUri(pairingInput)
+                        showPairingSheet = false
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(20)
+            .frame(minWidth: 320)
+        }
+        .sheet(isPresented: $showSetupInfoSheet) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Configura il tuo server Confluo")
+                    .font(.title3.bold())
+                Text("1. Avvia lo stack Docker sul tuo Mac, PC o NAS con `backend/confluo_setup.py --access-mode relay` (30 giorni gratis senza carta, poi €2,99/mese o €29/anno) oppure con Tailscale gratuito.")
+                    .font(.subheadline)
+                Text("2. I bridge (WhatsApp, Telegram, Instagram, ecc.) restano sempre sulla tua rete di casa.")
+                    .font(.subheadline)
+                Text("3. Genera il link `confluo://pair` da Impostazioni → Collega telefono e aprilo o incollalo qui.")
+                    .font(.subheadline)
+                HStack {
+                    Spacer()
+                    Button("Chiudi") { showSetupInfoSheet = false }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(20)
+            .frame(minWidth: 320)
+        }
+    }
+
+    private func applyPairingUri(_ raw: String) {
+        do {
+            let payload = try PairingUri.parse(raw)
+            homeserver = payload.homeserver
+            username = payload.username
+            pairingMessage = "Server precompilato dal link di pairing. Inserisci la password per accedere."
+        } catch {
+            pairingMessage = error.localizedDescription
+        }
     }
 
     @ViewBuilder

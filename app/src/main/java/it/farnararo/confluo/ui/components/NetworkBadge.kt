@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -33,14 +34,49 @@ import it.farnararo.confluo.ui.theme.ConfluoBackground
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private object AvatarBitmapCache {
-    private val cache = LruCache<String, ImageBitmap>(150)
+internal object AvatarBitmapCache {
+    private const val MAX_CACHE_KB = 8 * 1024 // 8 MB max for decoded avatar bitmaps
+    private const val MAX_ENTRY_KB = 1024 // Avoid letting a single huge bitmap evict the whole cache
 
-    fun get(url: String): ImageBitmap? = cache.get(url)
-
-    fun put(url: String, bitmap: ImageBitmap) {
-        cache.put(url, bitmap)
+    private fun sizeKb(bitmap: ImageBitmap): Int {
+        val bytes = bitmap.width.toLong() * bitmap.height.toLong() * 4L
+        return ((bytes + 1023L) / 1024L).toInt().coerceAtLeast(1)
     }
+
+    private val cache = object : LruCache<String, ImageBitmap>(MAX_CACHE_KB) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int = sizeKb(value)
+    }
+
+    fun get(key: String): ImageBitmap? = cache.get(key)
+
+    fun put(key: String, bitmap: ImageBitmap) {
+        if (sizeKb(bitmap) <= MAX_ENTRY_KB) {
+            cache.put(key, bitmap)
+        }
+    }
+
+    fun clear() {
+        cache.evictAll()
+    }
+}
+
+private fun decodeDownsampledBitmap(bytes: ByteArray, reqSizePx: Int): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    var sampleSize = 1
+    val target = reqSizePx.coerceAtLeast(1)
+    val maxDim = (target * 4).coerceAtLeast(512)
+    while (
+        (bounds.outWidth / (sampleSize * 2) >= target &&
+            bounds.outHeight / (sampleSize * 2) >= target) ||
+        maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > maxDim
+    ) {
+        sampleSize *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
 }
 
 @Composable
@@ -55,15 +91,17 @@ fun UserAvatar(
     val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
     val avatarBg = accentColor.copy(alpha = 0.22f)
     val cleanUrl = avatarUrl?.trim()?.takeIf { it.isNotEmpty() }
-    val cachedBitmap = remember(cleanUrl) {
-        cleanUrl?.let { AvatarBitmapCache.get(it) }
+    val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(64) }
+    val cacheKey = cleanUrl?.let { "$it:$targetPx" }
+    val cachedBitmap = remember(cacheKey) {
+        cacheKey?.let { AvatarBitmapCache.get(it) }
     }
-    val bitmap by produceState<ImageBitmap?>(initialValue = cachedBitmap, key1 = cleanUrl) {
-        if (cleanUrl == null) {
+    val bitmap by produceState<ImageBitmap?>(initialValue = cachedBitmap, key1 = cleanUrl, key2 = targetPx) {
+        if (cleanUrl == null || cacheKey == null) {
             value = null
             return@produceState
         }
-        AvatarBitmapCache.get(cleanUrl)?.let {
+        AvatarBitmapCache.get(cacheKey)?.let {
             value = it
             return@produceState
         }
@@ -77,10 +115,10 @@ fun UserAvatar(
             return@produceState
         }
         val decoded = withContext(Dispatchers.Default) {
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            decodeDownsampledBitmap(bytes, targetPx)
         }
         if (decoded != null) {
-            AvatarBitmapCache.put(cleanUrl, decoded)
+            AvatarBitmapCache.put(cacheKey, decoded)
         }
         value = decoded
     }

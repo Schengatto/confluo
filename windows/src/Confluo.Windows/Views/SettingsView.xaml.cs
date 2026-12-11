@@ -1,11 +1,13 @@
 using System.ComponentModel;
 using Confluo.Core.Models;
+using Confluo.Core.Pairing;
 using Confluo.Core.Security;
 using Confluo.Core.ViewModels;
 using Confluo.Windows.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace Confluo.Windows.Views;
 
@@ -99,6 +101,39 @@ public sealed partial class SettingsView : UserControl
         var ok = WindowsStartupService.SetEnabled(desired);
         _viewModel.StartWithWindows = ok ? desired : WindowsStartupService.IsEnabled();
         _settingsStore.Save(new WindowsUserSettings(_viewModel.NotificationsEnabled, _viewModel.StartWithWindows));
+    }
+
+    private void GeneratePairingUri_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel is null || string.IsNullOrWhiteSpace(_viewModel.HomeserverUrl) || string.IsNullOrWhiteSpace(_viewModel.CurrentUserId))
+        {
+            PairingInfoBar.Severity = InfoBarSeverity.Warning;
+            PairingInfoBar.Title = "Sessione non attiva";
+            PairingInfoBar.Message = "Effettua prima l'accesso per generare il link di pairing.";
+            PairingInfoBar.IsOpen = true;
+            return;
+        }
+
+        try
+        {
+            var uri = PairingUri.Build(_viewModel.HomeserverUrl, _viewModel.CurrentUserId);
+            PairingUriBox.Text = uri;
+            var pkg = new DataPackage();
+            pkg.SetText(uri);
+            Clipboard.SetContent(pkg);
+
+            PairingInfoBar.Severity = InfoBarSeverity.Success;
+            PairingInfoBar.Title = "Link copiato";
+            PairingInfoBar.Message = "Valido 5 minuti: incollalo o aprilo su Android/iOS.";
+            PairingInfoBar.IsOpen = true;
+        }
+        catch (Exception ex)
+        {
+            PairingInfoBar.Severity = InfoBarSeverity.Error;
+            PairingInfoBar.Title = "Errore pairing";
+            PairingInfoBar.Message = ex.Message;
+            PairingInfoBar.IsOpen = true;
+        }
     }
 
     private void SaveRecoveryKey_Click(object sender, RoutedEventArgs e)

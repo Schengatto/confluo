@@ -308,6 +308,67 @@ class TestConfluoSetup(unittest.TestCase):
             self.assertIn("--user", calls[0])
             self.assertIn("1000:1001", calls[0])
 
+    def test_pairing_uri_roundtrip_and_expiry(self) -> None:
+        uri = setup.build_pairing_uri(
+            "https://u-abc.relay.confluo.app/",
+            "lorenzo",
+            login_token="tok_123",
+            push_url="https://u-abc.relay.confluo.app/_confluo/push/",
+            ttl_seconds=300,
+            now_ts=1_700_000_000,
+        )
+        self.assertTrue(uri.startswith("confluo://pair?"))
+        parsed = setup.parse_pairing_uri(uri, now_ts=1_700_000_100)
+        self.assertEqual(parsed["homeserver"], "https://u-abc.relay.confluo.app")
+        self.assertEqual(parsed["username"], "lorenzo")
+        self.assertEqual(parsed["login_token"], "tok_123")
+        self.assertEqual(parsed["push_url"], "https://u-abc.relay.confluo.app/_confluo/push")
+
+        with self.assertRaises(ValueError):
+            setup.parse_pairing_uri(uri, now_ts=1_700_000_500)
+
+        with self.assertRaises(ValueError):
+            setup.build_pairing_uri("http://evil.example.com", "lorenzo")
+
+    def test_relay_mode_enables_relay_profile_and_json_events(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = Path(tmp)
+            (backend / "data" / "synapse").mkdir(parents=True)
+            (backend / "data" / "synapse" / "homeserver.yaml").write_text(
+                SAMPLE_HOMESERVER_YAML, encoding="utf-8"
+            )
+            emitted: list[str] = []
+            cfg = setup.SetupConfig(
+                domain="u-abc123.relay.confluo.app",
+                admin_user="lorenzo",
+                admin_password="pw",
+                profiles=["push"],
+                configure_tailscale=False,
+                access_mode="relay",
+                relay_url="https://relay.confluo.app",
+                relay_token="cfr_secret",
+                relay_trial_expires="2027-01-10T00:00:00Z",
+                json_events=True,
+            )
+
+            with mock.patch.object(setup, "BACKEND_DIR", backend), \
+                    mock.patch.object(setup, "run_cmd", return_value=mock.Mock(returncode=0, stdout="", stderr="")), \
+                    mock.patch.object(setup, "wait_for_synapse", return_value=True), \
+                    mock.patch.object(setup, "ensure_matrix_user"), \
+                    mock.patch("builtins.print", side_effect=lambda s, **_k: emitted.append(str(s))):
+                setup.execute_setup(cfg)
+
+            env_data = setup.parse_env_file(backend / ".env")
+            self.assertEqual(env_data["CONFLUO_RELAY_TOKEN"], "cfr_secret")
+            self.assertEqual(env_data["NTFY_BASE_URL"], "https://u-abc123.relay.confluo.app/_confluo/push")
+            self.assertTrue(any('"event": "ready"' in line for line in emitted))
+            self.assertTrue(any('"pairing_uri": "confluo://pair?' in line for line in emitted))
+
+    def test_relay_profile_present_in_compose(self) -> None:
+        self.assertIn("relay", setup.ALL_PROFILES)
+        compose = (Path(setup.__file__).parent / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertIn('profiles: ["relay"]', compose)
+
 
 if __name__ == "__main__":
     unittest.main()

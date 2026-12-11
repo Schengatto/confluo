@@ -27,11 +27,13 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +49,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import it.farnararo.confluo.R
+import it.farnararo.confluo.model.PairingUri
 import it.farnararo.confluo.ui.theme.ConfluoBackground
 import it.farnararo.confluo.ui.theme.ConfluoError
 import it.farnararo.confluo.ui.theme.ConfluoPrimary
@@ -58,12 +61,27 @@ fun LoginScreen(
     isLoggingIn: Boolean,
     error: String?,
     onLogin: (homeserver: String, username: String, password: String) -> Unit,
+    initialPairingUri: String? = null,
 ) {
     var homeserver by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
+    var showPairDialog by remember { mutableStateOf(false) }
+    var pairingInput by remember { mutableStateOf("") }
+    var pairingFeedback by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(initialPairingUri) {
+        val raw = initialPairingUri ?: return@LaunchedEffect
+        PairingUri.parse(raw).onSuccess { payload ->
+            homeserver = payload.homeserver
+            username = payload.username
+            pairingFeedback = "Server precompilato dal link di pairing. Inserisci la password per accedere."
+        }.onFailure { err ->
+            pairingFeedback = err.message
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -153,10 +171,10 @@ fun LoginScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                if (error != null) {
+                if (error != null || pairingFeedback != null) {
                     Text(
-                        text = error,
-                        color = ConfluoError,
+                        text = error ?: pairingFeedback.orEmpty(),
+                        color = if (error != null) ConfluoError else ConfluoPrimary,
                         fontSize = 13.sp,
                     )
                 }
@@ -181,12 +199,20 @@ fun LoginScreen(
                     }
                 }
 
+                OutlinedButton(
+                    onClick = { showPairDialog = true },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Collega da Desktop (link / QR)", fontSize = 14.sp)
+                }
+
                 TextButton(
                     onClick = { showHelpDialog = true },
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 ) {
                     Text(
-                        text = "Serve aiuto per accedere?",
+                        text = "Non hai ancora un server? Scopri come iniziare",
                         color = ConfluoTextSecondary,
                         fontSize = 13.sp,
                     )
@@ -195,13 +221,13 @@ fun LoginScreen(
         }
     }
 
-    if (showHelpDialog) {
+    if (showPairDialog) {
         AlertDialog(
-            onDismissRequest = { showHelpDialog = false },
+            onDismissRequest = { showPairDialog = false },
             containerColor = ConfluoSurface,
             title = {
                 Text(
-                    text = "Come accedere a Confluo",
+                    text = "Collega da Confluo Desktop",
                     color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold,
                 )
@@ -209,12 +235,69 @@ fun LoginScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "• Server: inserisci il dominio o l'indirizzo del tuo server (es. chat.tuodominio.it).",
+                        text = "Incolla il link confluo://pair generato dal client desktop (o scansiona il QR con la fotocamera).",
+                        color = ConfluoTextSecondary,
+                        fontSize = 13.sp,
+                    )
+                    OutlinedTextField(
+                        value = pairingInput,
+                        onValueChange = { pairingInput = it },
+                        label = { Text("Link confluo://pair") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        PairingUri.parse(pairingInput).onSuccess { payload ->
+                            homeserver = payload.homeserver
+                            username = payload.username
+                            pairingFeedback = "Server collegato! Inserisci la password per accedere."
+                            showPairDialog = false
+                        }.onFailure { err ->
+                            pairingFeedback = err.message ?: "Link di pairing non valido"
+                            showPairDialog = false
+                        }
+                    },
+                ) {
+                    Text("Applica", color = ConfluoPrimary, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPairDialog = false }) {
+                    Text("Annulla", color = ConfluoTextSecondary)
+                }
+            },
+        )
+    }
+
+    if (showHelpDialog) {
+        AlertDialog(
+            onDismissRequest = { showHelpDialog = false },
+            containerColor = ConfluoSurface,
+            title = {
+                Text(
+                    text = "Come iniziare con Confluo",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "1. Configura il server dal tuo PC o NAS usando Confluo Desktop (Linux, macOS o Windows).",
                         color = ConfluoTextSecondary,
                         fontSize = 13.sp,
                     )
                     Text(
-                        text = "• Username e Password: usa le credenziali create sul tuo server. Dopo l'accesso potrai collegare WhatsApp, Telegram, social e assistenti AI direttamente dall'app.",
+                        text = "2. Scegli l'accesso remoto: Confluo Relay (30 giorni gratis, poi €2,99/mese o €29/anno, nessuna VPN sul telefono), Tailscale gratuito o dominio proprio.",
+                        color = ConfluoTextSecondary,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        text = "3. Da Confluo Desktop apri Impostazioni → Collega telefono e scansiona/incolla il link confluo://pair qui.",
                         color = ConfluoTextSecondary,
                         fontSize = 13.sp,
                     )

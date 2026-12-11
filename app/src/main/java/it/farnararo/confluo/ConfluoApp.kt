@@ -2,11 +2,13 @@ package it.farnararo.confluo
 
 import android.app.Activity
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.os.Bundle
 import it.farnararo.confluo.data.MatrixClientManager
 import it.farnararo.confluo.data.SessionStore
 import it.farnararo.confluo.push.ConfluoSyncService
 import it.farnararo.confluo.push.NotificationHelper
+import it.farnararo.confluo.ui.components.AvatarBitmapCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,6 +54,26 @@ class ConfluoApp : Application() {
         matrixManager = MatrixClientManager(this, sessionStore)
         NotificationHelper.createChannel(this)
         registerActivityLifecycleCallbacks(ForegroundTracker())
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            AvatarBitmapCache.clear()
+            if (::matrixManager.isInitialized) {
+                matrixManager.clearMemoryCaches()
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        AvatarBitmapCache.clear()
+        if (::matrixManager.isInitialized) {
+            matrixManager.clearMemoryCaches()
+        }
     }
 
     /**

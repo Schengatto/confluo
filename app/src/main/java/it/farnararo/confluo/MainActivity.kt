@@ -79,16 +79,20 @@ import java.nio.charset.StandardCharsets
 
 class MainActivity : FragmentActivity() {
     private var pendingDeepLinkRoomId by mutableStateOf<String?>(null)
+    private var pendingPairingUri by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingDeepLinkRoomId = intent?.getStringExtra(NotificationHelper.EXTRA_ROOM_ID)
+        pendingPairingUri = intent?.dataString?.takeIf { it.startsWith("confluo://pair") }
         enableEdgeToEdge()
         setContent {
             ConfluoTheme {
                 ConfluoRoot(
                     deepLinkRoomId = pendingDeepLinkRoomId,
                     onConsumeDeepLink = { pendingDeepLinkRoomId = null },
+                    pairingUri = pendingPairingUri,
+                    onConsumePairingUri = { pendingPairingUri = null },
                 )
             }
         }
@@ -96,9 +100,14 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         val roomId = intent.getStringExtra(NotificationHelper.EXTRA_ROOM_ID)
         if (!roomId.isNullOrBlank()) {
             pendingDeepLinkRoomId = roomId
+        }
+        val pair = intent.dataString?.takeIf { it.startsWith("confluo://pair") }
+        if (!pair.isNullOrBlank()) {
+            pendingPairingUri = pair
         }
     }
 }
@@ -107,6 +116,8 @@ class MainActivity : FragmentActivity() {
 private fun ConfluoRoot(
     deepLinkRoomId: String? = null,
     onConsumeDeepLink: () -> Unit = {},
+    pairingUri: String? = null,
+    onConsumePairingUri: () -> Unit = {},
     vm: ConfluoViewModel = viewModel(),
 ) {
     val isRestoring by vm.isRestoring.collectAsState()
@@ -333,7 +344,11 @@ private fun ConfluoRoot(
             isLoggingIn = isLoggingIn,
             error = loginError,
             onLogin = { hs, user, pass -> vm.login(hs, user, pass) },
+            initialPairingUri = pairingUri,
         )
+        LaunchedEffect(pairingUri) {
+            if (pairingUri != null) onConsumePairingUri()
+        }
         return
     }
 

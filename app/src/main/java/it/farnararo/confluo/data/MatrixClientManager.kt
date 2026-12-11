@@ -2248,7 +2248,14 @@ class MatrixClientManager(
         }
     }
 
-    private val avatarMemoryCache = android.util.LruCache<String, ByteArray>(200)
+    private val avatarMemoryCache = object : android.util.LruCache<String, ByteArray>(4 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int =
+            ((value.size + 1023) / 1024).coerceAtLeast(1)
+    }
+
+    fun clearMemoryCaches() {
+        avatarMemoryCache.evictAll()
+    }
 
     suspend fun loadMediaBytes(source: MediaSource): ByteArray? = withContext(Dispatchers.IO) {
         runCatching { client?.getMediaContent(source) }.getOrNull()
@@ -2273,7 +2280,7 @@ class MatrixClientManager(
                 ?: runCatching {
                     c.getMediaContent(source)
                 }.getOrNull()
-            if (bytes != null && bytes.isNotEmpty()) {
+            if (bytes != null && bytes.isNotEmpty() && bytes.size <= 512 * 1024) {
                 avatarMemoryCache.put(url, bytes)
             }
             bytes
