@@ -1153,7 +1153,7 @@ impl MainWindow {
                 data.active_tab,
                 active_filter,
                 &data.search_query,
-                true,
+                false,
             );
             (filtered, data.selected_room_id.clone(), networks, active_filter)
         };
