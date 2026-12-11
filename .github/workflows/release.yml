@@ -1,0 +1,197 @@
+name: Release Desktop Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing git tag / GitHub Release tag (e.g. v1.0.4)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  windows:
+    name: Build Windows x64
+    runs-on: windows-latest
+    steps:
+      - name: Checkout tag
+        shell: bash
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "refs/tags/${RELEASE_TAG}"
+          git checkout FETCH_HEAD
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Publish self-contained WinUI 3 app (x64)
+        run: |
+          dotnet publish windows/src/Confluo.Windows/Confluo.Windows.csproj `
+            -c Release `
+            -r win-x64 `
+            -p:Platform=x64 `
+            -p:SelfContained=true `
+            -p:WindowsAppSDKSelfContained=true `
+            -o windows/publish/win-x64
+
+      - name: Package Windows ZIP
+        run: |
+          mkdir -Force release-out
+          Compress-Archive -Path windows/publish/win-x64/* -DestinationPath release-out/Confluo-Windows-x64.zip -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release-out/Confluo-Windows-x64.zip
+          if-no-files-found: error
+
+  linux:
+    name: Build Linux x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tag
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "refs/tags/${RELEASE_TAG}"
+          git checkout FETCH_HEAD
+
+      - name: Install GTK4, Libadwaita, and WebKitGTK dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev pkg-config
+
+      - name: Build release binary
+        working-directory: linux
+        run: cargo build --release --workspace
+
+      - name: Package .deb and .tar.gz
+        run: |
+          mkdir -p release-out
+          VERSION="${RELEASE_TAG#v}"
+          PKG_DIR="pkg-deb"
+          mkdir -p "$PKG_DIR/DEBIAN" \
+            "$PKG_DIR/usr/bin" \
+            "$PKG_DIR/usr/share/applications" \
+            "$PKG_DIR/usr/share/icons/hicolor/256x256/apps"
+
+          install -m 755 linux/target/release/confluo "$PKG_DIR/usr/bin/confluo"
+          install -m 644 linux/assets/it.farnararo.confluo.desktop "$PKG_DIR/usr/share/applications/it.farnararo.confluo.desktop"
+          install -m 644 linux/assets/confluo_logo.png "$PKG_DIR/usr/share/icons/hicolor/256x256/apps/it.farnararo.confluo.png"
+
+          cat > "$PKG_DIR/DEBIAN/control" <<EOF
+          Package: confluo
+          Version: ${VERSION}
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Depends: libgtk-4-1, libadwaita-1-0, libwebkitgtk-6.0-4
+          Maintainer: Confluo <https://getconfluo.it>
+          Homepage: https://getconfluo.it
+          Description: Unified self-hosted Matrix inbox for Linux
+           Native GTK4/Libadwaita client unifying 29 messaging, social,
+           marketplace, and AI networks on your own Matrix homeserver.
+          EOF
+
+          dpkg-deb --build "$PKG_DIR" "release-out/confluo-linux-x86_64.deb"
+
+          TAR_DIR="confluo-linux-x86_64"
+          mkdir -p "$TAR_DIR"
+          install -m 755 linux/target/release/confluo "$TAR_DIR/confluo"
+          install -m 644 linux/assets/it.farnararo.confluo.desktop "$TAR_DIR/it.farnararo.confluo.desktop"
+          install -m 644 linux/assets/confluo_logo.png "$TAR_DIR/confluo_logo.png"
+          tar -czf "release-out/confluo-linux-x86_64.tar.gz" "$TAR_DIR"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: release-out/*
+          if-no-files-found: error
+
+  macos:
+    name: Build macOS (Apple Silicon)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout tag
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "refs/tags/${RELEASE_TAG}"
+          git checkout FETCH_HEAD
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: apple
+        run: xcodegen generate
+
+      - name: Build macOS Release app
+        working-directory: apple
+        run: |
+          xcodebuild \
+            -project Confluo.xcodeproj \
+            -scheme ConfluoMac \
+            -configuration Release \
+            -destination 'platform=macOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package macOS DMG
+        run: |
+          mkdir -p release-out dmg-staging
+          cp -R apple/build/Build/Products/Release/Confluo.app dmg-staging/Confluo.app
+          ln -s /Applications dmg-staging/Applications
+          hdiutil create \
+            -volname "Confluo" \
+            -srcfolder dmg-staging \
+            -ov \
+            -format UDZO \
+            release-out/Confluo-macOS-arm64.dmg
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: release-out/Confluo-macOS-arm64.dmg
+          if-no-files-found: error
+
+  publish:
+    name: Attach assets to GitHub Release
+    runs-on: ubuntu-latest
+    needs: [windows, linux, macos]
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Ensure release exists and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -lh dist/
+          if ! gh release view "${RELEASE_TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "${RELEASE_TAG}" \
+              --repo "${{ github.repository }}" \
+              --title "Confluo ${RELEASE_TAG}" \
+              --generate-notes
+          fi
+          gh release upload "${RELEASE_TAG}" dist/* \
+            --repo "${{ github.repository }}" \
+            --clobber
