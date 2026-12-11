@@ -3,6 +3,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 #if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 /// Full-featured conversation view with Markdown bubbles, replies, edits, reactions, attachments, and bridge bot quick commands.
@@ -13,6 +15,9 @@ public struct ChatView: View {
     @State private var draftText: String = ""
     @State private var showFileImporter: Bool = false
     @State private var isDropTargeted: Bool = false
+    #if os(macOS)
+    @State private var macPasteMonitor: Any?
+    #endif
 
     private let quickReactions = ["👍", "❤️", "😂", "🔥", "👀"]
     private let bridgeQuickCommands = ["help", "login", "login-qr", "list-logins", "ping"]
@@ -93,6 +98,14 @@ public struct ChatView: View {
                 draftText = editing.body
             }
         }
+        #if os(macOS)
+        .onAppear {
+            installMacPasteMonitor()
+        }
+        .onDisappear {
+            removeMacPasteMonitor()
+        }
+        #endif
     }
 
     private var chatHeader: some View {
@@ -278,6 +291,19 @@ public struct ChatView: View {
                 .padding(.bottom, 6)
                 .help("Allega file o immagine")
 
+                #if os(iOS)
+                Button {
+                    pasteFromIOSPasteboard()
+                } label: {
+                    Image(systemName: "doc.on.clipboard")
+                        .font(.system(size: 19))
+                        .foregroundStyle(ConfluoColors.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 8)
+                .help("Incolla foto, video o file dagli appunti")
+                #endif
+
                 TextField("Scrivi un messaggio...", text: $draftText, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.body)
@@ -379,6 +405,118 @@ public struct ChatView: View {
             await store.sendMessage(text, in: room.id)
         }
     }
+
+    #if os(macOS)
+    private func installMacPasteMonitor() {
+        removeMacPasteMonitor()
+        macPasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let isCmdV = flags == .command && event.charactersIgnoringModifiers?.lowercased() == "v"
+            if isCmdV && tryPasteFromMacPasteboard() {
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeMacPasteMonitor() {
+        if let monitor = macPasteMonitor {
+            NSEvent.removeMonitor(monitor)
+            macPasteMonitor = nil
+        }
+    }
+
+    private func tryPasteFromMacPasteboard() -> Bool {
+        let pasteboard = NSPasteboard.general
+        if let urls = pasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL], !urls.isEmpty {
+            for url in urls {
+                handleImportedURL(url)
+            }
+            return true
+        }
+
+        if let image = NSImage(pasteboard: pasteboard),
+           let tiff = image.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let pngData = rep.representation(using: .png, properties: [:]) {
+            let roomId = room.id
+            let filename = ClipboardAttachment.generatedImageFilename()
+            Task {
+                await store.sendAttachment(
+                    data: pngData,
+                    filename: filename,
+                    mimeType: "image/png",
+                    kind: .image,
+                    in: roomId
+                )
+            }
+            return true
+        }
+
+        return false
+    }
+    #endif
+
+    #if os(iOS)
+    private func pasteFromIOSPasteboard() {
+        let pasteboard = UIPasteboard.general
+        if let image = pasteboard.image, let pngData = image.pngData() {
+            let roomId = room.id
+            let filename = ClipboardAttachment.generatedImageFilename()
+            Task {
+                await store.sendAttachment(
+                    data: pngData,
+                    filename: filename,
+                    mimeType: "image/png",
+                    kind: .image,
+                    in: roomId
+                )
+            }
+            return
+        }
+
+        if let urls = pasteboard.urls {
+            let fileURLs = urls.filter(\.isFileURL)
+            if !fileURLs.isEmpty {
+                for url in fileURLs {
+                    handleImportedURL(url)
+                }
+                return
+            }
+        }
+
+        for provider in pasteboard.itemProviders {
+            for type in [UTType.movie, UTType.audio, UTType.pdf, UTType.image] {
+                if provider.hasItemConformingToTypeIdentifier(type.identifier) {
+                    let roomId = room.id
+                    provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
+                        guard let data else { return }
+                        let ext = type.preferredFilenameExtension ?? "bin"
+                        let filename = provider.suggestedName.map { "\($0).\(ext)" } ?? "allegato.\(ext)"
+                        let info = ClipboardAttachment.inferMediaInfo(filename: filename)
+                        Task { @MainActor in
+                            await store.sendAttachment(
+                                data: data,
+                                filename: filename,
+                                mimeType: type.preferredMIMEType ?? info.mimeType,
+                                kind: info.kind,
+                                in: roomId
+                            )
+                        }
+                    }
+                    return
+                }
+            }
+        }
+
+        if let text = pasteboard.string, !text.isEmpty {
+            draftText += text
+        }
+    }
+    #endif
 
     private func handleImportedURL(_ url: URL) {
         let roomId = room.id
@@ -496,6 +634,19 @@ private struct MessageBubbleRow: View {
                 .padding(.vertical, 9)
                 .background(bubbleBackground)
                 .contextMenu {
+                    if !message.body.isEmpty && message.kind != .redacted {
+                        Button {
+                            #if os(macOS)
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(message.body, forType: .string)
+                            #elseif os(iOS)
+                            UIPasteboard.general.string = message.body
+                            #endif
+                        } label: {
+                            Label("Copia", systemImage: "doc.on.doc")
+                        }
+                    }
+
                     Button(action: onReply) {
                         Label("Rispondi", systemImage: "arrowshape.turn.up.left")
                     }

@@ -583,6 +583,7 @@
                                             Padding="12,9">
                                             <Border.ContextFlyout>
                                                 <MenuFlyout>
+                                                    <MenuFlyoutItem Text="Copia" Click="MessageCopy_Click" />
                                                     <MenuFlyoutItem Text="Rispondi" Click="MessageReply_Click" />
                                                     <MenuFlyoutItem Text="Modifica" IsEnabled="{Binding IsOwn}" Click="MessageEdit_Click" />
                                                     <MenuFlyoutItem Text="Elimina" IsEnabled="{Binding IsOwn}" Click="MessageDelete_Click" />
@@ -760,6 +761,7 @@
                                     Background="Transparent"
                                     VerticalAlignment="Center"
                                     PreviewKeyDown="ComposerBox_PreviewKeyDown"
+                                    Paste="ComposerBox_Paste"
                                     TextChanged="ComposerBox_TextChanged" />
 
                                 <Button
