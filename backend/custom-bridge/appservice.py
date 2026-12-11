@@ -381,10 +381,8 @@ class AppserviceBridge:
         for login_prefix in ("login-cookie ", "login "):
             if lower.startswith(login_prefix):
                 arg = cmd_text[len(login_prefix) :].strip()
-                try:
-                    await self._perform_login(connector, room_id, arg)
-                finally:
-                    await self._redact_credentials(connector, room_id, event_id)
+                await self._redact_credentials(connector, room_id, event_id)
+                await self._perform_login(connector, room_id, arg)
                 return
 
         if lower == "login":

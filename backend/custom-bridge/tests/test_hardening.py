@@ -200,6 +200,28 @@ def test_login_message_is_redacted(tmp_path):
     asyncio.run(_run())
 
 
+def test_login_message_is_redacted_before_credentials_are_verified(tmp_path):
+    async def _run():
+        bridge, store, matrix_transport, _, subito = make_bridge(tmp_path)
+        store.save_management_room("subito", ALICE, MGMT_ROOM)
+        redactions_seen_by_verification: list[int] = []
+
+        async def recording_login(credential_input: str) -> dict[str, Any]:
+            redactions_seen_by_verification.append(
+                sum("/redact/" in path for _, path, _, _ in matrix_transport.calls)
+            )
+            raise SessionExpiredError("rejected")
+
+        subito.login_with_input = recording_login
+        await bridge.handle_transaction([msg_event("login secret-token", event_id="$secret")])
+        await bridge.drain_background()
+
+        assert redactions_seen_by_verification == [1]
+        store.close()
+
+    asyncio.run(_run())
+
+
 def test_login_message_redaction_failure_warns_user(tmp_path):
     async def _run():
         bridge, store, matrix_transport, _, _ = make_bridge(tmp_path, redact_status=403)
