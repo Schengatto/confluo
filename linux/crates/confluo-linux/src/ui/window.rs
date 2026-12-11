@@ -185,16 +185,31 @@ impl MainWindow {
         seg_box.append(&tab_archive_btn);
         inbox_pane.append(&seg_box);
 
-        // Horizontal scrollable network filter chips
+        // Horizontal scrollable network filter chips (no ugly overlay scrollbar)
         let chips_scroll = gtk4::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk4::PolicyType::Automatic)
+            .hscrollbar_policy(gtk4::PolicyType::External)
             .vscrollbar_policy(gtk4::PolicyType::Never)
             .propagate_natural_height(true)
             .build();
         chips_scroll.set_margin_start(12);
         chips_scroll.set_margin_end(12);
+        {
+            let scroll_ctrl =
+                gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
+            let hadj = chips_scroll.hadjustment();
+            scroll_ctrl.connect_scroll(move |_ctrl, _dx, dy| {
+                let step = dy * 48.0;
+                let max = (hadj.upper() - hadj.page_size()).max(0.0);
+                let next = (hadj.value() + step).clamp(0.0, max);
+                hadj.set_value(next);
+                gtk4::glib::Propagation::Stop
+            });
+            chips_scroll.add_controller(scroll_ctrl);
+        }
 
         let chips_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        chips_box.set_margin_top(2);
+        chips_box.set_margin_bottom(2);
         let mut chip_buttons: Vec<(Option<BridgeNetwork>, gtk4::Button)> = Vec::new();
 
         let all_chip = make_filter_chip(None, true);
