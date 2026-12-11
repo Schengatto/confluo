@@ -3,6 +3,7 @@ using Confluo.Core.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.System;
 
 namespace Confluo.Windows.Views;
@@ -127,9 +128,30 @@ public sealed partial class LoginView : UserControl
             1 => BackendAccessMode.Tailscale,
             _ => BackendAccessMode.Domain,
         };
-        var targetValue = isSsh
-            ? sshBox.Text.Trim()
-            : Path.Combine(AppContext.BaseDirectory, "backend", "confluo_setup.py");
+        string targetValue;
+        if (isSsh)
+        {
+            targetValue = sshBox.Text.Trim();
+            if (string.IsNullOrWhiteSpace(targetValue))
+            {
+                ErrorInfoBar.Title = "Configurazione non valida";
+                ErrorInfoBar.Message = "Inserisci l'host SSH (es. user@192.168.1.10).";
+                ErrorInfoBar.IsOpen = true;
+                return;
+            }
+        }
+        else
+        {
+            var located = LocateLocalSetupScript();
+            if (located is null)
+            {
+                ErrorInfoBar.Title = "Script backend non trovato";
+                ErrorInfoBar.Message = "Impossibile trovare backend/confluo_setup.py accanto all'app o nel repository.";
+                ErrorInfoBar.IsOpen = true;
+                return;
+            }
+            targetValue = located;
+        }
 
         var req = new BackendSetupRequest(
             IsSshRemote: isSsh,
@@ -141,12 +163,25 @@ public sealed partial class LoginView : UserControl
 
         ErrorInfoBar.IsOpen = false;
         LoginButton.IsEnabled = false;
+        SetupWizardButton.IsEnabled = false;
+        LoginProgress.IsActive = true;
+        LoginProgress.Visibility = Visibility.Visible;
+        LoginButtonText.Text = "Configurazione server in corso...";
+        BackendSetupEvent? readyEvent = null;
         try
         {
             await BackendSetupRunner.RunAsync(req, ev =>
             {
-                if (ev.Event == "ready" && !string.IsNullOrWhiteSpace(ev.Homeserver))
+                if (ev.Event == "step" && !string.IsNullOrWhiteSpace(ev.Message))
                 {
+                    var label = ev.Step.HasValue && ev.Total.HasValue
+                        ? $"Setup {ev.Step}/{ev.Total}: {ev.Message}"
+                        : ev.Message;
+                    DispatcherQueue.TryEnqueue(() => LoginButtonText.Text = label);
+                }
+                else if (ev.Event == "ready" && !string.IsNullOrWhiteSpace(ev.Homeserver))
+                {
+                    readyEvent = ev;
                     DispatcherQueue.TryEnqueue(() =>
                     {
                         HomeserverBox.Text = ev.Homeserver;
@@ -161,15 +196,98 @@ public sealed partial class LoginView : UserControl
                     });
                 }
             });
+
+            if (readyEvent is not null)
+            {
+                await ShowSetupReadyDialogAsync(readyEvent);
+            }
         }
         catch (Exception ex)
         {
-            ErrorInfoBar.Message = $"Setup non riuscito: {ex.Message}";
+            ErrorInfoBar.Title = "Setup non riuscito";
+            ErrorInfoBar.Message = ex.Message;
             ErrorInfoBar.IsOpen = true;
         }
         finally
         {
             LoginButton.IsEnabled = true;
+            SetupWizardButton.IsEnabled = true;
+            LoginProgress.IsActive = false;
+            LoginProgress.Visibility = Visibility.Collapsed;
+            LoginButtonText.Text = "Accedi a Confluo";
+        }
+    }
+
+    private static string? LocateLocalSetupScript()
+    {
+        var roots = new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() };
+        foreach (var root in roots)
+        {
+            if (string.IsNullOrWhiteSpace(root))
+            {
+                continue;
+            }
+            var dir = new DirectoryInfo(root);
+            for (var depth = 0; depth < 8 && dir is not null; depth++, dir = dir.Parent)
+            {
+                var candidate = Path.Combine(dir.FullName, "backend", "confluo_setup.py");
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+        return null;
+    }
+
+    private async Task ShowSetupReadyDialogAsync(BackendSetupEvent ready)
+    {
+        var infoPanel = new StackPanel { Spacing = 8 };
+        infoPanel.Children.Add(new TextBlock
+        {
+            Text = "Il server Confluo è pronto e i campi di accesso sono stati precompilati.",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        infoPanel.Children.Add(new TextBlock
+        {
+            Text = $"Homeserver: {ready.Homeserver}",
+            IsTextSelectionEnabled = true,
+            TextWrapping = TextWrapping.Wrap,
+        });
+        if (!string.IsNullOrWhiteSpace(ready.RelayTrialExpires))
+        {
+            infoPanel.Children.Add(new TextBlock
+            {
+                Text = $"Prova Confluo Relay attiva fino al: {ready.RelayTrialExpires}",
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
+        if (!string.IsNullOrWhiteSpace(ready.PairingUri))
+        {
+            infoPanel.Children.Add(new TextBox
+            {
+                Header = "Link di pairing mobile (valido 5 minuti)",
+                Text = ready.PairingUri,
+                IsReadOnly = true,
+            });
+        }
+
+        var summaryDialog = new ContentDialog
+        {
+            Title = "Server Confluo configurato",
+            Content = infoPanel,
+            PrimaryButtonText = !string.IsNullOrWhiteSpace(ready.PairingUri) ? "Copia link pairing" : "OK",
+            CloseButtonText = !string.IsNullOrWhiteSpace(ready.PairingUri) ? "Chiudi" : string.Empty,
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+        };
+
+        var result = await summaryDialog.ShowAsync();
+        if (result == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(ready.PairingUri))
+        {
+            var pkg = new DataPackage();
+            pkg.SetText(ready.PairingUri);
+            Clipboard.SetContent(pkg);
         }
     }
 

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -19,7 +20,7 @@ public sealed record BackendSetupRequest(
     string AdminUser = "lorenzo",
     string AdminPassword = "",
     IReadOnlyList<string>? Profiles = null,
-    string RelayUrl = "https://relay.fixora.it");
+    string RelayUrl = "https://relay.getconfluo.it");
 
 public sealed record BackendSetupEvent(
     [property: JsonPropertyName("event")] string Event,
@@ -106,21 +107,7 @@ public static class BackendSetupRunner
         CancellationToken ct = default)
     {
         var (fileName, arguments) = BuildCommand(req);
-        var psi = new ProcessStartInfo
-        {
-            FileName = fileName,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        foreach (var arg in arguments)
-        {
-            psi.ArgumentList.Add(arg);
-        }
-
-        using var proc = Process.Start(psi)
-            ?? throw new InvalidOperationException($"Impossibile avviare {fileName}.");
+        using var proc = StartProcessWithPythonFallback(req.IsSshRemote, fileName, arguments);
 
         var stderrTask = proc.StandardError.ReadToEndAsync(ct);
 
@@ -152,6 +139,50 @@ public static class BackendSetupRunner
                     ? $"Setup terminato con codice {proc.ExitCode}."
                     : stderr.Trim());
         }
+    }
+
+    private static Process StartProcessWithPythonFallback(
+        bool isSshRemote,
+        string fileName,
+        IReadOnlyList<string> arguments)
+    {
+        try
+        {
+            return StartProcess(fileName, arguments);
+        }
+        catch (Win32Exception) when (!isSshRemote && string.Equals(fileName, "python", StringComparison.OrdinalIgnoreCase))
+        {
+            var pyArgs = new List<string>(arguments.Count + 1) { "-3" };
+            pyArgs.AddRange(arguments);
+            try
+            {
+                return StartProcess("py", pyArgs);
+            }
+            catch (Win32Exception ex)
+            {
+                throw new InvalidOperationException(
+                    "Python 3 non trovato nel PATH (né 'python' né 'py'). Installa Python 3 e riprova.", ex);
+            }
+        }
+    }
+
+    private static Process StartProcess(string fileName, IReadOnlyList<string> arguments)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = fileName,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var arg in arguments)
+        {
+            psi.ArgumentList.Add(arg);
+        }
+
+        return Process.Start(psi)
+            ?? throw new InvalidOperationException($"Impossibile avviare {fileName}.");
     }
 
     private static string ShellQuote(string value) =>

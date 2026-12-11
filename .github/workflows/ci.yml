@@ -136,6 +136,16 @@ jobs:
             -p:WindowsAppSDKSelfContained=true `
             -o windows/publish/win-x64
 
+      - name: Bundle backend setup stack alongside Windows app
+        shell: bash
+        run: |
+          mkdir -p windows/publish/win-x64/backend
+          cp -r backend/confluo_setup.py backend/docker-compose.yml backend/.env.example \
+            backend/setup.bat backend/relay backend/custom-bridge backend/ai-bot \
+            backend/stt backend/sygnal \
+            windows/publish/win-x64/backend/
+          find windows/publish/win-x64/backend -type d \( -name tests -o -name __pycache__ \) -prune -exec rm -rf {} +
+
       - name: Upload Windows x64 artifact
         uses: actions/upload-artifact@v4
         with:
