@@ -27,7 +27,7 @@ public struct BackendSetupRequest: Equatable, Sendable {
         adminUser: String = "lorenzo",
         adminPassword: String = "",
         profiles: [String] = ["whatsapp", "telegram", "push"],
-        relayUrl: String = "https://relay.fixora.it"
+        relayUrl: String = "https://relay.getconfluo.it"
     ) {
         self.target = target
         self.accessMode = accessMode

@@ -355,7 +355,7 @@ fn present_setup_wizard(
                 admin_user: user_entry.text().to_string(),
                 admin_password: String::new(),
                 profiles,
-                relay_url: "https://relay.fixora.it".into(),
+                relay_url: "https://relay.getconfluo.it".into(),
             };
 
             start_ref.set_sensitive(false);
