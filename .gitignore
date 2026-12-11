@@ -24,4 +24,5 @@ apple/.swiftpm/
 apple/Confluo.xcodeproj/
 windows/**/bin/
 windows/**/obj/
+linux/target/
 .vs/

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Confluo
+GenericName=Unified Messaging Client
+Comment=Unified Matrix and Mautrix bridges desktop client
+Exec=confluo
+Icon=it.farnararo.confluo
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=matrix;chat;whatsapp;telegram;signal;bridge;confluo;
+StartupWMClass=it.farnararo.confluo

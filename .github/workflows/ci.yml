@@ -128,3 +128,25 @@ jobs:
 
       - name: Build WinUI 3 desktop app (x64)
         run: dotnet build windows/src/Confluo.Windows/Confluo.Windows.csproj -c Release -p:Platform=x64
+
+  linux:
+    name: Linux Core Tests & GTK4/Libadwaita Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.ref }}"
+          git checkout FETCH_HEAD
+
+      - name: Install GTK4, Libadwaita, and WebKitGTK dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev pkg-config
+
+      - name: Run Confluo Linux tests and workspace build
+        working-directory: linux
+        run: |
+          cargo test --workspace
+          cargo build --workspace
