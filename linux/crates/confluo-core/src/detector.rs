@@ -1,3 +1,5 @@
+use std::collections::{BTreeSet, HashMap, HashSet};
+
 use crate::models::{BridgeCategory, BridgeNetwork};
 
 const WHATSAPP_STATUS_ROOM_NAME: &str = "whatsapp status broadcast";
@@ -249,6 +251,71 @@ impl BridgeNetworkDetector {
                     .any(|m| m.starts_with('@') && clean.contains(m))
         })
     }
+
+    /// Returns true if the sender is the user's own ghost on a custom marketplace bridge
+    /// (Subito, Vinted, eBay, Airbnb, Wallapop), where the bridge labels self-messages "Tu".
+    pub fn is_own_custom_bridge_ghost(
+        sender_user_id: &str,
+        sender_display_name: Option<&str>,
+        homeserver_domain: &str,
+    ) -> bool {
+        let Some(name) = sender_display_name else {
+            return false;
+        };
+        if !name.trim().eq_ignore_ascii_case("Tu") || homeserver_domain.trim().is_empty() {
+            return false;
+        }
+        matches!(
+            Self::detect_bridge_ghost_network(sender_user_id, homeserver_domain),
+            Some(
+                BridgeNetwork::Subito
+                    | BridgeNetwork::Vinted
+                    | BridgeNetwork::Ebay
+                    | BridgeNetwork::Airbnb
+                    | BridgeNetwork::Wallapop
+            )
+        )
+    }
+
+    /// Detects the user's own bridge ghost user IDs across 1:1 / small DM rooms per network.
+    /// A ghost that appears in >= 2 distinct DM member sets and is the sole maximum leader
+    /// for that network is the local user's own puppeted ghost.
+    pub fn find_own_bridge_ghost_ids(
+        dm_ghosts_by_network: &HashMap<BridgeNetwork, Vec<BTreeSet<String>>>,
+    ) -> HashSet<String> {
+        let mut result = HashSet::new();
+        for room_ghost_sets in dm_ghosts_by_network.values() {
+            let mut distinct_sets: Vec<&BTreeSet<String>> = Vec::new();
+            for set in room_ghost_sets {
+                if !distinct_sets.iter().any(|existing| *existing == set) {
+                    distinct_sets.push(set);
+                }
+            }
+            if distinct_sets.len() < 2 {
+                continue;
+            }
+            let mut counts: HashMap<&str, usize> = HashMap::new();
+            for ghosts in distinct_sets {
+                for uid in ghosts {
+                    *counts.entry(uid.as_str()).or_insert(0) += 1;
+                }
+            }
+            let Some(&max_count) = counts.values().max() else {
+                continue;
+            };
+            if max_count < 2 {
+                continue;
+            }
+            let leaders: Vec<&str> = counts
+                .into_iter()
+                .filter_map(|(uid, count)| if count == max_count { Some(uid) } else { None })
+                .collect();
+            if leaders.len() == 1 {
+                result.insert(leaders[0].to_string());
+            }
+        }
+        result
+    }
 }
 
 #[cfg(test)]
@@ -351,6 +418,50 @@ mod tests {
         assert!(!BridgeNetworkDetector::is_bridge_user_id(
             "@signal_uuid123:other.org",
             "example.org"
+        ));
+    }
+
+    #[test]
+    fn detects_own_bridge_ghost_ids_across_distinct_dms() {
+        let mut by_net: HashMap<BridgeNetwork, Vec<BTreeSet<String>>> = HashMap::new();
+        by_net.insert(
+            BridgeNetwork::WhatsApp,
+            vec![
+                BTreeSet::from([
+                    "@whatsapp_39333:hs".to_string(),
+                    "@whatsapp_barbara:hs".to_string(),
+                ]),
+                BTreeSet::from([
+                    "@whatsapp_39333:hs".to_string(),
+                    "@whatsapp_pietro:hs".to_string(),
+                ]),
+                // Duplicate room with same peer must not inflate peer count.
+                BTreeSet::from([
+                    "@whatsapp_39333:hs".to_string(),
+                    "@whatsapp_pietro:hs".to_string(),
+                ]),
+            ],
+        );
+        let own = BridgeNetworkDetector::find_own_bridge_ghost_ids(&by_net);
+        assert_eq!(own, HashSet::from(["@whatsapp_39333:hs".to_string()]));
+    }
+
+    #[test]
+    fn detects_own_custom_bridge_ghost_by_tu_display_name() {
+        assert!(BridgeNetworkDetector::is_own_custom_bridge_ghost(
+            "@vinted_12345:hs",
+            Some("Tu"),
+            "hs"
+        ));
+        assert!(!BridgeNetworkDetector::is_own_custom_bridge_ghost(
+            "@whatsapp_12345:hs",
+            Some("Tu"),
+            "hs"
+        ));
+        assert!(!BridgeNetworkDetector::is_own_custom_bridge_ghost(
+            "@vinted_12345:hs",
+            Some("Mario"),
+            "hs"
         ));
     }
 }

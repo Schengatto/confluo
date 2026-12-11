@@ -23,6 +23,9 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
     private readonly Dictionary<string, IReadOnlyList<string>> _typingByRoom = new(StringComparer.Ordinal);
     private readonly HashSet<string> _localMarkedUnread = new(StringComparer.Ordinal);
     private readonly OptimisticReadTracker _optimisticReadTracker = new();
+    private readonly object _ownGhostLock = new();
+    private HashSet<string> _ownBridgeGhostIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _confirmedOwnCustomGhosts = new(StringComparer.Ordinal);
 
     private CancellationTokenSource? _syncCts;
     private Task? _syncTask;
@@ -383,6 +386,11 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
         _typingByRoom.Clear();
         _localMarkedUnread.Clear();
         _optimisticReadTracker.ClearAll();
+        lock (_ownGhostLock)
+        {
+            _ownBridgeGhostIds = new HashSet<string>(StringComparer.Ordinal);
+            _confirmedOwnCustomGhosts.Clear();
+        }
         _nextBatchToken = null;
         _hasCompletedInitialSync = false;
 
@@ -600,6 +608,18 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
         }
 
         _hasCompletedInitialSync = true;
+        RefreshOwnBridgeGhosts();
+
+        foreach (var roomId in _roomsById.Keys.ToList())
+        {
+            if (_roomsById[roomId].UnreadCount > 0 &&
+                _messagesByRoom.TryGetValue(roomId, out var msgs) &&
+                msgs.Count > 0 &&
+                msgs[^1].IsOwn)
+            {
+                _roomsById[roomId] = _roomsById[roomId] with { UnreadCount = 0 };
+            }
+        }
 
         RunOnUi(() =>
         {
@@ -616,9 +636,130 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
             }
         });
 
+        var domain = _matrixClient.CurrentSession?.HomeserverDomain ?? string.Empty;
+        HashSet<string> ownGhostsSnapshot;
+        lock (_ownGhostLock)
+        {
+            ownGhostsSnapshot = _ownBridgeGhostIds;
+        }
         foreach (var (room, msg) in notificationsToRaise)
         {
+            if (ownGhostsSnapshot.Contains(msg.SenderId) ||
+                BridgeNetworkDetector.IsOwnCustomBridgeGhost(msg.SenderId, msg.SenderName, domain))
+            {
+                continue;
+            }
+
             NewIncomingMessage?.Invoke(room, msg);
+        }
+    }
+
+    private void RefreshOwnBridgeGhosts()
+    {
+        var domain = _matrixClient.CurrentSession?.HomeserverDomain ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(domain))
+        {
+            return;
+        }
+
+        var selfUserId = _matrixClient.CurrentSession?.UserId ?? CurrentUserId;
+
+        lock (_ownGhostLock)
+        {
+            foreach (var msgs in _messagesByRoom.Values)
+            {
+                foreach (var msg in msgs)
+                {
+                    if (BridgeNetworkDetector.IsOwnCustomBridgeGhost(msg.SenderId, msg.SenderName, domain))
+                    {
+                        _confirmedOwnCustomGhosts.Add(msg.SenderId);
+                    }
+                }
+            }
+
+            var dmGhostsByNetwork = new Dictionary<BridgeNetwork, List<HashSet<string>>>();
+            foreach (var (roomId, room) in _roomsById)
+            {
+                if (room.JoinedMembersCount is < 2 or > 4)
+                {
+                    continue;
+                }
+
+                var candidates = new HashSet<string>(room.MemberUserIds, StringComparer.Ordinal);
+                if (_messagesByRoom.TryGetValue(roomId, out var roomMsgs))
+                {
+                    foreach (var msg in roomMsgs)
+                    {
+                        candidates.Add(msg.SenderId);
+                    }
+                }
+
+                var nonBot = new List<string>();
+                foreach (var uid in candidates)
+                {
+                    var withoutAt = uid.StartsWith('@') ? uid[1..] : uid;
+                    var colonIdx = withoutAt.IndexOf(':');
+                    var localpart = (colonIdx >= 0 ? withoutAt[..colonIdx] : withoutAt).ToLowerInvariant();
+                    if (!string.Equals(uid, selfUserId, StringComparison.Ordinal) &&
+                        !BridgeNetworkDetector.IsBridgeBotUserId(uid, domain) &&
+                        localpart != "subito_subito")
+                    {
+                        nonBot.Add(uid);
+                    }
+                }
+
+                if (nonBot.Count is < 1 or > 2)
+                {
+                    continue;
+                }
+
+                var ghostsByNet = new Dictionary<BridgeNetwork, HashSet<string>>();
+                foreach (var uid in nonBot)
+                {
+                    var net = BridgeNetworkDetector.DetectBridgeGhostNetwork(uid, domain);
+                    if (net is null)
+                    {
+                        continue;
+                    }
+
+                    if (!ghostsByNet.TryGetValue(net.Value, out var set))
+                    {
+                        set = new HashSet<string>(StringComparer.Ordinal);
+                        ghostsByNet[net.Value] = set;
+                    }
+
+                    set.Add(uid);
+                }
+
+                foreach (var (net, ghosts) in ghostsByNet)
+                {
+                    if (!dmGhostsByNetwork.TryGetValue(net, out var list))
+                    {
+                        list = new List<HashSet<string>>();
+                        dmGhostsByNetwork[net] = list;
+                    }
+
+                    list.Add(ghosts);
+                }
+            }
+
+            var detected = BridgeNetworkDetector.FindOwnBridgeGhostIds(dmGhostsByNetwork);
+            detected.UnionWith(_confirmedOwnCustomGhosts);
+            _ownBridgeGhostIds = detected;
+
+            foreach (var msgs in _messagesByRoom.Values)
+            {
+                for (var i = 0; i < msgs.Count; i++)
+                {
+                    var msg = msgs[i];
+                    if (!msg.IsOwn && (
+                            detected.Contains(msg.SenderId) ||
+                            BridgeNetworkDetector.IsOwnCustomBridgeGhost(msg.SenderId, msg.SenderName, domain)))
+                    {
+                        msgs[i] = msg with { IsOwn = true };
+                    }
+                }
+            }
         }
     }
 
@@ -719,6 +860,7 @@ public sealed class ConfluoViewModel : ObservableObject, IDisposable
             }
 
             list.Sort((a, b) => a.TimestampMs.CompareTo(b.TimestampMs));
+            RefreshOwnBridgeGhosts();
 
             RunOnUi(() =>
             {

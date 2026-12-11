@@ -194,6 +194,51 @@ public enum BridgeNetworkDetector {
         }
     }
 
+    private static let customBridgeSelfGhostNetworks: Set<BridgeNetwork> = [
+        .subito, .vinted, .ebay, .airbnb, .wallapop
+    ]
+
+    public static func isOwnCustomBridgeGhost(
+        _ senderUserId: String,
+        displayName: String?,
+        homeserverDomain: String
+    ) -> Bool {
+        guard let displayName,
+              displayName.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Tu") == .orderedSame,
+              !homeserverDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        guard let network = detectBridgeGhostNetwork(senderUserId, homeserverDomain: homeserverDomain) else {
+            return false
+        }
+        return customBridgeSelfGhostNetworks.contains(network)
+    }
+
+    public static func findOwnBridgeGhostIds(
+        _ dmGhostsByNetwork: [BridgeNetwork: [Set<String>]]
+    ) -> Set<String> {
+        var result: Set<String> = []
+        for roomGhostSets in dmGhostsByNetwork.values {
+            var distinctSets: [Set<String>] = []
+            for set in roomGhostSets where !distinctSets.contains(set) {
+                distinctSets.append(set)
+            }
+            guard distinctSets.count >= 2 else { continue }
+            var counts: [String: Int] = [:]
+            for ghosts in distinctSets {
+                for uid in ghosts {
+                    counts[uid, default: 0] += 1
+                }
+            }
+            guard let maxCount = counts.values.max(), maxCount >= 2 else { continue }
+            let leaders = counts.compactMap { $0.value == maxCount ? $0.key : nil }
+            if leaders.count == 1, let leader = leaders.first {
+                result.insert(leader)
+            }
+        }
+        return result
+    }
+
     private static func extractLocalpart(from lowercasedUserId: String) -> String {
         let withoutAt = lowercasedUserId.hasPrefix("@")
             ? String(lowercasedUserId.dropFirst())

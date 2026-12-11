@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -102,8 +102,8 @@ impl OptimisticReadTracker {
 }
 
 use confluo_core::{
-    BridgeNetwork, ChatMessage, ChatRoomSummary, InboxTab, MatrixHttpClient, SessionCredentials,
-    SyncBatch, SyncStatus, UserSearchHit, UserSettings,
+    BridgeNetwork, BridgeNetworkDetector, ChatMessage, ChatRoomSummary, InboxTab, MatrixHttpClient,
+    SessionCredentials, SyncBatch, SyncStatus, UserSearchHit, UserSettings,
 };
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -165,6 +165,8 @@ pub struct AppData {
     pub settings: UserSettings,
     pub sync_generation: u64,
     pub optimistic_reads: OptimisticReadTracker,
+    pub own_bridge_ghost_ids: HashSet<String>,
+    pub confirmed_own_custom_ghosts: HashSet<String>,
 }
 
 impl Default for AppData {
@@ -184,11 +186,114 @@ impl Default for AppData {
             settings: UserSettings::load(),
             sync_generation: 0,
             optimistic_reads: OptimisticReadTracker::default(),
+            own_bridge_ghost_ids: HashSet::new(),
+            confirmed_own_custom_ghosts: HashSet::new(),
         }
     }
 }
 
 impl AppData {
+    fn homeserver_domain(&self) -> String {
+        self.credentials
+            .as_ref()
+            .map(|c| c.homeserver_domain().to_string())
+            .unwrap_or_default()
+    }
+
+    /// Recomputes the user's own bridge ghost IDs from DM rooms and updates `is_own`
+    /// retroactively on all cached timeline messages.
+    pub fn refresh_own_bridge_ghosts(&mut self) {
+        let domain = self.homeserver_domain();
+        if domain.is_empty() {
+            return;
+        }
+        let current_user_id = self
+            .credentials
+            .as_ref()
+            .map(|c| c.user_id.as_str())
+            .unwrap_or("");
+
+        for msgs in self.timelines.values() {
+            for msg in msgs {
+                if BridgeNetworkDetector::is_own_custom_bridge_ghost(
+                    &msg.sender_id,
+                    Some(&msg.sender_name),
+                    &domain,
+                ) {
+                    self.confirmed_own_custom_ghosts
+                        .insert(msg.sender_id.clone());
+                }
+            }
+        }
+
+        let mut dm_ghosts_by_network: HashMap<BridgeNetwork, Vec<BTreeSet<String>>> =
+            HashMap::new();
+        for (room_id, room) in &self.rooms {
+            if !(2..=4).contains(&room.joined_members_count) {
+                continue;
+            }
+            let mut candidates: HashSet<&str> = HashSet::new();
+            for uid in &room.member_user_ids {
+                candidates.insert(uid.as_str());
+            }
+            if let Some(msgs) = self.timelines.get(room_id) {
+                for msg in msgs {
+                    candidates.insert(msg.sender_id.as_str());
+                }
+            }
+            let non_bot: Vec<&str> = candidates
+                .into_iter()
+                .filter(|uid| {
+                    let localpart = uid
+                        .strip_prefix('@')
+                        .unwrap_or(uid)
+                        .split(':')
+                        .next()
+                        .unwrap_or("")
+                        .to_lowercase();
+                    *uid != current_user_id
+                        && !BridgeNetworkDetector::is_bridge_bot_user_id(uid, &domain)
+                        && localpart != "subito_subito"
+                })
+                .collect();
+            if !(1..=2).contains(&non_bot.len()) {
+                continue;
+            }
+            let mut ghosts_by_net: HashMap<BridgeNetwork, BTreeSet<String>> = HashMap::new();
+            for uid in non_bot {
+                if let Some(net) = BridgeNetworkDetector::detect_bridge_ghost_network(uid, &domain)
+                {
+                    ghosts_by_net
+                        .entry(net)
+                        .or_default()
+                        .insert(uid.to_string());
+                }
+            }
+            for (net, ghosts) in ghosts_by_net {
+                dm_ghosts_by_network.entry(net).or_default().push(ghosts);
+            }
+        }
+
+        let mut detected = BridgeNetworkDetector::find_own_bridge_ghost_ids(&dm_ghosts_by_network);
+        detected.extend(self.confirmed_own_custom_ghosts.iter().cloned());
+        self.own_bridge_ghost_ids = detected;
+
+        for msgs in self.timelines.values_mut() {
+            for msg in msgs.iter_mut() {
+                if !msg.is_own
+                    && (self.own_bridge_ghost_ids.contains(&msg.sender_id)
+                        || BridgeNetworkDetector::is_own_custom_bridge_ghost(
+                            &msg.sender_id,
+                            Some(&msg.sender_name),
+                            &domain,
+                        ))
+                {
+                    msg.is_own = true;
+                }
+            }
+        }
+    }
+
     /// Immediately clears unread state for `room_id` and suppresses stale `/sync` counts.
     pub fn mark_room_read_optimistically(&mut self, room_id: &str) {
         let (last_ts, unread) = self
@@ -254,7 +359,14 @@ impl AppData {
                 existing.is_bridge_bot_room = incoming.is_bridge_bot_room;
                 existing.is_whatsapp_status = incoming.is_whatsapp_status;
                 if !incoming.member_user_ids.is_empty() {
-                    existing.member_user_ids = incoming.member_user_ids;
+                    for uid in incoming.member_user_ids {
+                        if !existing.member_user_ids.contains(&uid) {
+                            existing.member_user_ids.push(uid);
+                        }
+                    }
+                }
+                if incoming.joined_members_count > 0 {
+                    existing.joined_members_count = incoming.joined_members_count;
                 }
             } else {
                 if suppress {
@@ -294,6 +406,31 @@ impl AppData {
             }
             entry.sort_by_key(|m| m.timestamp_ms);
         }
+
+        self.refresh_own_bridge_ghosts();
+
+        // Clear unread_count when the latest message in a room is from our own bridge ghost.
+        for (room_id, room) in self.rooms.iter_mut() {
+            if room.unread_count > 0
+                && self
+                    .timelines
+                    .get(room_id)
+                    .and_then(|msgs| msgs.last())
+                    .map(|m| m.is_own)
+                    .unwrap_or(false)
+            {
+                room.unread_count = 0;
+            }
+        }
+
+        // Drop notifications for rooms whose latest message is actually from our own bridge ghost.
+        notifications.retain(|(room_id, _, _)| {
+            self.timelines
+                .get(room_id)
+                .and_then(|msgs| msgs.last())
+                .map(|m| !m.is_own)
+                .unwrap_or(true)
+        });
 
         for (room_id, prev) in batch.prev_batches {
             self.prev_batches.entry(room_id).or_insert(prev);

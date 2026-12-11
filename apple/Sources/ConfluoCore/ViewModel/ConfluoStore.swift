@@ -66,6 +66,8 @@ public final class ConfluoStore {
     private var roomAliases: [String: String] = [:]
     private var memberNamesByRoom: [String: [String: String]] = [:]
     private var reactionEventIndex: [String: [String: [String: String]]] = [:] // roomId -> targetEventId -> (sender+emoji -> eventId)
+    private var ownBridgeGhostIds: Set<String> = []
+    private var confirmedOwnCustomGhosts: Set<String> = []
 
     private static let notificationsKey = "confluo.notifications.enabled"
 
@@ -231,6 +233,8 @@ public final class ConfluoStore {
         roomAliases = [:]
         memberNamesByRoom = [:]
         reactionEventIndex = [:]
+        ownBridgeGhostIds = []
+        confirmedOwnCustomGhosts = []
         optimisticReadTracker.clearAll()
         directRoomIds = []
         nextBatchToken = nil
@@ -301,6 +305,7 @@ public final class ConfluoStore {
 
         let ownUserId = credentials?.userId ?? ""
 
+        var pendingNotifications: [(String, ChatMessage)] = []
         for update in batch.joinedRooms {
             if let topic = update.topic {
                 roomTopics[update.roomId] = topic
@@ -461,8 +466,101 @@ public final class ConfluoStore {
 
             if notificationsEnabled, summary.isConversation, summary.id != activeRoomId {
                 for incoming in newIncoming {
+                    pendingNotifications.append((summary.id, incoming))
+                }
+            }
+        }
+
+        refreshOwnBridgeGhosts()
+
+        for idx in rooms.indices {
+            if rooms[idx].unreadCount > 0,
+               messagesByRoom[rooms[idx].id]?.last?.isOwn == true {
+                rooms[idx].unreadCount = 0
+            }
+        }
+
+        if !pendingNotifications.isEmpty {
+            let domain = credentials?.homeserverDomain ?? ""
+            for (roomId, incoming) in pendingNotifications {
+                let isOwnGhost = ownBridgeGhostIds.contains(incoming.senderId) ||
+                    BridgeNetworkDetector.isOwnCustomBridgeGhost(
+                        incoming.senderId,
+                        displayName: incoming.senderName,
+                        homeserverDomain: domain
+                    )
+                if !isOwnGhost, let summary = rooms.first(where: { $0.id == roomId }) {
                     onNewIncomingMessage?(summary, incoming)
                 }
+            }
+        }
+    }
+
+    private func refreshOwnBridgeGhosts() {
+        guard let credentials else { return }
+        let domain = credentials.homeserverDomain
+        guard !domain.isEmpty else { return }
+        let ownUserId = credentials.userId
+
+        for msgs in messagesByRoom.values {
+            for msg in msgs where BridgeNetworkDetector.isOwnCustomBridgeGhost(
+                msg.senderId,
+                displayName: msg.senderName,
+                homeserverDomain: domain
+            ) {
+                confirmedOwnCustomGhosts.insert(msg.senderId)
+            }
+        }
+
+        var dmGhostsByNetwork: [BridgeNetwork: [Set<String>]] = [:]
+        for room in rooms {
+            guard (2...4).contains(room.joinedMembersCount) else { continue }
+            var candidates = Set(room.memberUserIds)
+            if let msgs = messagesByRoom[room.id] {
+                for msg in msgs {
+                    candidates.insert(msg.senderId)
+                }
+            }
+            let nonBot = candidates.filter { uid in
+                let withoutAt = uid.hasPrefix("@") ? String(uid.dropFirst()) : uid
+                let localpart = withoutAt.split(separator: ":", maxSplits: 1).first.map(String.init)?.lowercased() ?? ""
+                return uid != ownUserId &&
+                    !BridgeNetworkDetector.isBridgeBotUserId(uid, homeserverDomain: domain) &&
+                    localpart != "subito_subito"
+            }
+            guard (1...2).contains(nonBot.count) else { continue }
+            var ghostsByNet: [BridgeNetwork: Set<String>] = [:]
+            for uid in nonBot {
+                if let net = BridgeNetworkDetector.detectBridgeGhostNetwork(uid, homeserverDomain: domain) {
+                    ghostsByNet[net, default: []].insert(uid)
+                }
+            }
+            for (net, ghosts) in ghostsByNet {
+                dmGhostsByNetwork[net, default: []].append(ghosts)
+            }
+        }
+
+        var detected = BridgeNetworkDetector.findOwnBridgeGhostIds(dmGhostsByNetwork)
+        detected.formUnion(confirmedOwnCustomGhosts)
+        ownBridgeGhostIds = detected
+
+        for (roomId, var msgs) in messagesByRoom {
+            var changed = false
+            for idx in msgs.indices {
+                if !msgs[idx].isOwn && (
+                    ownBridgeGhostIds.contains(msgs[idx].senderId) ||
+                    BridgeNetworkDetector.isOwnCustomBridgeGhost(
+                        msgs[idx].senderId,
+                        displayName: msgs[idx].senderName,
+                        homeserverDomain: domain
+                    )
+                ) {
+                    msgs[idx].isOwn = true
+                    changed = true
+                }
+            }
+            if changed {
+                messagesByRoom[roomId] = msgs
             }
         }
     }
@@ -515,6 +613,7 @@ public final class ConfluoStore {
             existing.append(contentsOf: additions)
             existing.sort { $0.timestampMs < $1.timestampMs }
             messagesByRoom[roomId] = existing
+            refreshOwnBridgeGhosts()
         } catch {
             errorMessage = error.localizedDescription
         }

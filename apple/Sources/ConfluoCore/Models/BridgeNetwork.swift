@@ -400,7 +400,7 @@ public struct ChatMessage: Identifiable, Hashable, Codable, Sendable {
     public let senderId: String
     public var senderName: String
     public var senderAvatarUrl: String?
-    public let isOwn: Bool
+    public var isOwn: Bool
     public let timestampMs: Int64
     public var body: String
     public var kind: MessageKind

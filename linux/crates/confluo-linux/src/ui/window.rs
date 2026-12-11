@@ -741,16 +741,19 @@ impl MainWindow {
                     if let Some(pb) = prev_batch {
                         data.prev_batches.insert(room_id.clone(), pb);
                     }
-                    let entry = data.timelines.entry(room_id.clone()).or_default();
-                    for msg in messages.drain(..) {
-                        if !entry
-                            .iter()
-                            .any(|e| e.event_id.is_some() && e.event_id == msg.event_id)
-                        {
-                            entry.push(msg);
+                    {
+                        let entry = data.timelines.entry(room_id.clone()).or_default();
+                        for msg in messages.drain(..) {
+                            if !entry
+                                .iter()
+                                .any(|e| e.event_id.is_some() && e.event_id == msg.event_id)
+                            {
+                                entry.push(msg);
+                            }
                         }
+                        entry.sort_by_key(|m| m.timestamp_ms);
                     }
-                    entry.sort_by_key(|m| m.timestamp_ms);
+                    data.refresh_own_bridge_ghosts();
                 }
                 self.render_active_chat_with_scroll(false);
             }
@@ -779,6 +782,8 @@ impl MainWindow {
                     data.prev_batches.clear();
                     data.typing_users.clear();
                     data.optimistic_reads.clear_all();
+                    data.own_bridge_ghost_ids.clear();
+                    data.confirmed_own_custom_ghosts.clear();
                     data.selected_room_id = None;
                     data.composer_mode = ComposerMode::Normal;
                     data.sync_status = SyncStatus::Disconnected;
