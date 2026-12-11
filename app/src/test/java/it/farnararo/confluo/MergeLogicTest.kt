@@ -333,4 +333,32 @@ class MergeLogicTest {
         assertEquals(1, suggestions.size)
         assertEquals("fuzzy:joseph", suggestions.first().key)
     }
+
+    @Test
+    fun emailThreadRoomsAreNeverMergeSuggestions() {
+        val emailThread = room("!em:hs", "Mario Rossi", BridgeNetwork.EMAIL, members = listOf("@emailbot:hs", "@email_mario_gmail.com:hs"))
+        val whatsApp = room("!wa:hs", "Mario Rossi", BridgeNetwork.WHATSAPP)
+
+        val suggestions = computeMergeSuggestions(
+            rooms = listOf(emailThread, whatsApp),
+            existingGroups = emptyList(),
+            dismissedKeys = emptySet(),
+        )
+
+        assertTrue(suggestions.none { suggestion -> suggestion.rooms.any { it.id == "!em:hs" } })
+    }
+
+    @Test
+    fun emailThreadRoomsAreNeverAutoMerged() {
+        val emailThread = room("!em:hs", "Mario Rossi", BridgeNetwork.EMAIL)
+        val whatsApp = room("!wa:hs", "Mario Rossi", BridgeNetwork.WHATSAPP)
+
+        val merged = applyAutoMerge(
+            rooms = listOf(emailThread, whatsApp),
+            payload = MergedChatsPayload(autoMergeEnabled = true),
+            nowMs = 1000L,
+        )
+
+        assertTrue(merged == null || merged.groups.none { "!em:hs" in it.roomIds })
+    }
 }

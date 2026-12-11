@@ -155,7 +155,8 @@ internal fun findOwnBridgeGhostIds(
     dmGhostsByNetwork: Map<BridgeNetwork, List<Set<String>>>,
 ): Set<String> {
     val result = mutableSetOf<String>()
-    for ((_, roomGhostSets) in dmGhostsByNetwork) {
+    for ((network, roomGhostSets) in dmGhostsByNetwork) {
+        if (network == BridgeNetwork.EMAIL) continue
         // Deduplica le coppie di membri e scarta i sottoinsiemi stretti (es. una stanza
         // duplicata dove ha parlato solo il peer) così stanze duplicate su Vinted/Subito
         // non fanno scambiare il peer per noi, ma supportiamo più ghost propri sulla stessa
@@ -1697,6 +1698,7 @@ class MatrixClientManager(
         BridgeNetwork.EBAY,
         BridgeNetwork.AIRBNB,
         BridgeNetwork.WALLAPOP,
+        BridgeNetwork.EMAIL,
         BridgeNetwork.MUSE,
     )
 

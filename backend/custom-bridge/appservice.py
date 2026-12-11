@@ -25,6 +25,7 @@ from connectors.base import (
 )
 from connectors.airbnb import AirbnbConnector
 from connectors.ebay import EbayConnector
+from connectors.mail.connector import EmailConnector
 from connectors.subito import SubitoConnector
 from connectors.vinted import VintedConnector
 from connectors.wallapop import WallapopConnector
@@ -380,10 +381,8 @@ class AppserviceBridge:
         for login_prefix in ("login-cookie ", "login "):
             if lower.startswith(login_prefix):
                 arg = cmd_text[len(login_prefix) :].strip()
-                try:
-                    await self._perform_login(connector, room_id, arg)
-                finally:
-                    await self._redact_credentials(connector, room_id, event_id)
+                await self._redact_credentials(connector, room_id, event_id)
+                await self._perform_login(connector, room_id, arg)
                 return
 
         if lower == "login":
@@ -850,6 +849,17 @@ async def _poll_loop(bridge: AppserviceBridge, interval_s: int) -> None:
         await asyncio.sleep(interval_s)
 
 
+def build_connectors() -> list[BaseConnector]:
+    return [
+        SubitoConnector(),
+        VintedConnector(),
+        EbayConnector(),
+        AirbnbConnector(),
+        WallapopConnector(),
+        EmailConnector(),
+    ]
+
+
 async def main() -> None:
     domain = (os.getenv("MATRIX_DOMAIN") or "example.com").strip()
     homeserver = (os.getenv("MATRIX_HOMESERVER") or "http://synapse:8008").strip()
@@ -875,13 +885,7 @@ async def main() -> None:
 
     store = BridgeStore(data_dir / "bridge.db")
     matrix = MatrixAppserviceClient(homeserver, as_token, domain)
-    connectors: list[BaseConnector] = [
-        SubitoConnector(),
-        VintedConnector(),
-        EbayConnector(),
-        AirbnbConnector(),
-        WallapopConnector(),
-    ]
+    connectors = build_connectors()
 
     bridge = AppserviceBridge(
         matrix=matrix,

@@ -553,7 +553,8 @@ fun isInvalidSingleWordHandleGroup(
 private fun isDirectMergeCandidate(room: ChatRoomSummary): Boolean {
     return !room.isMerged &&
         room.isConversation &&
-        room.isDirect
+        room.isDirect &&
+        room.network != BridgeNetwork.EMAIL
 }
 
 /** Tutte le chiavi di auto-merge (`contact:`, `phone:`, `name:`, `handle:`) che collegano una singola room. */

@@ -100,6 +100,85 @@ class BridgeNetworkDetectorTest {
     }
 
     @Test
+    fun detectsEmailFromBotAndGhostIds() {
+        assertEquals(
+            BridgeNetwork.EMAIL,
+            BridgeNetworkDetector.detectNetwork(
+                "Fattura marzo", null, null,
+                listOf("@alice:example.org", "@email_mario.rossi_gmail.com:example.org"),
+            ),
+        )
+        assertEquals(
+            BridgeNetwork.EMAIL,
+            BridgeNetworkDetector.detectNetwork(
+                null, null, null,
+                listOf("@alice:example.org", "@emailbot:example.org"),
+            ),
+        )
+        assertTrue(
+            BridgeNetworkDetector.isBridgeBotUserId("@emailbot:example.org", "example.org"),
+        )
+        assertEquals(
+            BridgeNetwork.EMAIL,
+            BridgeNetworkDetector.detectBridgeGhostNetwork("@email_anna_example.com:example.org", "example.org"),
+        )
+    }
+
+    @Test
+    fun emailGhostsNamedAfterOtherNetworksStayEmail() {
+        listOf(
+            "@email_noreply_vinted.it:s",
+            "@email_messages-noreply_linkedin.com:s",
+            "@email_ebay_ebay.com:s",
+            "@email_noreply_discord.com:s",
+            "@email_info_subito.it:s",
+            "@email_feedback_slack.com:s",
+        ).forEach { ghost ->
+            assertEquals(
+                ghost,
+                BridgeNetwork.EMAIL,
+                BridgeNetworkDetector.detectNetwork("Il tuo ordine", null, null, listOf("@emailbot:s", ghost)),
+            )
+        }
+    }
+
+    @Test
+    fun emailMembersWinOverNetworkNamedSubjectAndTopic() {
+        assertEquals(
+            BridgeNetwork.EMAIL,
+            BridgeNetworkDetector.detectNetwork(
+                "WhatsApp",
+                "Mario <m@linkedin.com>",
+                null,
+                listOf("@emailbot:s", "@email_m_x.it:s"),
+            ),
+        )
+    }
+
+    @Test
+    fun botRoomNamedAfterNetworkKeepsThatNetwork() {
+        assertEquals(
+            BridgeNetwork.WHATSAPP,
+            BridgeNetworkDetector.detectNetwork("WhatsApp", null, null, listOf("@alice:s", "@whatsappbot:s")),
+        )
+        assertEquals(
+            BridgeNetwork.TELEGRAM,
+            BridgeNetworkDetector.detectNetwork("Telegram", null, null, listOf("@alice:s")),
+        )
+    }
+
+    @Test
+    fun doesNotDetectEmailFromTopicMentioningEmail() {
+        val network = BridgeNetworkDetector.detectNetwork(
+            displayName = "Progetto",
+            topic = "Mandami una email con il preventivo",
+            canonicalAlias = null,
+            memberUserIds = listOf("@alice:example.org", "@bob:example.org"),
+        )
+        assertEquals(BridgeNetwork.MATRIX, network)
+    }
+
+    @Test
     fun fallsBackToMatrixForNativeRooms() {
         val network = BridgeNetworkDetector.detectNetwork(
             displayName = "Casa",

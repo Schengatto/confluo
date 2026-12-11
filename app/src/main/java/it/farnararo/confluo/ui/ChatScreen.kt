@@ -861,10 +861,13 @@ fun ChatScreen(
                 .distinct()
                 .take(2)
                 .count()
-            val isSingleChat = room?.isDirect == true ||
-                room?.isBridgeBotRoom == true ||
-                (room != null && room.joinedMembersCount <= 3 && distinctOtherSenders <= 1) ||
-                (room != null && room.network != BridgeNetwork.MATRIX && room.joinedMembersCount <= 4 && distinctOtherSenders <= 1)
+            val isSingleChat = room != null && isSingleCorrespondentChat(
+                isDirect = room.isDirect,
+                isBridgeBotRoom = room.isBridgeBotRoom,
+                network = room.network,
+                joinedMembersCount = room.joinedMembersCount,
+                distinctOtherSenders = distinctOtherSenders,
+            )
 
             itemsIndexed(messages, key = { _, it -> "${it.roomId}:${it.id}" }) { index, msg ->
                 val isBookmarked = msg.eventId != null && msg.eventId in bookmarkedEventIds

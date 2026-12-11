@@ -13,6 +13,7 @@ Appservice Matrix leggero per integrare piattaforme di chat che non dispongono d
 - **`connectors/vinted.py`**: connettore per **Vinted** (basato sugli endpoint web v2 autenticati `/api/v2/inbox` e `/api/v2/conversations/<id>`).
 - **`connectors/wallapop.py`**: connettore per **Wallapop** (basato sugli endpoint BFF `/bff/messaging/inbox` e `/bff/messaging/conversation/<id>` e sull'invio via PubNub REST).
 - **`connectors/airbnb.py`**: connettore per **Airbnb** (basato sulla sessione web e gli endpoint `/api/v2/threads` e `/api/v2/messages`).
+- **`connectors/mail/`**: connettore **Email** (IMAP in lettura sulla INBOX, SMTP per le risposte).
 
 ## Configurazione Synapse (`registration.yaml`)
 
@@ -95,6 +96,41 @@ Lo script `setup.sh` / `setup.bat` con il profilo `custom` (o il suo alias `subi
    - `login-cookie <Cookie header estratto dal browser>`
    - `login <accessToken JWT>`
    - `status`, `sync`, `logout`, `help`
+## Login Email (IMAP/SMTP) da Confluo
+
+Il connettore `connectors/mail/` legge la casella via IMAP e risponde via SMTP: ogni thread email è una stanza Matrix (titolo = oggetto pulito, mittente = ghost `@email_<indirizzo>` con il nome visualizzato).
+
+1. In Confluo apri **Aggiungi Account & Bridge → Email → Connetti** (invita `@emailbot:example.com`).
+2. Nella chat col bot puoi usare:
+   - `login {"email": "tu@gmail.com", "password": "<password per app>"}` (facoltativi `imap_host`, `imap_port`, `smtp_host`, `smtp_port` per provider non riconosciuti)
+   - `login <email> <password per app>`
+   - `status`, `sync`, `logout`, `help`
+
+Note:
+- **Gmail, iCloud, Yahoo** richiedono una **password per app** (serve la verifica in due passaggi): la password normale dell'account viene rifiutata.
+- **Outlook / Microsoft 365 non sono supportati**: richiedono OAuth.
+- Viene letta solo la **INBOX**; la cartella Posta inviata non viene considerata.
+- La risposta parte verso il **mittente dell'ultimo messaggio ricevuto** nel thread (niente Rispondi a tutti), con `In-Reply-To`, `References` e oggetto `Re: <oggetto>`.
+- Gli **allegati non vengono inoltrati**: nella stanza compare solo la riga `[N allegati non mostrati]`; in uscita viene inviato solo testo.
+- Il **filtro newsletter/notifiche** è attivo di default (`List-Unsubscribe`, `List-Id`, `Precedence: bulk|list|junk`, `Auto-Submitted`, mittenti `no-reply`, `noreply`, `mailer-daemon`, ecc.). Variabili d'ambiente:
+  - `EMAIL_FILTER_BULK` (default `true`): `false` disattiva il filtro
+  - `EMAIL_LOOKBACK_DAYS` (default `7`): giorni di posta recuperati alla prima sincronizzazione
+  - `EMAIL_MAX_MESSAGES_PER_POLL` (default `50`): massimo di messaggi per ciclo di polling
+- La prima sincronizzazione copre gli ultimi `EMAIL_LOOKBACK_DAYS` giorni e al massimo i `EMAIL_MAX_MESSAGES_PER_POLL` messaggi più recenti.
+- Le credenziali sono salvate come per gli altri connettori nel SQLite del bridge (`data/bridges/custom/bridge.db`, in chiaro): proteggi la cartella `data/`.
+
+### Aggiornamento di un'installazione esistente
+
+I namespace del bot e dei ghost email non sono presenti nei `registration.yaml` creati prima di questa versione. Aggiungi a `data/bridges/custom/registration.yaml` (e alla copia in `data/synapse/appservices/custom-bridge-registration.yaml`), sotto `namespaces.users`:
+
+```yaml
+    - exclusive: true
+      regex: "@emailbot:.*"
+    - exclusive: true
+      regex: "@email_.*:.*"
+```
+
+Poi riavvia Synapse e custom-bridge: `docker compose restart synapse custom-bridge`.
 
 ## Aggiungere un nuovo portale
 

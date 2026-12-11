@@ -1,8 +1,11 @@
 package it.farnararo.confluo
 
+import it.farnararo.confluo.model.BridgeNetwork
+import it.farnararo.confluo.ui.canResendAfterSetManagement
 import it.farnararo.confluo.ui.describeWizardCommand
 import it.farnararo.confluo.ui.extractCancelCommand
 import it.farnararo.confluo.ui.isOngoingLoginMessage
+import it.farnararo.confluo.ui.wizardReplyTimeoutMillis
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -36,5 +39,30 @@ class WizardHelperTest {
         assertEquals("'login' (length=${secretCmd.length})", described)
         assertFalse(described.contains("secret"))
         assertEquals("'!wa login' (length=20)", describeWizardCommand("!wa login +393331234"))
+    }
+
+    @Test
+    fun emailLoginIsNeverResentAfterTimeout() {
+        assertFalse(canResendAfterSetManagement(BridgeNetwork.EMAIL, """login {"email":"a@b.it","password":"pw"}"""))
+    }
+
+    @Test
+    fun otherCommandsAreStillResentAfterTimeout() {
+        assertTrue(canResendAfterSetManagement(BridgeNetwork.EMAIL, "logout"))
+        assertTrue(canResendAfterSetManagement(BridgeNetwork.WHATSAPP, "login qr"))
+        assertFalse(canResendAfterSetManagement(BridgeNetwork.WHATSAPP, "!wa login"))
+    }
+
+    @Test
+    fun emailLoginWaitsLongerForBotReply() {
+        assertEquals(60_000L, wizardReplyTimeoutMillis(BridgeNetwork.EMAIL, """login {"email":"a@b.it","password":"pw"}"""))
+    }
+
+    @Test
+    fun otherCommandsKeepDefaultReplyTimeout() {
+        assertEquals(12_000L, wizardReplyTimeoutMillis(BridgeNetwork.EMAIL, "logout"))
+        assertEquals(12_000L, wizardReplyTimeoutMillis(BridgeNetwork.WHATSAPP, "login qr"))
+        assertEquals(12_000L, wizardReplyTimeoutMillis(BridgeNetwork.EMAIL, null))
+        assertEquals(12_000L, wizardReplyTimeoutMillis(null, "login x"))
     }
 }

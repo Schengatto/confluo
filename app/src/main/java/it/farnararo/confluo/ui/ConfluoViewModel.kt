@@ -1486,13 +1486,13 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
     private fun startWizardTimeout() {
         wizardTimeoutJob?.cancel()
         wizardTimeoutJob = viewModelScope.launch {
-            delay(12_000)
+            delay(wizardReplyTimeoutMillis(_wizardState.value?.bridge?.network, lastWizardCommand))
             val latest = _wizardState.value
             if (latest != null && latest.step == WizardStep.WAITING_BOT) {
                 val pendingCmd = lastWizardCommand
                 if (!retriedAfterSetManagement &&
                     pendingCmd != null &&
-                    !pendingCmd.startsWith("!") &&
+                    canResendAfterSetManagement(latest.bridge.network, pendingCmd) &&
                     bridgeCommandPrefix(latest.bridge.network) != null
                 ) {
                     trySetManagementRoomAndRetry(latest.bridge.network, pendingCmd)
@@ -1522,6 +1522,7 @@ class ConfluoViewModel(application: Application) : AndroidViewModel(application)
         BridgeNetwork.EBAY -> "!ebay"
         BridgeNetwork.AIRBNB -> "!airbnb"
         BridgeNetwork.WALLAPOP -> "!wallapop"
+        BridgeNetwork.EMAIL -> "!email"
         else -> null
     }
 

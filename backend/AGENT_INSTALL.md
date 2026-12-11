@@ -26,7 +26,7 @@ Before running any installation commands, ask the user for the following (in a s
      4. Fill in **App title** (e.g. `Confluo`), **Short name** (e.g. `confluo`, alphanumeric), select **Desktop** as Platform, leave URL empty, and click **Create application**. (If Telegram shows a generic `ERROR`, ask the user to temporarily disable VPNs/ad-blockers and retry.)
      5. Copy **App api_id** (number) and **App api_hash** (hex string) and pass them via `--telegram-api-id` / `--telegram-api-hash` (or set `telegram.api_id` and `telegram.api_hash` in `data/bridges/telegram/config.yaml`).
 4. **AI Assistants** (`ai` profile): which bots to enable (`claudebot`, `chatgptbot`, `grokbot`, `musebot`) and their API keys or local OpenAI-compatible URL (e.g. Ollama).
-5. **Marketplace bridges** (`custom` profile, alias `subito`): whether to enable the custom bridge for Subito.it, Vinted and eBay.
+5. **Marketplace bridges** (`custom` profile, alias `subito`): whether to enable the custom bridge for Subito.it, Vinted, eBay and Email (IMAP/SMTP).
 6. **Voice message transcription** (`stt` profile): whether to enable `confluo-stt` and which upstream engine to use (`STT_URL` for `whisper.cpp` `/inference` or an OpenAI-compatible `/v1/audio/transcriptions` endpoint, plus optional `STT_API_KEY`).
 7. **`ALLOWED_USERS`**: the Matrix IDs allowed to use the AI bots, custom bridge, and STT service (usually just `@<admin_user>:<MATRIX_DOMAIN>`). AI bots and custom-bridge refuse everyone when it is empty.
 8. **Reverse proxy**: whether Caddy (recommended, see [`Caddyfile.example`](Caddyfile.example)) or an existing Nginx/Traefik/NPM instance will handle TLS.
@@ -276,7 +276,7 @@ The `ai-bot` service runs `@claudebot`, `@chatgptbot`, `@grokbot`, and `@musebot
 
 ## 7b. Marketplace Bridges (`--profile custom`, Optional)
 
-The `custom-bridge` service is a Matrix Application Service for Subito.it (`@subitobot`), Vinted (`@vintedbot`) and eBay (`@ebaybot`). See [`custom-bridge/README.md`](custom-bridge/README.md).
+The `custom-bridge` service is a Matrix Application Service for Subito.it (`@subitobot`), Vinted (`@vintedbot`), eBay (`@ebaybot`) and Email (`@emailbot`). See [`custom-bridge/README.md`](custom-bridge/README.md).
 
 1. Prepare the data directory and registration (random tokens):
    ```bash

@@ -276,4 +276,44 @@ class BridgeStatusBuilderTest {
         assertFalse(afterWindow.isSyncing)
         assertTrue(afterWindow.summary.contains("nessuna chat ancora"))
     }
+
+    @Test
+    fun emailBridgeIsActiveWhenThreadRoomsExist() {
+        val emailBotRoom = ChatRoomSummary(
+            id = "!email-bot:example.org",
+            displayName = "Email bridge bot",
+            lastMessage = "Successfully logged in as mario@gmail.com",
+            lastTimestampMs = 1000L,
+            unreadCount = 0,
+            isEncrypted = false,
+            isDirect = true,
+            isPinned = false,
+            isLowPriority = false,
+            network = BridgeNetwork.EMAIL,
+            avatarUrl = null,
+            isBridgeBotRoom = true,
+            memberUserIds = listOf("@alice:example.org", "@emailbot:example.org"),
+            joinedMembersCount = 2,
+        )
+        val emailThread = emailBotRoom.copy(
+            id = "!thread:example.org",
+            displayName = "Fattura marzo",
+            lastTimestampMs = 2000L,
+            isBridgeBotRoom = false,
+            memberUserIds = listOf("@alice:example.org", "@emailbot:example.org", "@email_anna_example.com:example.org"),
+            joinedMembersCount = 3,
+        )
+
+        val statuses = buildBridgeStatuses(
+            summaries = listOf(emailBotRoom, emailThread),
+            domain = "example.org",
+            readyNetworks = readyNetworks + BridgeNetwork.EMAIL,
+        )
+        val email = statuses.first { it.network == BridgeNetwork.EMAIL }
+        assertEquals("@emailbot:example.org", email.botUserId)
+        assertEquals("!email-bot:example.org", email.roomId)
+        assertTrue(email.isConnected)
+        assertFalse(email.isSyncing)
+        assertEquals("Attivo • chat sincronizzate", email.summary)
+    }
 }
