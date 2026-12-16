@@ -2,6 +2,7 @@ package it.farnararo.confluo.data
 
 import java.io.File
 import java.security.MessageDigest
+import java.util.Locale
 
 sealed interface AttachmentDownloadState {
     data object Idle : AttachmentDownloadState
@@ -140,13 +141,13 @@ object AttachmentPolicy {
         return "$hex.$ext"
     }
 
-    fun formatFileSize(bytes: Long): String {
+    fun formatFileSize(bytes: Long, locale: Locale = Locale.getDefault()): String {
         if (bytes < 0L) return "0 B"
         return when {
             bytes < 1024L -> "$bytes B"
-            bytes < 1024L * 1024L -> "%.1f KB".format(bytes / 1024.0)
-            bytes < 1024L * 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
-            else -> "%.2f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
+            bytes < 1024L * 1024L -> "%.1f KB".format(locale, bytes / 1024.0)
+            bytes < 1024L * 1024L * 1024L -> "%.1f MB".format(locale, bytes / (1024.0 * 1024.0))
+            else -> "%.2f GB".format(locale, bytes / (1024.0 * 1024.0 * 1024.0))
         }
     }
 }

@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class AttachmentPolicyTest {
 
@@ -78,8 +79,35 @@ class AttachmentPolicyTest {
 
     @Test
     fun `formatFileSize formats bytes kilobytes and megabytes`() {
-        assertEquals("512 B", AttachmentPolicy.formatFileSize(512))
-        assertEquals("2.0 KB", AttachmentPolicy.formatFileSize(2048))
-        assertEquals("3.5 MB", AttachmentPolicy.formatFileSize((3.5 * 1024 * 1024).toLong()))
+        assertEquals("512 B", AttachmentPolicy.formatFileSize(512, Locale.US))
+        assertEquals("2.0 KB", AttachmentPolicy.formatFileSize(2048, Locale.US))
+        assertEquals(
+            "3.5 MB",
+            AttachmentPolicy.formatFileSize((3.5 * 1024 * 1024).toLong(), Locale.US),
+        )
+    }
+
+    @Test
+    fun `formatFileSize uses the decimal separator of the given locale`() {
+        assertEquals("2,0 KB", AttachmentPolicy.formatFileSize(2048, Locale.ITALY))
+        assertEquals(
+            "3,5 MB",
+            AttachmentPolicy.formatFileSize((3.5 * 1024 * 1024).toLong(), Locale.ITALY),
+        )
+        assertEquals(
+            "1,50 GB",
+            AttachmentPolicy.formatFileSize((1.5 * 1024 * 1024 * 1024).toLong(), Locale.ITALY),
+        )
+    }
+
+    @Test
+    fun `formatFileSize does not depend on the JVM default locale`() {
+        val originalLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.ITALY)
+            assertEquals("2.0 KB", AttachmentPolicy.formatFileSize(2048, Locale.US))
+        } finally {
+            Locale.setDefault(originalLocale)
+        }
     }
 }
