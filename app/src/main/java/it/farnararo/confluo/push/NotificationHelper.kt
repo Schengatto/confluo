@@ -153,7 +153,7 @@ object NotificationHelper {
         silent: Boolean,
         appLockEnabled: Boolean,
     ) {
-        if (!hasNotificationPermission(context)) return
+        if (!checkNotificationPermission(context)) return
 
         val unread = effectiveUnread(room)
         val title = "${room.network.displayName} • ${room.displayName}"
@@ -209,7 +209,7 @@ object NotificationHelper {
         silent: Boolean,
         appLockEnabled: Boolean,
     ) {
-        if (!hasNotificationPermission(context)) return
+        if (!checkNotificationPermission(context)) return
 
         val summaryTitle = if (appLockEnabled) {
             "Confluo"
@@ -253,7 +253,7 @@ object NotificationHelper {
         NotificationManagerCompat.from(context).notify(MESSAGE_SUMMARY_NOTIFICATION_ID, builder.build())
     }
 
-    private fun hasNotificationPermission(context: Context): Boolean {
+    private fun checkNotificationPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
         return ContextCompat.checkSelfPermission(
             context,
